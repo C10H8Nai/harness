@@ -354,6 +354,7 @@ export const ru: Strings = {
     codexError: 'ошибка codex',
     denied: (actions) => `Нет разрешения на: ${actions} — попробуйте режим «Правки»`,
     emptyReply: 'пустой ответ',
+    noAnswer: (cli) => `${cli} завершил запуск без ответа`,
     items: (n) => `${n} пунктов`,
     inPath: (pattern, path) => `${pattern} в ${path}`,
   },

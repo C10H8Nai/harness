@@ -1,0 +1,4 @@
+error: Your previous response contained an improperly formatted function call: Malformed function call: Failed to parse function call: Function call is empty - no input to parse.
+Please retry with a properly formatted function call
+Retries remaining: 3
+AGY_ERROR: {"short_error":"Your previous response contained an improperly formatted function call: Malformed function call: Failed to parse function call: Function call is empty - no input to parse.\nPlease retry with a properly formatted function call\nRetries remaining: 3","retryable":false,"error_id":"1bb921d9-52af-44ae-a059-1cca0e8bfc7a-1964"}

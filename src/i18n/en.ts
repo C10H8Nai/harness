@@ -362,6 +362,7 @@ export const en = {
     codexError: 'codex error',
     denied: (actions: string) => `No permission for: ${actions}. Try the “Edits” mode`,
     emptyReply: 'empty reply',
+    noAnswer: (cli: string) => `${cli} ended the run without an answer`,
     items: (n: number) => `${n} items`,
     inPath: (pattern: string, path: string) => `${pattern} in ${path}`,
   },

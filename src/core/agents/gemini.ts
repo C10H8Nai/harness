@@ -11,10 +11,10 @@ import { shortPath } from './claude';
 const MAX_PROMPT_BYTES = 120_000;
 const EFFORT_IN_SLUG = /-(low|medium|high)$/;
 /**
- * Broken model output (an empty function call, an empty reply). agy's agent loop answers it with
- * "please retry", but print mode ends the run on that step (agy 1.4.10), so we resume the conversation ourselves.
+ * Broken model output (an empty function call, an empty reply) or a cut stream. agy's agent loop usually
+ * recovers by itself; when a run still ends on one without an answer, we resume the conversation.
  */
-const MODEL_GLITCH = /improperly formatted function call|malformed function call|model output must contain either output text or tool calls/i;
+const MODEL_GLITCH = /improperly formatted function call|malformed function call|model output must contain either output text or tool calls|stream was interrupted|stream idle timeout/i;
 const GLITCH_RETRIES = 2;
 const MAX_EXTRA_DIRS = 16;
 
@@ -70,13 +70,14 @@ export class GeminiAdapter implements AgentAdapter {
     const s = new GeminiStream(req.cwd, onEvent, !!req.sessionId);
     const once = (prompt: string, conversation?: string) => {
       s.result = undefined;
+      s.firstStep = undefined;
       const args = ['-p', fitPrompt(prompt), ...flags, ...(conversation ? ['--conversation', conversation] : [])];
       return runJsonl(path, args, { cwd: req.cwd, signal, log: this.log }, (line) => s.handle(tryParseJson(line)));
     };
     let res = await once(brief + req.prompt + hint, req.sessionId);
     // Text, tools and tokens of every attempt add up to one reply.
-    for (let retry = 1; retry <= GLITCH_RETRIES && !res.aborted && s.conversationId && !succeeded(s) && MODEL_GLITCH.test(failure(s, res)); retry++) {
-      this.log.info(`agy: broken model output, resuming ${s.conversationId} (${retry}/${GLITCH_RETRIES})`);
+    for (let retry = 1; retry <= GLITCH_RETRIES && !res.aborted && s.conversationId && glitched(s, res); retry++) {
+      this.log.info(`agy: the run ended without an answer (${truncate(failure(s, res), 120)}), resuming ${s.conversationId} (${retry}/${GLITCH_RETRIES})`);
       res = await once(prompts().glitchGemini + hint, s.conversationId);
     }
     const sessionId = s.conversationId ?? req.sessionId;
@@ -84,10 +85,10 @@ export class GeminiAdapter implements AgentAdapter {
     if (res.aborted) return { ok: false, text: s.text, sessionId, error: t().cli.stopped };
 
     const r = s.result;
-    const response = typeof r?.response === 'string' ? r.response.trim() : '';
+    const response = finalResponse(s);
     const text = s.text.trim() || response;
-    if (succeeded(s)) {
-      return { ok: true, text, sessionId, structured: r.structured_output ?? (req.jsonSchema ? tryParseJson(response) : undefined), usage: s.usage };
+    if (succeeded(s, res)) {
+      return { ok: true, text, sessionId, structured: r?.structured_output ?? (req.jsonSchema ? tryParseJson(response) : undefined), usage: s.usage };
     }
     return { ok: false, text, sessionId, usage: s.usage, error: failure(s, res) };
   }
@@ -176,6 +177,8 @@ class GeminiStream {
   result?: any;
   usage?: Usage;
   text = '';
+  /** The first step of the current attempt: steps before it belong to earlier runs of the conversation. */
+  firstStep?: number;
   private lastTextStep = -1;
   private tools = new Set<string>();
   /** This run's model calls. The result's usage covers the whole conversation, earlier runs included. */
@@ -212,6 +215,7 @@ class GeminiStream {
 
   private step(b: any): void {
     const id = `step-${b.step_index}`;
+    if (typeof b.step_index === 'number' && (this.firstStep === undefined || b.step_index < this.firstStep)) this.firstStep = b.step_index;
     if (b.usage && b.state === 'DONE') {
       const u = toUsage(b.usage);
       this.steps = { input: (this.steps?.input ?? 0) + u.input, output: (this.steps?.output ?? 0) + u.output, cached: (this.steps?.cached ?? 0) + (u.cached ?? 0) };
@@ -234,22 +238,69 @@ class GeminiStream {
   }
 }
 
-function succeeded(s: GeminiStream): boolean {
-  const response = typeof s.result?.response === 'string' ? s.result.response.trim() : '';
-  return s.result?.status === 'SUCCESS' && !!(s.text.trim() || response);
+function finalResponse(s: GeminiStream): string {
+  return typeof s.result?.response === 'string' ? s.result.response.trim() : '';
+}
+
+/**
+ * The result event describes the whole conversation, not this run (agy 1.4.12, verified live): once any
+ * earlier turn hit an error, every later run reports `status: "ERROR"`, that old `error` and
+ * `finished_reason: "error"`, even when it answered fine. A run that really ends on a failure exits with
+ * code 3 and prints `AGY_ERROR: {...}` on stderr (agy ≥ 1.2.10), so the exit code is what we trust.
+ */
+function succeeded(s: GeminiStream, res: JsonlRun): boolean {
+  return !!(s.text.trim() || finalResponse(s)) && (res.code === 0 || s.result?.status === 'SUCCESS');
+}
+
+/** A run that failed on a broken model reply or a cut stream, or on an error we can't see: worth resuming once more. */
+function glitched(s: GeminiStream, res: JsonlRun): boolean {
+  if (succeeded(s, res) || res.code === 0) return false;
+  const e = agyError(res.stderr);
+  return (!!e && stale(e, s)) || MODEL_GLITCH.test(failure(s, res));
 }
 
 function failure(s: GeminiStream, res: JsonlRun): string {
   const r = s.result;
+  const e = agyError(res.stderr);
+  // An old error says nothing about this run, and an old "quota reached" would bench Gemini for days.
+  if (e && stale(e, s)) return t().cli.noAnswer('agy');
   const denied: string[] = (r?.denied_actions ?? []).map((d: any) => d.display_name ?? d.action).filter(Boolean);
-  const stderr = res.stderr.trim().split('\n').filter((l) => l.trim()).slice(-2).join('\n');
-  const reported = typeof r?.error === 'string' ? r.error : r?.error?.message;
+  const stderr = res.stderr
+    .trim()
+    .split('\n')
+    .filter((l) => l.trim() && !l.startsWith('AGY_ERROR:'))
+    .slice(-2)
+    .join('\n');
+  const reported = res.code === 0 ? undefined : e?.short_error || (typeof r?.error === 'string' ? r.error : r?.error?.message);
   return (
     reported ||
     (denied.length ? t().cli.denied(denied.join(', ')) : '') ||
     stderr ||
-    (r ? `agy: ${r.status ?? t().cli.emptyReply}` : t().cli.exited('agy', res.code))
+    (res.code === 0 ? t().cli.noAnswer('agy') : r ? `agy: ${r.status ?? t().cli.emptyReply}` : t().cli.exited('agy', res.code))
   );
+}
+
+interface AgyError {
+  short_error?: string;
+  retryable?: boolean;
+  /** "<uuid>-<step index>": the step that failed. */
+  error_id?: string;
+}
+
+/** The `AGY_ERROR: {...}` line agy prints on stderr when a turn ends on an agent or model failure. */
+export function agyError(stderr: string): AgyError | undefined {
+  const line = stderr
+    .split('\n')
+    .reverse()
+    .find((l) => l.startsWith('AGY_ERROR:'));
+  const e = line ? tryParseJson(line.slice('AGY_ERROR:'.length).trim()) : undefined;
+  return e && typeof e === 'object' ? e : undefined;
+}
+
+/** The error happened at a step before this run started: agy repeats the conversation's last error. */
+function stale(e: AgyError, s: GeminiStream): boolean {
+  const step = Number(/-(\d+)$/.exec(e.error_id ?? '')?.[1] ?? NaN);
+  return s.firstStep !== undefined && step < s.firstStep;
 }
 
 function toUsage(u: any): Usage {

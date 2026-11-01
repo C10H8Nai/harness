@@ -6,8 +6,8 @@ import test from 'node:test';
 import { fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
 import { ClaudeAdapter, parseClaudeLimits, parseClaudeUsage } from '../core/agents/claude';
 import { CodexAdapter, parseCodexModels, parseCodexRateLimits } from '../core/agents/codex';
-import { GeminiAdapter, outsideDirs, parseAgyModels } from '../core/agents/gemini';
-import { resolveLocale, setLocale } from '../i18n';
+import { GeminiAdapter, agyError, outsideDirs, parseAgyModels } from '../core/agents/gemini';
+import { resolveLocale, setLocale, t } from '../i18n';
 import { discussionTier, handoffMentions, parseMentions, teamBrief } from '../core/orchestrator';
 import { parsePlan, parseStatus, stripPlanBlock } from '../core/plan';
 import { exhaustedUntil, quotaError } from '../core/quota';
@@ -344,7 +344,45 @@ test('gemini (agy) adapter: a malformed function call resumes the conversation i
   const stuck = await run(fakeCliSeq(['gemini-malformed.jsonl']));
   assert.equal(stuck.ok, false);
   assert.match(stuck.error ?? '', /Malformed function call/);
+  assert.doesNotMatch(stuck.error ?? '', /AGY_ERROR/);
   assert.equal(runs.length, 3, 'two retries, then the error goes to the chat');
+});
+
+test('gemini (agy) adapter: an old error that agy repeats in the result does not fail a run that answered', async () => {
+  // Recorded live with agy 1.4.12: the conversation hit "stream idle timeout" 11 days earlier; this run answered
+  // "OK" and exited 0, yet the result says status ERROR, that old error and finished_reason "error".
+  const runs: string[] = [];
+  const log = { info: (m: string) => m.startsWith('$ ') && runs.push(m), error: () => {} };
+  const out = await new GeminiAdapter(() => fakeCliSeq(['gemini-stale-error.jsonl']), log).run(
+    { prompt: 'x', cwd: '/data/harness', autonomy: 'auto', sessionId: '9e2bf144-848b-4fe4-87a5-2666bb4704af' },
+    () => {},
+    new AbortController().signal,
+  );
+  assert.ok(out.ok, out.error);
+  assert.equal(out.text, 'OK');
+  assert.equal(runs.length, 1, 'no resume: the run is fine');
+  assert.deepEqual(out.usage, { input: 88085, output: 1, cached: 0 });
+});
+
+test('gemini (agy) adapter: a run that ends without an answer on an old error is resumed and not blamed on it', async () => {
+  // 2026-10-29: the run stopped after a read_file call (exit 3), and AGY_ERROR named step 1964 from ten days before.
+  const runs: string[] = [];
+  const log = { info: (m: string) => m.startsWith('$ ') && runs.push(m), error: () => {} };
+  const run = (bin: string) =>
+    new GeminiAdapter(() => bin, log).run({ prompt: 'x', cwd: '/data/harness', autonomy: 'auto', sessionId: '99572dd6-0dc7-4015-9d24-268783d4cebd' }, () => {}, new AbortController().signal);
+
+  const out = await run(fakeCliSeq(['gemini-ended-stale.jsonl', 'gemini-resumed.jsonl']));
+  assert.ok(out.ok, out.error);
+  assert.equal(out.text, 'OK2');
+  assert.equal(runs.length, 2);
+
+  runs.length = 0;
+  const stuck = await run(fakeCliSeq(['gemini-ended-stale.jsonl']));
+  assert.equal(stuck.ok, false);
+  assert.equal(stuck.error, t().cli.noAnswer('agy'), 'not the old "Malformed function call"');
+  assert.equal(runs.length, 3);
+  assert.equal(agyError('noise\nAGY_ERROR: {"short_error":"x","error_id":"u-7"}\n')?.error_id, 'u-7');
+  assert.equal(agyError('error: x\n'), undefined);
 });
 
 test('gemini (agy) adapter: read-only runs may read the files outside the workspace that the prompt names', async () => {
