@@ -2,9 +2,9 @@ import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-// Quota queries (`-p /usage`, `codex app-server`) get no answer from the stand-ins below,
-// and don't count as runs.
-const SKIP_QUOTA = 'case "$1 $2" in "-p /usage" | app-server*) exit 0 ;; esac';
+// Quota queries (`-p /usage`, `codex app-server`) and Claude's model list (`-p --input-format …`) get no answer
+// from the stand-ins below, and don't count as runs.
+const SKIP_QUOTA = 'case "$1 $2" in "-p /usage" | "-p --input-format" | app-server*) exit 0 ;; esac';
 const VERSION = 'if [ "$1" = "--version" ]; then echo "0.0.0-fake"; exit 0; fi';
 /** Replays "$f"; a fixture "x.jsonl" may come with "x.stderr" (printed to stderr) and "x.exit" (the exit code). */
 const REPLAY = 'cat "$f"; s="${f%.jsonl}"; [ -f "$s.stderr" ] && cat "$s.stderr" >&2; [ -f "$s.exit" ] && exit "$(cat "$s.exit")"; exit 0';
