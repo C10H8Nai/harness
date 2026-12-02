@@ -21,6 +21,8 @@ const readonlyHint = (browser: boolean) => prompts().readonlyClaude(READONLY_COM
 /** Drives the official `claude` binary in print mode with stream-json output. */
 export class ClaudeAdapter implements AgentAdapter {
   readonly id = 'claude' as const;
+  /** The effort levels each model takes, as the CLI reports them with the model list. Empty until that has been read. */
+  private efforts: Record<string, string[]> = {};
 
   constructor(
     private readonly binary: () => string,
@@ -43,7 +45,9 @@ export class ClaudeAdapter implements AgentAdapter {
     const path = (await resolveBinary(this.binary())) ?? this.binary();
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
     if (req.model) args.push('--model', req.model);
-    if (req.effort) args.push('--effort', req.effort);
+    // An older model pinned from the menu may not take the tier's effort: Opus 4.6 has no xhigh, Haiku 4.5 none at all.
+    const effort = req.effort && fitEffort(req.effort, req.model ? this.efforts[req.model] : undefined);
+    if (effort) args.push('--effort', effort);
     if (req.sessionId) args.push('--resume', req.sessionId);
     else if (req.systemPrompt) args.push('--append-system-prompt', req.systemPrompt);
     if (req.jsonSchema) args.push('--json-schema', JSON.stringify(req.jsonSchema));
@@ -95,10 +99,64 @@ export class ClaudeAdapter implements AgentAdapter {
     return typeof r?.result === 'string' ? parseClaudeUsage(r.result) : undefined;
   }
 
-  /** The CLI has no model list; its aliases always point at the newest model of each family. */
+  /**
+   * The CLI has no command that lists models, but it tells the SDK which ones the account may use when it is asked
+   * to initialize a session. That request is answered locally, without a model call.
+   */
   async listModels(): Promise<string[]> {
-    return ['haiku', 'sonnet', 'opus'];
+    const path = await resolveBinary(this.binary());
+    if (!path) return MODEL_ALIASES;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 30_000);
+    let models: string[] = [];
+    try {
+      const stdin = JSON.stringify({ type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } }) + '\n';
+      const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--no-session-persistence', '--strict-mcp-config'];
+      await runJsonl(path, args, { cwd: homedir(), stdin, signal: ac.signal }, (line) => {
+        const reply = tryParseJson(line);
+        const found = parseClaudeModels(reply);
+        if (!found.length) return;
+        models = found;
+        this.efforts = parseClaudeEfforts(reply);
+        ac.abort();
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    return models.length ? models : MODEL_ALIASES;
   }
+}
+
+/** The same answer, as model → the effort levels it takes. A model that takes none gets an empty list. */
+export function parseClaudeEfforts(msg: any): Record<string, string[]> {
+  const models = msg?.type === 'control_response' ? msg.response?.response?.models : undefined;
+  const efforts: Record<string, string[]> = {};
+  for (const m of Array.isArray(models) ? models : []) {
+    if (typeof m?.value !== 'string') continue;
+    efforts[m.value] = Array.isArray(m.supportedEffortLevels) ? m.supportedEffortLevels.filter((e: unknown) => typeof e === 'string') : [];
+  }
+  return efforts;
+}
+
+const EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+/** The effort to pass: the requested one, or the strongest below it that the model takes. Nothing for a model that takes none. */
+export function fitEffort(effort: string, levels?: string[]): string | undefined {
+  if (!levels || levels.includes(effort)) return effort;
+  for (let i = EFFORT_ORDER.indexOf(effort) - 1; i >= 0; i--) if (levels.includes(EFFORT_ORDER[i])) return EFFORT_ORDER[i];
+  return undefined;
+}
+
+/** What the menu offers when the CLI can't be asked. Aliases always point at the newest model of each family. */
+const MODEL_ALIASES = ['haiku', 'sonnet', 'opus', 'fable'];
+
+/** The models in the CLI's answer to `initialize`: aliases first, then the versions that can still be chosen. */
+export function parseClaudeModels(msg: any): string[] {
+  const models = msg?.type === 'control_response' ? msg.response?.response?.models : undefined;
+  if (!Array.isArray(models)) return [];
+  // "default" is the account's own choice: the menu already has "Auto" for letting something else decide.
+  const values = models.map((m) => m?.value).filter((v): v is string => typeof v === 'string' && v !== 'default');
+  return [...new Set(values)];
 }
 
 class StreamState {
