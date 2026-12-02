@@ -5,6 +5,8 @@
 !LICENSE
 !CHANGELOG.md
 !media/icon.svg
+!media/icon-light.svg
+!media/icon-dark.svg
 !media/icon.png
 !dist/extension.js
 !dist/webview.js
