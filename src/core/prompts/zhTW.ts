@@ -214,7 +214,7 @@ export const zhTW: Prompts = {
     '）',
 
   readonlyGemini:
-    '\n\n（唯讀模式：不允許執行 shell 指令，請用檢視檔案、列出資料夾與搜尋的工具來了解專案。直接在這裡以文字回答；不要建立計畫、artifact 或檔案。）',
+    '\n\n（唯讀模式：寫檔、shell 指令與 MCP 工具（包括 fast batch search）都會被拒絕，請用檢視檔案、列出資料夾與搜尋的工具（grep_search、find_by_name）來了解專案。直接在這裡以文字回答；不要建立計畫、artifact 或檔案。）',
 
   glitchGemini: '你上一次執行在回答之前就中斷了（工具呼叫損壞、串流被切斷或回覆是空的）。從中斷的地方繼續完成任務；已完成的步驟不要重做。',
 
