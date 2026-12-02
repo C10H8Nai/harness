@@ -106,6 +106,7 @@ export const ru: Strings = {
     mentionAll: 'Все',
     mentionAllHint: 'брейншторм всей командой',
     unqueue: 'Убрать из очереди',
+    detach: 'Убрать вложение',
     placeholders: {
       auto: 'Задача для команды. @claude, @codex, @gemini — обратиться напрямую',
       team: 'Задача для всей команды — лид распределит работу…',
@@ -202,6 +203,7 @@ export const ru: Strings = {
   host: {
     chatNotFound: 'Чат не найден.',
     fileNotFound: (file) => `Файл не найден: ${file}`,
+    attachSkipped: (name) => `Не удалось прикрепить ${name}: файл пустой, больше 25 МБ или его не удалось сохранить`,
     statusBusy: 'Команда работает — открыть чат',
     statusIdle: 'Открыть чат команды',
   },

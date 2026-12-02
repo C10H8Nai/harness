@@ -110,6 +110,7 @@ export const en = {
     mentionAll: 'All',
     mentionAllHint: 'brainstorm with the whole team',
     unqueue: 'Remove from the queue',
+    detach: 'Remove the attachment',
     placeholders: {
       auto: 'A task for the team. @claude, @codex, @gemini to address one directly',
       team: 'A task for the whole team: the lead will split the work…',
@@ -206,6 +207,7 @@ export const en = {
   host: {
     chatNotFound: 'Chat not found.',
     fileNotFound: (file: string) => `File not found: ${file}`,
+    attachSkipped: (name: string) => `Couldn’t attach ${name}: the file is empty, larger than 25 MB, or could not be saved`,
     statusBusy: 'The team is working: open the chat',
     statusIdle: 'Open the team chat',
   },

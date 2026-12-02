@@ -20,7 +20,16 @@ export type ToHost =
   | { type: 'openFile'; path: string }
   | { type: 'openLink'; url: string }
   | { type: 'copy'; text: string }
+  /** Files dropped or pasted into the composer: `uris` exist on disk, `files` carry their bytes as base64 (empty when too large). */
+  | { type: 'attach'; uris: string[]; files: { name: string; data: string }[] }
+  /** Pictures for image paths: attachments above the input, images a message names. */
+  | { type: 'preview'; paths: string[] }
   | { type: 'command'; command: 'settings' | 'refresh' | 'limits' | 'log' | 'trust' | 'telegram' };
 
 /** Extension host → webview. */
-export type ToWebview = { type: 'state'; state: ViewState };
+export type ToWebview =
+  | { type: 'state'; state: ViewState }
+  /** The answer to `attach`, for the view that asked: paths to attach to the draft. */
+  | { type: 'attached'; paths: string[] }
+  /** The answer to `preview`: a data URL per path, empty when there is no picture to show. */
+  | { type: 'previews'; items: { path: string; data: string }[] };

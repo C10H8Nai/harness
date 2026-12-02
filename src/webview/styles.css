@@ -1233,6 +1233,104 @@ kbd {
   white-space: nowrap;
 }
 
+/* ---- Attachments: files on the draft, pictures in the CEO's messages ---- */
+
+.attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.attachment {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 12px;
+}
+
+.attachment-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 2px 3px 5px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.attachment-open img {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 3px;
+  object-fit: cover;
+}
+
+.attachment-name {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.attachment-size {
+  flex: none;
+  color: var(--muted);
+}
+
+.message-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.message-images:first-child {
+  margin-top: 0;
+}
+
+.message-image {
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  line-height: 0;
+  cursor: pointer;
+}
+
+.message-image img {
+  display: block;
+  max-width: min(100%, 320px);
+  max-height: 220px;
+}
+
+.message-image .codicon {
+  margin: 10px;
+}
+
+.message-image.missing {
+  padding: 2px 6px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+  line-height: inherit;
+}
+
+/* A file is being dragged over the chat: it will be attached on drop. */
+.input-wrap.dragging {
+  border-style: dashed;
+  border-color: var(--accent);
+}
+
 .input-wrap {
   position: relative;
   display: flex;
