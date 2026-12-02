@@ -399,9 +399,11 @@ test('gemini (agy) adapter: read-only runs may read the files outside the worksp
   const gemini = new GeminiAdapter(() => fakeCli('gemini-stream.jsonl'), log);
   const run = (p: string, autonomy: Autonomy, sessionId?: string) => gemini.run({ prompt: p, cwd: ws, autonomy, sessionId }, () => {}, new AbortController().signal);
   const first = await run(prompt, 'readonly');
-  assert.match(runs[0], new RegExp(`--add-dir ${out} --add-dir ${docs}`));
+  // The log quotes an argument with backslashes (Windows paths) the way JSON does.
+  const arg = (p: string) => (/[\s"'$`\\]/.test(p) ? JSON.stringify(p) : p);
+  assert.ok(runs[0].includes(`--add-dir ${arg(out)} --add-dir ${arg(docs)}`), runs[0]);
   await run('а теперь сравни со скриншотами', 'readonly', first.sessionId);
-  assert.match(runs[1], new RegExp(`--add-dir ${out}`), 'the conversation remembers the folders');
+  assert.ok(runs[1].includes(`--add-dir ${arg(out)}`), 'the conversation remembers the folders');
   await run(prompt, 'auto');
   assert.doesNotMatch(runs[2], /--add-dir/, 'the sandbox stays as it is');
 });
