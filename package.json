@@ -390,7 +390,7 @@
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit -p .",
-    "test": "node esbuild.mjs --tests && node --test dist-test/",
+    "test": "node esbuild.mjs --tests && node --test dist-test/*.test.js",
     "package": "npm run build -- --production && vsce package --no-dependencies -o harness.vsix"
   },
   "devDependencies": {
