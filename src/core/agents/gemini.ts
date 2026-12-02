@@ -1,6 +1,6 @@
-import { statSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { existsSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { t } from '../../i18n';
 import { prompts } from '../prompts';
 import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, LimitWindow, RunOutcome, RunRequest, Usage } from '../types';
@@ -108,15 +108,30 @@ export class GeminiAdapter implements AgentAdapter {
   }
 }
 
+/** "/…", "~/…" or "C:\…" up to the next space or bracket, also as a file:// link. */
+const BARE_PATH = /(?<![\w.:/~-])(?:file:\/\/\/(?=[A-Za-z]:[\\/])|file:\/\/)?(~?\/[^\s"'`<>()[\]{}|*]+|[A-Za-z]:[\\/][^\s"'`<>()[\]{}|*]+)/g;
+/** A whole path in backticks or in the double quotes of Windows' "Copy as path": this one may contain spaces. */
+const QUOTED_PATH = /(["`])((?:~?\/|[A-Za-z]:[\\/])[^"`\n]*)\1/g;
+const expand = (raw: string) => resolve(raw.startsWith('~') ? join(homedir(), raw.slice(1)) : raw);
+
 /**
  * Folders of the existing files and folders outside the workspace that a prompt names by absolute path,
  * "~/…" or a file:/// link. Prompts carry colleagues' messages too, with `ls /` output and the like.
  */
 export function outsideDirs(text: string, cwd: string): string[] {
+  const named: { at: number; raw: string }[] = [];
+  // Quoted paths first, blanked out so the bare pass doesn't take the part before their first space for a path.
+  // Quotes around something that is not one existing path (`cmp /a.png /b.png`) are left to the bare pass.
+  const rest = text.replace(QUOTED_PATH, (whole: string, _quote: string, path: string, at: number) => {
+    if (!existsSync(expand(path))) return whole;
+    named.push({ at, raw: path });
+    return ' '.repeat(whole.length);
+  });
+  for (const m of rest.matchAll(BARE_PATH)) named.push({ at: m.index, raw: m[1].replace(/[.,;:!?]+$/, '') });
+
   const dirs: string[] = [];
-  for (const m of text.matchAll(/(?<![\w.:/~-])(?:file:\/\/)?(~?\/[^\s"'`<>()[\]{}|*]+)/g)) {
-    const raw = m[1].replace(/[.,;:!?]+$/, '');
-    const path = resolve(raw.startsWith('~') ? join(homedir(), raw.slice(1)) : raw);
+  for (const { raw } of named.sort((a, b) => a.at - b.at)) {
+    const path = expand(raw);
     if (isInside(path, cwd)) continue;
     try {
       const dir = statSync(path).isDirectory() ? path : dirname(path);
@@ -128,17 +143,22 @@ export function outsideDirs(text: string, cwd: string): string[] {
   return outermost(dirs);
 }
 
-/** "/etc", the home folder and its parents, dot-folders in it (~/.ssh, ~/.config), system trees. */
+/** "/etc" or "C:\Windows", the home folder and its parents, dot-folders in it (~/.ssh, ~/.config), system trees. */
 function tooBroad(dir: string): boolean {
   const home = homedir();
-  if (dir.split('/').filter(Boolean).length < 2 || isInside(home, dir)) return true;
+  const depth = relative(parse(dir).root, dir).split(sep).filter(Boolean).length;
+  if (depth < 2 || isInside(home, dir)) return true;
   if (isInside(dir, home) && relative(home, dir).startsWith('.')) return true;
-  return ['/dev', '/proc', '/sys', '/run'].some((d) => isInside(dir, d));
+  // Windows keeps in AppData what dot-folders hold elsewhere (settings, tokens, browser profiles). Its Temp folder is fine.
+  if (isInside(dir, join(home, 'AppData')) && !isInside(dir, tmpdir())) return true;
+  const system = sep === '/' ? ['/dev', '/proc', '/sys', '/run'] : [process.env.SystemRoot ?? 'C:\\Windows'];
+  return system.some((d) => isInside(dir, d));
 }
 
 /** Each folder once, without those inside another listed one; the latest mentions win the cap. */
 function outermost(dirs: string[]): string[] {
-  const unique = [...new Set(dirs)];
+  // One spelling per folder: on Windows "H:\docs" and "h:\docs" are the same place, and each would count as inside the other.
+  const unique = dirs.filter((d, i) => dirs.findIndex((o) => relative(o, d) === '') === i);
   return unique.filter((d) => !unique.some((o) => o !== d && isInside(d, o))).slice(-MAX_EXTRA_DIRS);
 }
 

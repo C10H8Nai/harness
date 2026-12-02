@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import test from 'node:test';
 import { fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
 import { ClaudeAdapter, parseClaudeLimits, parseClaudeUsage } from '../core/agents/claude';
@@ -445,4 +445,34 @@ test('gemini (agy) adapter: read-only runs may read the files outside the worksp
   assert.match(runs[1], new RegExp(`--add-dir ${out}`), 'the conversation remembers the folders');
   await run(prompt, 'auto');
   assert.doesNotMatch(runs[2], /--add-dir/, 'the sandbox stays as it is');
+});
+
+test('gemini (agy) adapter: the folders a prompt names are found on Windows too, and in quoted paths with spaces', () => {
+  const root = mkdtempSync(join(tmpdir(), 'harness-named-'));
+  // "My" exists next to "My Pictures": a pass that stopped at the space would name it.
+  const [ws, out, pics, my, docs] = ['ws', 'Downloads', 'My Pictures', 'My', 'docs'].map((d) => join(root, d));
+  for (const d of [ws, out, pics, my, docs]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(out, 'a.png'), '');
+  writeFileSync(join(pics, 'shot 1.png'), '');
+  writeFileSync(join(docs, 'b.txt'), '');
+  writeFileSync(join(ws, 'in.png'), '');
+
+  // The composer inserts dropped files in backticks, with the platform's own separators.
+  assert.deepEqual(outsideDirs(`compare \`${join(pics, 'shot 1.png')}\` with ${join(out, 'a.png')}, please`, ws), [pics, out]);
+  assert.deepEqual(outsideDirs(`\`${join(pics, 'shot 1.png')}\``, ws), [pics], 'the part before the space is not taken for another path');
+  assert.deepEqual(outsideDirs(`see "${join(pics, 'shot 1.png')}"`, ws), [pics], 'the double quotes of "Copy as path"');
+  assert.deepEqual(outsideDirs(`run \`${join(out, 'a.png')} ${join(docs, 'b.txt')}\``, ws), [out, docs], 'backticks around several paths are not one path');
+  assert.deepEqual(outsideDirs(`\`${join(ws, 'in.png')}\` and \`in.png\` and \`/model\``, ws), [], 'inside the workspace, relative, or not a file');
+  assert.deepEqual(outsideDirs(`${homedir()} and \`${homedir()}\``, ws), [], 'the home folder stays closed');
+  const dotFolder = readdirSync(homedir()).find((name) => name.startsWith('.') && statSync(join(homedir(), name)).isDirectory());
+  if (dotFolder) assert.deepEqual(outsideDirs(`\`${join(homedir(), dotFolder)}\``, ws), [], `a dot-folder of the home folder stays closed (${dotFolder})`);
+
+  if (sep === '\\') {
+    const otherCase = out[0] === out[0].toLowerCase() ? out[0].toUpperCase() + out.slice(1) : out[0].toLowerCase() + out.slice(1);
+    assert.deepEqual(outsideDirs(`${join(out, 'a.png')} and ${join(otherCase, 'a.png')}`, ws), [out], 'one folder spelled with another drive-letter case');
+    const slashes = out.split(sep).join('/');
+    assert.deepEqual(outsideDirs(`see ${slashes}/a.png`, ws), [out], 'forward slashes');
+    assert.deepEqual(outsideDirs(`see file:///${slashes}/a.png.`, ws), [out], 'a file link');
+    assert.deepEqual(outsideDirs(`${process.env.SystemRoot}\\System32\\drivers\\etc\\hosts and C:\\ and ${join(homedir(), 'AppData', 'Roaming')}`, ws), [], 'system and settings folders');
+  }
 });
