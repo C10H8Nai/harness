@@ -162,6 +162,21 @@ test('router: a mention keeps the tier of the agent\'s ongoing work', () => {
   assert.equal(router.forAgent('gemini', followUp, { ...c, profile: 'max' }).tier, 'standard');
 });
 
+test('router: an effort the CEO pinned replaces the tier\'s effort, the way a pinned model does', () => {
+  const c: RouteContext = { ...ctx(), profile: 'balanced', autonomy: 'auto', recent: '', cwd: '' };
+  const plain = router.forAgent('claude', 'hi', c);
+  assert.equal(plain.effort, router.modelFor('claude', plain.tier).effort);
+  assert.notEqual(plain.effort, 'xhigh');
+
+  const pinned: RouteContext = { ...c, models: { claude: 'opus' }, efforts: { claude: 'xhigh' } };
+  const route = router.forAgent('claude', 'hi', pinned);
+  assert.deepEqual([route.model, route.effort, route.tier], ['opus', 'xhigh', plain.tier]);
+  assert.equal(router.forAgent('claude', 'hi', pinned, 'hard').effort, 'xhigh', 'a stronger rerun keeps the pinned effort');
+
+  const other = router.forAgent('codex', 'hi', pinned);
+  assert.equal(other.effort, router.modelFor('codex', other.tier).effort, 'agents without a pin keep the tier\'s effort');
+});
+
 test('discussions and reviews run on strong models', () => {
   assert.equal(discussionTier('как назвать проект?', 'balanced'), 'hard');
   assert.equal(router.modelFor('gemini', discussionTier('как назвать проект?', 'balanced')).model, 'gemini-4-argon-medium');
