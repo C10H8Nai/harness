@@ -10,6 +10,7 @@ import { GeminiAdapter, agyError, outsideDirs, parseAgyModels } from '../core/ag
 import { resolveLocale, setLocale, t } from '../i18n';
 import { discussionTier, handoffMentions, parseMentions, teamBrief } from '../core/orchestrator';
 import { parsePlan, parseStatus, stripPlanBlock } from '../core/plan';
+import { prompts } from '../core/prompts';
 import { exhaustedUntil, quotaError } from '../core/quota';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
 import type { AgentEvent, AgentId, AgentLimits, Autonomy } from '../core/types';
@@ -89,6 +90,31 @@ test('i18n: the locale follows the setting or VS Code; prompts, strengths and la
     setLocale('en');
   }
   assert.equal(heuristicAssessment('').reason, 'text heuristics');
+});
+
+test('i18n: Traditional Chinese follows the setting or VS Code, and keeps the markers the orchestrator parses', () => {
+  assert.equal(resolveLocale('auto', 'zh-tw'), 'zh-tw');
+  assert.equal(resolveLocale('auto', 'zh-TW'), 'zh-tw');
+  assert.equal(resolveLocale('auto', 'zh-cn'), 'en');
+  assert.equal(resolveLocale('zh-tw', 'en'), 'zh-tw');
+  assert.equal(resolveLocale('en', 'zh-tw'), 'en');
+
+  const marker = (text: string) => text.split('\n').filter((l) => /^(\[CEO\]: |```|\{")/.test(l)).map((l) => l.replace(/"(title|task|reason)": "[^"]*"/g, '"$1": ""'));
+  const english = [prompts().lead('goal', 'roster'), prompts().report('goal', 2, 'tasks', 'roster')].map(marker);
+
+  setLocale('zh-tw');
+  try {
+    assert.match(teamBrief('codex', '/p'), /^你是 Codex，是一個 AI agent 團隊的成員/);
+    assert.match(router.roster(ctx()), /- Claude（agent: "claude"）：架構與程式庫中複雜的.*訂閱額度已用 0%。/);
+    assert.equal(heuristicAssessment('').reason, '依文字判斷');
+    assert.equal(t().composer.autonomy.full.label, '完全存取');
+    const chinese = [prompts().lead('goal', 'roster'), prompts().report('goal', 2, 'tasks', 'roster')].map(marker);
+    assert.deepEqual(chinese, english, 'the [CEO] label and the team-plan / team-status blocks are the same in every language');
+    assert.equal(english[0][0], '[CEO]: goal');
+    assert.ok(english[1].includes('```team-status'));
+  } finally {
+    setLocale('en');
+  }
 });
 
 test('team plan: parsed, sanitised, hidden from the chat', () => {

@@ -145,12 +145,14 @@
           "enum": [
             "auto",
             "en",
-            "ru"
+            "ru",
+            "zh-tw"
           ],
           "enumDescriptions": [
             "%config.language.auto%",
             "%config.language.en%",
-            "%config.language.ru%"
+            "%config.language.ru%",
+            "%config.language.zhTW%"
           ],
           "default": "auto",
           "markdownDescription": "%config.language%"

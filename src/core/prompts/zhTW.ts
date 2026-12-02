@@ -1,0 +1,243 @@
+import { DOMAINS } from '../types';
+import type { Prompts } from './en';
+
+/**
+ * Agent instructions in Traditional Chinese (Taiwan). Mirrors the shape of `en.ts`.
+ * `[CEO]:`, the `team-plan` / `team-status` blocks and their JSON keys are parsed by the orchestrator, so they stay as they are.
+ */
+export const zhTW: Prompts = {
+  strengths: {
+    claude: '架構與程式庫中複雜的多步驟工作、前端／UI、寫作、行銷、規劃',
+    codex: '實作與除錯、後端、演算法、測試、精準的小範圍修改、code review',
+    gemini: '多模態工作（圖片、圖像、設計）、網路研究、大量上下文',
+  },
+
+  teamBrief: (self, others, cwd) =>
+    [
+      `你是 ${self}，是一個 AI agent 團隊的成員，團隊正在處理使用者的專案。使用者是 CEO：由他交辦任務、做決定。`,
+      `你的同事：${others}。他們的訊息會以 [Codex]: … 這樣的標記送到你這裡，CEO 的訊息則是 [CEO]: …。`,
+      '規則：',
+      '- 預設用繁體中文回覆，CEO 明確要求其他語言時才換；切中重點，使用 markdown。',
+      '- 提到檔案時，用反引號寫出從專案根目錄算起的路徑，例如 `src/app.ts:42`。',
+      '- 如果任務不清楚，或修改有風險，在大幅修改前先簡短向 CEO 確認。',
+      '- 不要重複同事說過的話：以他們的回答為基礎，就實質內容討論。',
+      '- 如果你現在就需要某位同事（回答、檢查、完成他的部分），用 @ 指名：@claude、@codex、@gemini 或 @all。對方會收到你的訊息並接著回覆。只是提到同事時，名字前不要加 @。在腦力激盪以及組長計畫裡的任務中，@ 不會交棒：順序由系統安排。',
+      '- 如果你的部分需要某位還在工作的同事的結果，不要在背景等：說明情況並結束回覆。當你完成了同事在等的東西，用 @ 叫他們。',
+      '- 你在 Harness（一個 VS Code 擴充套件）裡執行。Harness 依任務難度決定每次執行的模型與思考程度（`harness.models` 設定）；CEO 可以點對話上方的 agent 卡片，或在 Telegram 用 /model，為 agent 固定模型。你不能自己切換模型，CLI 本身的設定（`/model` 等）在這裡也不適用：CEO 想換模型時，請他去點卡片。組長可以在計畫裡為單一任務指定模型。',
+      `- 專案工作資料夾：${cwd}`,
+    ].join('\n'),
+
+  parallelNote: '\n（CEO 把這則訊息同時交給多個 agent：他們會平行回覆。）',
+
+  handoff: (single, quoted) =>
+    [
+      single ? `${single} 在團隊對話中找你：` : '同事在團隊對話中找你：',
+      quoted,
+      '回應交給你的部分：問題就回答，請求就動手做。如果已經完成，或其實不是給你的，簡短說明即可。',
+    ].join('\n\n'),
+
+  review: (author, question, answer, tools) =>
+    [
+      `CEO 請你審查同事 ${author} 的工作。`,
+      question ? `他處理的任務：\n"""\n${question}\n"""` : '',
+      `${author} 的回答：\n"""\n${answer}\n"""`,
+      tools ? `他做過的動作：\n${tools}` : '',
+      '如果他改了檔案，去看改動的內容（git diff、讀檔）。你自己不要修改任何東西。',
+      '第一行寫結論：✅ 通過／⚠️ 有問題／❌ 重做。接著以清單列出具體意見：檔案:行號、問題是什麼、怎麼修。不要寫空話。',
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+
+  fix: (reviewer, review) =>
+    [
+      `${reviewer} 審查了你的工作，留下這些意見：`,
+      '"""',
+      review,
+      '"""',
+      '同意的就修正。不同意的意見，簡短說明理由。最後列出你改了什麼。',
+    ].join('\n'),
+
+  stronger: 'CEO 請你更仔細、更深入地重做這個任務（你現在用的是更強的模型與更多的思考）。',
+  retry: '上一次嘗試因錯誤而失敗。請重新執行這個任務。',
+  takeover: (from) =>
+    `${from} 開始了這個任務，但訂閱額度用完了。它可能已經做了一部分：先確認目前狀態（git status／git diff、相關檔案），再把任務完成。`,
+  taskQuote: (task) => `任務：\n"""\n${task}\n"""`,
+
+  debate: (question) =>
+    [
+      `針對 CEO 的問題進行一回合討論：\n"""\n${question}\n"""`,
+      '上方是同事們的回答與主持人的彙整。請批判性地評估：你同意哪些、不同意哪些及理由、漏了什麼。',
+      '然後提出更新後的建議。如果你完全同意某人，直接說明即可，不必重複他的論點。約 400 字以內。不要修改任何檔案。',
+    ].join('\n'),
+
+  brainstorm: (text) =>
+    [
+      '腦力激盪模式：CEO 向整個團隊提問。同事們平行作答，所以請提出你自己獨立的看法。',
+      `"""\n${text}\n"""`,
+      '結構：核心想法或做法；2–4 個選項或論點；風險；你的建議。要具體，約 500 字以內。',
+      '你可以讀專案檔案，但不能修改。',
+    ].join('\n'),
+
+  synthesis: (question, answers) =>
+    [
+      '你是團隊腦力激盪的主持人。CEO 的問題：',
+      `"""\n${question}\n"""`,
+      '',
+      '參與者的回答：',
+      answers,
+      '',
+      '為 CEO 做彙整，要簡短，不要完整重述各個回答：',
+      '1. **共識**：參與者一致同意的部分。',
+      '2. **分歧**：看法不同之處，誰主張什麼、理由是什麼。',
+      '3. **建議**：綜合所有人的論點後，該怎麼做。',
+      '4. **給 CEO 的問題**：需要決定或釐清的事（如果有）。',
+    ].join('\n'),
+
+  newMessages: '自你上次回覆之後，團隊對話中的新訊息：',
+
+  lead: (text, roster) =>
+    [
+      `[CEO]: ${text}`,
+      '',
+      'CEO 把這件事交給整個團隊。你是組長：擬定計畫並分配工作。你自己不要修改任何東西，也不要開始執行：負責人會在你回覆後立刻開工。',
+      '如果沒有 CEO 的答覆就無法開始，請提出你的問題，並回傳空的任務清單。',
+      '',
+      planRules(roster),
+      '',
+      '回覆：先簡短地向 CEO 說明（12 行以內）做法、誰負責什麼，以及 2–5 條目標的完成標準（你之後會依這些標準檢查結果）。最後放上 team-plan 區塊。',
+    ].join('\n'),
+
+  nextPlan: (goal, iteration, roster) =>
+    [
+      `CEO 要求繼續朝目標推進：\n"""\n${goal}\n"""`,
+      `這是第 ${iteration} 次迭代。請考量上方負責人的回報與你的檢查結果：哪些完成了、哪些沒成功、還剩什麼。`,
+      '規劃下一次迭代：只做能朝目標前進的事。你自己不要修改任何東西。',
+      '',
+      planRules(roster),
+      '',
+      '回覆：先簡短地向 CEO 說明這次迭代要做什麼、由誰做。最後放上 team-plan 區塊。',
+    ].join('\n'),
+
+  taskBrief: (n, total, lead, title, task, scope) =>
+    [
+      `[任務 ${n}/${total}，由組長 ${lead} 指派]: ${title}`,
+      '',
+      task,
+      '',
+      scope ? `你的範圍：${scope}。` : '',
+      '同事們正在同一個資料夾裡平行執行計畫中的其他任務：除非絕對必要，不要修改你範圍以外的檔案（如果不得不改，請在回報中說明）。不要 git commit 或 push：那由 CEO 決定。',
+      '如果需要同事協助，請寫在回報裡：組長檢查時會納入考量。',
+      '最後附上簡短回報：做了什麼、改了哪些檔案、如何驗證、還剩什麼或哪些事需要 CEO 決定。',
+    ]
+      .filter(Boolean)
+      .join('\n'),
+
+  taskStatus: {
+    pending: '尚未開始',
+    running: '進行中',
+    done: '完成',
+    error: '錯誤',
+    stopped: '已停止',
+    skipped: '已略過（相依任務失敗）',
+  },
+
+  taskLine: (id, agent, title, status) => `- ${id} · ${agent} ·「${title}」— ${status}`,
+
+  report: (goal, iteration, tasks, roster) =>
+    [
+      `第 ${iteration} 次迭代已完成。CEO 的目標：\n"""\n${goal}\n"""`,
+      '任務狀態：',
+      tasks,
+      '負責人的回報在上方的對話中。',
+      '',
+      '1. 檢查結果：查看改動內容，有 build 和測試就執行。小的不一致自己修；大的不要重做，寫下來即可。只有 CEO 要求時才 commit。',
+      '2. 向 CEO 回報：做了什麼、由誰做、檢查了什麼、有哪些問題。',
+      '3. 對照計畫的完成標準，判斷目標是否達成。沒檢查過就不要宣告達成。',
+      roster
+        ? [
+            '4. 如果目標尚未達成，而且不需要 CEO 做決定，就規劃下一次迭代：修正、未完成的部分、朝目標的下一步。團隊會在沒有 CEO 參與的情況下繼續。',
+            '',
+            planRules(roster),
+          ].join('\n')
+        : '',
+      '',
+      '在回覆的最後放上結論區塊：',
+      '```team-status',
+      '{"status": "continue", "reason": "一句話"}',
+      '```',
+      'status：done 表示目標達成；continue 表示還需要一次迭代；blocked 表示沒有 CEO 的答覆或決定，團隊就無法繼續（問題寫在回報裡）。',
+    ]
+      .filter(Boolean)
+      .join('\n'),
+
+  context: {
+    synthesis: (who) => `${who}，主持人彙整`,
+    plan: (who) => `${who}，團隊計畫`,
+    task: (who, subtitle) => `${who}，任務 ${subtitle}`,
+    edited: (files) => `\n（修改的檔案：${files}）`,
+    truncated: '\n…[已截斷]',
+    tasks: '任務：',
+    scope: (scope) => `（範圍：${scope}）`,
+  },
+
+  classifier: (team, recent, task) =>
+    [
+      '你是一個 AI agent 團隊的調度員。請評估 CEO 的任務：難度、領域、專案是否需要修改，以及是否需要整個團隊。負責人由系統選擇。',
+      '',
+      '團隊：',
+      team,
+      '',
+      '難度等級（tier）：',
+      '- trivial：簡短的回答、一個事實、單一位置的小修改、改寫',
+      '- standard：一般任務，例如中等規模的功能或函式、程式碼講解、一篇文字、一份計畫',
+      '- hard：跨多個檔案的多步驟工作、架構、棘手的 bug、深入分析',
+      '- critical：出錯代價很高的事，例如安全性、資料遷移、關鍵的架構決策',
+      '',
+      `領域（domain）：${DOMAINS.join(', ')}。`,
+      'needsChanges：如果需要修改專案裡的檔案或執行指令，就是 true。',
+      'team：如果工作量大、可以拆給不同專長（例如後端＋前端＋設計），或 CEO 要求在 agent 之間分工或分配角色，就是 true。提問、討論或單一負責人的任務：false。',
+      '不要高估難度：訂閱額度有限。',
+      '',
+      recent ? `最近的對話訊息：\n${recent}\n` : '',
+      `CEO 的任務：\n"""\n${task}\n"""`,
+      '',
+      'reason：20 個字以內，用繁體中文，說明任務的本質（不要提到 agent 的名字）。',
+    ].join('\n'),
+
+  rosterLine: (label, id, strengths, used, models) =>
+    `- ${label}（agent: "${id}"）：${strengths}。各難度使用的模型：${models}。訂閱額度已用 ${used}%。`,
+  pinnedModel: (model) => `所有難度都用 ${model}（由 CEO 固定）`,
+
+  readonlyClaude: (commands, browser) =>
+    `\n\n（唯讀模式：不要修改檔案。shell 指令一次只跑一個，不要用 cd、&& 或 |。允許的指令：${commands}。` +
+    (browser ? '在瀏覽器裡可以開啟並閱讀頁面，但不能點擊或輸入。' : '') +
+    '）',
+
+  readonlyGemini:
+    '\n\n（唯讀模式：不允許執行 shell 指令，請用檢視檔案、列出資料夾與搜尋的工具來了解專案。直接在這裡以文字回答；不要建立計畫、artifact 或檔案。）',
+
+  glitchGemini: '你上一次執行在回答之前就中斷了（工具呼叫損壞、串流被切斷或回覆是空的）。從中斷的地方繼續完成任務；已完成的步驟不要重做。',
+
+  contextCut: '…[上下文的開頭已截去]',
+};
+
+function planRules(roster: string): string {
+  return [
+    '團隊：',
+    roster,
+    '',
+    '計畫規則：',
+    '- 需要的話先了解專案（只讀），並考量對話中已經談定的事。',
+    '- 1–6 個有份量的任務。依專長分派，合理的地方讓整個團隊都參與：每個成員有自己的訂閱額度，不要全壓在一個人身上。也以同樣標準分派給你自己。',
+    '- 不同 agent 的任務會在同一個工作資料夾裡平行執行，所以每個任務要有自己的範圍（資料夾／檔案），而且範圍不重疊。如果某個任務需要另一個任務的結果，把它列在 dependsOn。',
+    '- 每個任務都是一份可獨立執行的交辦說明：負責人只看得到對話最近的部分，看不到你的想法。寫清楚要做什麼、在哪裡做、完成標準、如何驗證；並指出相關的專案檔案與文件。',
+    '- 不要另外加整合與驗證的任務：所有任務完成後，你會自己檢查結果。',
+    '',
+    '計畫區塊的格式：',
+    '```team-plan',
+    '{"tasks": [{"id": "t1", "title": "簡短標題", "agent": "codex", "domain": "code", "tier": "standard", "scope": "backend/", "dependsOn": [], "task": "詳細的交辦說明"}]}',
+    '```',
+    `agent：上面引號中的名稱之一；domain：${DOMAINS.join(', ')}；tier：trivial | standard | hard | critical。不要高估，額度有限。`,
+    'tier 決定使用的模型（見團隊清單）。只有 CEO 指定特定模型時，才在任務裡加上 "model"，例如 "model": "gemini-3.8-flash-high"。',
+  ].join('\n');
+}

@@ -1,10 +1,11 @@
 import { en, type Strings } from './en';
 import { ru } from './ru';
+import { zhTW } from './zhTW';
 
-export type Locale = 'en' | 'ru';
+export type Locale = 'en' | 'ru' | 'zh-tw';
 export type { Strings };
 
-const STRINGS: Record<Locale, Strings> = { en, ru };
+const STRINGS: Record<Locale, Strings> = { en, ru, 'zh-tw': zhTW };
 let current: Locale = 'en';
 
 /** The host sets the language from `harness.language` / VS Code's display language; the webview gets it with each state. */
@@ -23,8 +24,11 @@ export function t(): Strings {
 
 /** `harness.language` → a supported locale; `auto` follows VS Code's display language. */
 export function resolveLocale(setting: string | undefined, display: string): Locale {
-  if (setting === 'en' || setting === 'ru') return setting;
-  return display.toLowerCase().startsWith('ru') ? 'ru' : 'en';
+  if (setting === 'en' || setting === 'ru' || setting === 'zh-tw') return setting;
+  const lang = display.toLowerCase();
+  if (lang.startsWith('ru')) return 'ru';
+  // Traditional Chinese only: VS Code reports it as zh-tw. Simplified (zh-cn) falls back to English.
+  return lang.startsWith('zh-tw') || lang.startsWith('zh-hant') ? 'zh-tw' : 'en';
 }
 
 /** "resets at 21:05" today, "resets 1 Nov, 21:05" later. */
