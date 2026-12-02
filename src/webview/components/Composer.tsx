@@ -1,6 +1,9 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
 import type { AgentView, Autonomy, Mode, Prefs, Profile } from '../../core/types';
 import { t } from '../../i18n';
+import { IMAGE_FILE } from '../../core/paths';
+import type { ToWebview } from '../../protocol';
+import { usePreview } from '../previews';
 import { AGENT_SHORT, cx } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
 
@@ -31,10 +34,63 @@ const MODES: { id: Mode; icon: string }[] = [
 const PROFILES: Profile[] = ['eco', 'balanced', 'max'];
 const AUTONOMY: Autonomy[] = ['readonly', 'auto', 'full'];
 
+const URI_TYPES = ['application/vnd.code.uri-list', 'text/uri-list'];
+/** Larger files are not sent: the bytes travel to the host as base64 in one message. The host reports the skipped file. */
+const MAX_ATTACH_BYTES = 25 * 1024 * 1024;
+
+function carriesFiles(data: DataTransfer): boolean {
+  return Array.from(data.types).some((type) => type === 'Files' || type === 'resourceurls' || URI_TYPES.includes(type));
+}
+
+/** Local files and files of a remote window (WSL, SSH). The host keeps the ones on the machine the agents run on. */
+const ON_DISK = /^(file|vscode-remote):/;
+
+/** URIs of a drag from the editor's explorer or tabs. */
+function fileUris(data: DataTransfer): string[] {
+  const uris = new Set<string>();
+  for (const type of URI_TYPES) {
+    for (const line of data.getData(type).split(/\r?\n/)) if (ON_DISK.test(line)) uris.add(line.trim());
+  }
+  try {
+    for (const u of JSON.parse(data.getData('resourceurls') || '[]')) if (typeof u === 'string' && ON_DISK.test(u)) uris.add(u);
+  } catch {
+    /* not JSON */
+  }
+  return [...uris];
+}
+
+async function toBase64(file: File): Promise<string> {
+  if (file.size > MAX_ATTACH_BYTES) return '';
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+/**
+ * Hands dropped or pasted files to the host, which answers with paths for the draft. Files the editor knows by path go as
+ * URIs; the rest (a pasted screenshot, a file from the desktop) go as bytes. Returns false when there is nothing to attach.
+ */
+function attach(data: DataTransfer): boolean {
+  const uris = fileUris(data);
+  const files = uris.length ? [] : Array.from(data.files);
+  if (!uris.length && !files.length) return false;
+  // Always ends in exactly one `attach` message: the composer holds sending back until the host has answered it.
+  void Promise.all(files.map(async (f) => ({ name: f.name, data: await toBase64(f).catch(() => '') }))).then((encoded) =>
+    post({ type: 'attach', uris, files: encoded }),
+  );
+  return true;
+}
+
 export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue }, ref) {
   const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
   const [active, setActive] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  /** Drops and pastes the host has not answered yet: the message waits for their paths. */
+  const [attaching, setAttaching] = useState(0);
+  /** Paths of the files attached to the draft. */
+  const [attachments, setAttachments] = useState<string[]>(() => (loadUiState<{ attachments: string[] }>().attachments as string[]) ?? []);
   const area = useRef<HTMLTextAreaElement>(null);
 
   useImperativeHandle(ref, () => ({
@@ -48,7 +104,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     },
   }));
 
-  useEffect(() => saveUiState({ draft: text }), [text]);
+  useEffect(() => saveUiState({ draft: text, attachments }), [text, attachments]);
 
   useEffect(() => {
     const el = area.current;
@@ -62,6 +118,43 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     window.addEventListener('focus', focus);
     focus();
     return () => window.removeEventListener('focus', focus);
+  }, []);
+
+  // Files dropped anywhere on the chat (VS Code asks to hold Shift while dropping into a webview) are attached to the draft:
+  // shown above the input, and sent as paths at the end of the message, which is how agents are told about files.
+  useEffect(() => {
+    const onMessage = (e: MessageEvent<ToWebview>) => {
+      if (e.data?.type !== 'attached') return;
+      const { paths } = e.data;
+      setAttaching((n) => Math.max(0, n - 1));
+      setAttachments((cur) => [...cur, ...paths.filter((p) => !cur.includes(p))]);
+      area.current?.focus();
+    };
+    const onDragOver = (e: DragEvent) => {
+      if (!e.dataTransfer || !carriesFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      setDragging(true);
+    };
+    const onDragLeave = (e: DragEvent) => {
+      if (!e.relatedTarget) setDragging(false);
+    };
+    const onDrop = (e: DragEvent) => {
+      setDragging(false);
+      if (!e.dataTransfer || !attach(e.dataTransfer)) return;
+      e.preventDefault();
+      setAttaching((n) => n + 1);
+    };
+    window.addEventListener('message', onMessage);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
   }, []);
 
   const s = t();
@@ -97,9 +190,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   };
 
   const send = () => {
-    if (!text.trim()) return;
-    post({ type: 'send', text: text.trim(), prefs });
+    // Attachments go at the end of the message, one path in backticks per line: the chat shows the images among them as pictures.
+    const body = [text.trim(), attachments.map((p) => `\`${p}\``).join('\n')].filter(Boolean).join('\n\n');
+    if (!body || attaching) return;
+    post({ type: 'send', text: body, prefs });
     setText('');
+    setAttachments([]);
     setMention(null);
   };
 
@@ -146,7 +242,15 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
         </div>
       )}
 
-      <div className={cx('input-wrap', prefs.mode !== 'auto' && prefs.mode)}>
+      {attachments.length > 0 && (
+        <div className="attachments">
+          {attachments.map((p) => (
+            <AttachmentChip key={p} path={p} onRemove={() => setAttachments((cur) => cur.filter((x) => x !== p))} />
+          ))}
+        </div>
+      )}
+
+      <div className={cx('input-wrap', prefs.mode !== 'auto' && prefs.mode, dragging && 'dragging')}>
         {mention && options.length > 0 && (
           <div className="mention-menu">
             {options.map((o, i) => (
@@ -182,6 +286,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
             updateMention(e.target.value, e.target.selectionStart);
           }}
           onKeyDown={onKeyDown}
+          onPaste={(e) => {
+            // A screenshot or a copied file. Text copied from an office app also carries a picture of itself: keep the text.
+            if (!e.clipboardData.files.length || e.clipboardData.getData('text/plain') || !attach(e.clipboardData)) return;
+            e.preventDefault();
+            setAttaching((n) => n + 1);
+          }}
           onBlur={() => setTimeout(() => setMention(null), 100)}
         />
         <div className="input-actions">
@@ -193,7 +303,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
           <button
             className="send-button"
             title={running ? c.queue : c.send}
-            disabled={!text.trim()}
+            disabled={(!text.trim() && !attachments.length) || attaching > 0}
             onClick={send}
           >
             <i className={cx('codicon', running ? 'codicon-history' : 'codicon-send')} />
@@ -249,6 +359,29 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     </div>
   );
 });
+
+/** A file attached to the draft: a small picture for an image, the name, and a button to take it off. A click opens the file. */
+function AttachmentChip({ path, onRemove }: { path: string; onRemove: () => void }) {
+  const image = IMAGE_FILE.test(path);
+  const preview = usePreview(image ? path : undefined);
+  const [size, setSize] = useState('');
+  return (
+    <span className="attachment" title={path}>
+      <button className="attachment-open" onClick={() => post({ type: 'openFile', path })}>
+        {preview ? (
+          <img src={preview} alt="" onLoad={(e) => setSize(`${e.currentTarget.naturalWidth}×${e.currentTarget.naturalHeight}`)} />
+        ) : (
+          <i className={cx('codicon', image ? 'codicon-file-media' : 'codicon-file')} />
+        )}
+        <span className="attachment-name">{path.split(/[\\/]/).pop()}</span>
+        {size && <span className="attachment-size">{size}</span>}
+      </button>
+      <button className="icon-button subtle" title={t().composer.detach} onClick={onRemove}>
+        <i className="codicon codicon-close" />
+      </button>
+    </span>
+  );
+}
 
 /** Compact toolbar picker; the menu opens upwards and explains each option. */
 function Picker<T extends string>({

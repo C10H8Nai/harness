@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { splitAttachments } from '../../core/paths';
 import { stripPlanBlock } from '../../core/plan';
 import {
   AGENT_LABELS,
@@ -14,6 +15,7 @@ import {
   messageText,
 } from '../../core/types';
 import { t } from '../../i18n';
+import { usePreview } from '../previews';
 import { AGENT_SHORT, cx, formatDuration, formatTokens, isFileTool, toolIcon } from '../util';
 import { post } from '../vscode';
 import { Markdown } from './Markdown';
@@ -55,12 +57,30 @@ export function MessageView({ message, busy, canReview, outOfQuota }: Props) {
 }
 
 function UserMessage({ message }: { message: ChatMessage }) {
+  const { text, images } = splitAttachments(messageText(message));
   return (
     <div className="msg user">
       <div className="bubble">
-        <Markdown text={messageText(message)} />
+        {text && <Markdown text={text} />}
+        {images.length > 0 && (
+          <div className="message-images">
+            {images.map((p) => (
+              <MessageImage key={p} path={p} />
+            ))}
+          </div>
+        )}
       </div>
     </div>
+  );
+}
+
+/** An image the CEO's message names, shown as a picture. Without one (missing, too large) the path stays, and still opens the file. */
+function MessageImage({ path }: { path: string }) {
+  const data = usePreview(path);
+  return (
+    <button className={cx('message-image', data === '' && 'missing')} title={path} onClick={() => post({ type: 'openFile', path })}>
+      {data ? <img src={data} alt={path} /> : data === '' ? path : <i className="codicon codicon-loading codicon-modifier-spin" />}
+    </button>
   );
 }
 

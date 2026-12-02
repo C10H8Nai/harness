@@ -1,7 +1,9 @@
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import * as vscode from 'vscode';
+import { imagePreview, onAgentsHost, promptPath, saveAttachment } from '../core/attach';
+import { IMAGE_FILE } from '../core/paths';
 import { ClaudeAdapter } from '../core/agents/claude';
 import { CodexAdapter } from '../core/agents/codex';
 import { GeminiAdapter } from '../core/agents/gemini';
@@ -180,7 +182,11 @@ export class Controller implements vscode.Disposable {
     webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist')] };
     webview.html = renderHtml(webview, this.context.extensionUri, locale());
     this.webviews.add(webview);
-    const sub = webview.onDidReceiveMessage((m: ToHost) => this.handle(m).catch((e) => this.log.error(`handler: ${String(e)}`)));
+    const sub = webview.onDidReceiveMessage((m: ToHost) =>
+      (m.type === 'attach' ? this.attachFiles(webview, m) : m.type === 'preview' ? this.previews(webview, m.paths) : this.handle(m)).catch((e) =>
+        this.log.error(`handler: ${String(e)}`),
+      ),
+    );
     return new vscode.Disposable(() => {
       sub.dispose();
       this.webviews.delete(webview);
@@ -271,6 +277,42 @@ export class Controller implements vscode.Disposable {
         if (m.command === 'telegram') await this.telegram.connect();
         return;
     }
+  }
+
+  /** Files dropped or pasted into the composer. Only the view that asked gets the paths: it puts them into its draft. */
+  private async attachFiles(webview: vscode.Webview, m: Extract<ToHost, { type: 'attach' }>): Promise<void> {
+    const cwd = this.cwd();
+    const paths = new Set<string>();
+    for (const u of vscode.workspace.isTrusted ? m.uris : []) {
+      try {
+        const uri = vscode.Uri.parse(u, true);
+        if (onAgentsHost(uri.scheme, !!vscode.env.remoteName)) paths.add(promptPath(uri.fsPath, cwd));
+      } catch {
+        /* not a URI */
+      }
+    }
+    for (const f of vscode.workspace.isTrusted ? m.files : []) {
+      let file: string | undefined;
+      try {
+        file = saveAttachment(cwd, f.name, Buffer.from(f.data, 'base64'));
+      } catch (e) {
+        // A project that can't be written to: the other files and the answer below still go out.
+        this.log.error(`attachment ${f.name}: ${String(e)}`);
+      }
+      if (file) paths.add(promptPath(file, cwd));
+      else void vscode.window.showWarningMessage(t().host.attachSkipped(f.name));
+    }
+    // Always answer, even with nothing: the view holds its message back until its attachments have settled.
+    const msg: ToWebview = { type: 'attached', paths: [...paths] };
+    void webview.postMessage(msg);
+  }
+
+  /** Pictures for the view that asked. Every path gets an answer, so the view stops waiting for the ones without a picture. */
+  private async previews(webview: vscode.Webview, paths: string[]): Promise<void> {
+    const cwd = this.cwd();
+    const items = paths.map((path) => ({ path, data: (vscode.workspace.isTrusted && imagePreview(path, cwd)) || '' }));
+    const msg: ToWebview = { type: 'previews', items };
+    void webview.postMessage(msg);
   }
 
   private scheduleEmit(): void {
@@ -382,13 +424,16 @@ export class Controller implements vscode.Disposable {
     const file = m?.[1] ?? ref;
     const line = m?.[2] ? Math.max(0, Number(m[2]) - 1) : undefined;
     const root = vscode.workspace.workspaceFolders?.[0]?.uri;
-    let uri: vscode.Uri | undefined = isAbsolute(file) ? vscode.Uri.file(file) : root && vscode.Uri.joinPath(root, file);
+    // Without a folder open, agents work in the home folder, and that is what attachments are saved and named against.
+    let uri: vscode.Uri | undefined = isAbsolute(file) ? vscode.Uri.file(file) : root ? vscode.Uri.joinPath(root, file) : vscode.Uri.file(join(this.cwd(), file));
     if (uri && !(await exists(uri))) uri = undefined;
     if (!uri && !isAbsolute(file)) {
       const found = await vscode.workspace.findFiles(`**/${file.replace(/^\.?\//, '')}`, '**/node_modules/**', 1);
       uri = found[0];
     }
     if (!uri) return void vscode.window.showWarningMessage(t().host.fileNotFound(file));
+    // A picture opens in the image viewer: the text editor only says the file is binary.
+    if (IMAGE_FILE.test(file)) return void (await vscode.commands.executeCommand('vscode.open', uri));
     const selection = line !== undefined ? new vscode.Range(line, 0, line, 0) : undefined;
     await vscode.window.showTextDocument(uri, {
       preview: true,
