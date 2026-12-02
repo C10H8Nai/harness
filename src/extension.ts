@@ -23,6 +23,8 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.commands.registerCommand('harness.newChat', () => c.newChat()),
     vscode.commands.registerCommand('harness.openInEditor', () => c.openInEditor()),
+    // The same, as the button in the editor's title bar: it carries the extension's icon instead of "open in a tab".
+    vscode.commands.registerCommand('harness.open', () => c.openInEditor()),
     vscode.commands.registerCommand('harness.refreshAgents', () => c.refreshAgents().then(() => c.refreshLimits(undefined, true))),
     vscode.commands.registerCommand('harness.showLog', () => log.show()),
     vscode.commands.registerCommand('harness.telegram.connect', () => c.telegram.connect()),

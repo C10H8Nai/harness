@@ -3,6 +3,7 @@
   "untrusted.description": "Агенты запускают команды и правят файлы в проекте, поэтому в ограниченном режиме чат открывается только для чтения истории.",
   "command.newChat": "Новый чат",
   "command.openInEditor": "Открыть чат во вкладке редактора",
+  "command.open": "Открыть чат команды ИИ",
   "command.refreshAgents": "Проверить агентов",
   "command.showLog": "Показать лог",
   "command.telegramConnect": "Подключить Telegram",

@@ -85,6 +85,15 @@
         "icon": "$(link-external)"
       },
       {
+        "command": "harness.open",
+        "title": "%command.open%",
+        "category": "Harness",
+        "icon": {
+          "light": "media/icon-light.svg",
+          "dark": "media/icon-dark.svg"
+        }
+      },
+      {
         "command": "harness.refreshAgents",
         "title": "%command.refreshAgents%",
         "category": "Harness",
@@ -134,6 +143,19 @@
           "command": "harness.telegram.connect",
           "when": "view == harness.chat",
           "group": "overflow@3"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "harness.open",
+          "when": "activeWebviewPanelId != 'harness.panel'",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "harness.open",
+          "when": "false"
         }
       ]
     },
