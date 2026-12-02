@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { exhaustedUntil } from '../../core/quota';
-import type { AgentView, LimitWindow, Prefs, TelegramView, ViewState } from '../../core/types';
+import type { AgentView, Effort, LimitWindow, Prefs, TelegramView, ViewState } from '../../core/types';
 import { formatReset, t } from '../../i18n';
 import { AGENT_SHORT, cx, limitLevel, limitsTooltip, liveWindow, relativeTime } from '../util';
 import { post } from '../vscode';
+import { geminiCard } from '../geminiCard';
+import { EffortSlider } from './EffortSlider';
 
 interface Props {
   state: ViewState;
@@ -36,14 +38,20 @@ export function Header({ state, prefs, onPrefs }: Props) {
       </div>
 
       <div className="team-strip">
-        {state.agents.map((a) => (
-          <AgentPill
-            key={a.id}
-            agent={a}
-            pinned={prefs.models?.[a.id]}
-            onPin={(model) => onPrefs({ ...prefs, models: { ...prefs.models, [a.id]: model } })}
-          />
-        ))}
+        {state.agents.map((a) => {
+          const card = a.id === 'gemini' ? geminiCard(a.models, prefs) : undefined;
+          return (
+            <AgentPill
+              key={a.id}
+              agent={card ? { ...a, models: card.families } : a}
+              pinned={card ? card.family : prefs.models?.[a.id]}
+              effort={card?.effort}
+              levels={card?.levels}
+              onPin={(model) => onPrefs(card ? card.chooseFamily(model) : { ...prefs, models: { ...prefs.models, [a.id]: model } })}
+              onEffort={(level) => card && onPrefs(card.chooseEffort(level))}
+            />
+          );
+        })}
       </div>
 
       {historyOpen && (
@@ -70,7 +78,16 @@ function TelegramButton({ view }: { view: TelegramView }) {
   );
 }
 
-function AgentPill({ agent, pinned, onPin }: { agent: AgentView; pinned?: string; onPin: (model: string | undefined) => void }) {
+interface PinProps {
+  agent: AgentView;
+  pinned?: string;
+  effort?: Effort;
+  levels?: Effort[];
+  onPin: (model: string | undefined) => void;
+  onEffort: (level: Effort | undefined) => void;
+}
+
+function AgentPill({ agent, pinned, effort, levels, onPin, onEffort }: PinProps) {
   const [open, setOpen] = useState(false);
   const off = !agent.installed || !agent.enabled;
   const { agents: a, limits } = t();
@@ -82,6 +99,7 @@ function AgentPill({ agent, pinned, onPin }: { agent: AgentView; pinned?: string
     until ? `${a.outOfQuota} (${formatReset(until)}): ${agent.limits?.exhausted?.message}` : '',
     agent.installed ? limitsTooltip(agent.limits) : '',
     pinned ? a.pinned(pinned) : '',
+    effort ? `${t().message.route.effort}: ${effort}` : '',
     off ? '' : a.clickForMenu,
   ]
     .filter(Boolean)
@@ -97,7 +115,8 @@ function AgentPill({ agent, pinned, onPin }: { agent: AgentView; pinned?: string
         <div className="agent-card-top">
           <span className="avatar small">{AGENT_SHORT[agent.id]}</span>
           <span className="agent-card-name">{agent.label}</span>
-          {pinned && <i className="codicon codicon-pinned agent-card-pin" />}
+          {agent.id === 'gemini' && (pinned || effort) && <span>{[pinned, effort].filter(Boolean).join(' · ')}</span>}
+          {(pinned || effort) && <i className="codicon codicon-pinned agent-card-pin" />}
         </div>
         {off ? (
           <div className="agent-card-status">{status}</div>
@@ -112,13 +131,13 @@ function AgentPill({ agent, pinned, onPin }: { agent: AgentView; pinned?: string
           </div>
         )}
       </div>
-      {open && <AgentMenu agent={agent} pinned={pinned} until={until} onPin={onPin} onClose={() => setOpen(false)} />}
+      {open && <AgentMenu agent={agent} pinned={pinned} until={until} effort={effort} levels={levels} onPin={onPin} onEffort={onEffort} onClose={() => setOpen(false)} />}
     </div>
   );
 }
 
 /** The agent card's menu: pin a model, re-read the quota, put an agent marked as out of quota back to work. */
-function AgentMenu({ agent, pinned, until, onPin, onClose }: { agent: AgentView; pinned?: string; until?: number; onPin: (model: string | undefined) => void; onClose: () => void }) {
+function AgentMenu({ agent, pinned, until, effort, levels, onPin, onEffort, onClose }: PinProps & { until?: number; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -136,7 +155,7 @@ function AgentMenu({ agent, pinned, until, onPin, onClose }: { agent: AgentView;
   const a = t().agents;
   const choose = (model: string | undefined) => {
     onPin(model);
-    onClose();
+    if (agent.id !== 'gemini') onClose();
   };
   const models = pinned && !agent.models.includes(pinned) ? [pinned, ...agent.models] : agent.models;
   return (
@@ -155,6 +174,7 @@ function AgentMenu({ agent, pinned, until, onPin, onClose }: { agent: AgentView;
           <span className="picker-option-label mono">{m}</span>
         </button>
       ))}
+      {!!levels?.length && <EffortSlider levels={levels} value={effort} onChange={onEffort} />}
       <div className="picker-separator" />
       {until && (
         <button className="picker-option" role="menuitem" onClick={() => (post({ type: 'resetQuota', agent: agent.id }), onClose())}>

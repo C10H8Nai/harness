@@ -1,3 +1,4 @@
+import { geminiVariant } from './geminiModels';
 import { randomUUID } from 'node:crypto';
 import { formatReset, t } from '../i18n';
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
@@ -763,6 +764,7 @@ export class Orchestrator {
 
   private async dispatch(o: DispatchOpts): Promise<ChatMessage> {
     const { route } = o;
+    if (route.agent === 'gemini') route.effort = geminiVariant(route.model)?.effort ?? route.effort;
     const conv = this.conversation;
     const msg = o.message ?? this.add({ role: 'agent', parts: [], status: 'streaming' });
     Object.assign(msg, {
@@ -972,6 +974,7 @@ export class Orchestrator {
       recent,
       cwd: this.deps.cwd(),
       models: prefs.models,
+      efforts: prefs.efforts,
     };
   }
 

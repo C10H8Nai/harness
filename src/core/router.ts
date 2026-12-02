@@ -1,3 +1,4 @@
+import { geminiChoice } from './geminiModels';
 import { t } from '../i18n';
 import { prompts } from './prompts';
 import { exhaustedUntil } from './quota';
@@ -10,6 +11,7 @@ import {
   type AgentLimits,
   type Autonomy,
   type Domain,
+  type Effort,
   type LimitWindow,
   type ModelChoice,
   type Profile,
@@ -36,6 +38,7 @@ export interface RouteContext {
   cwd: string;
   /** Models the CEO pinned per agent. */
   models?: Partial<Record<AgentId, string>>;
+  efforts?: Partial<Record<AgentId, Effort>>;
 }
 
 export interface Assessment {
@@ -69,6 +72,7 @@ export class Router {
     private readonly config: () => RouterConfig,
     private readonly adapters: Record<AgentId, AgentAdapter>,
     private readonly scratchDir: () => string,
+    private readonly geminiModels: () => string[] = () => [],
   ) {}
 
   /** Full routing for a message without an explicit @mention. */
@@ -96,8 +100,10 @@ export class Router {
   finish(agent: AgentId, a: Assessment, ctx: RouteContext, via: RouteInfo['via'], exactTier = false): RouteInfo {
     const tier = exactTier ? a.tier : shiftTier(a.tier, ctx.profile);
     const choice = this.modelFor(agent, tier);
-    const model = ctx.models?.[agent] || choice.model;
-    return { agent, model, effort: choice.effort, tier, domain: a.domain, autonomy: ctx.autonomy, reason: a.reason, via };
+    const selected = agent === 'gemini'
+      ? geminiChoice(choice, ctx.models?.gemini, ctx.efforts?.gemini, this.geminiModels())
+      : { model: ctx.models?.[agent] || choice.model, effort: choice.effort };
+    return { agent, ...selected, tier, domain: a.domain, autonomy: ctx.autonomy, reason: a.reason, via };
   }
 
   modelFor(agent: AgentId, tier: Tier): ModelChoice {

@@ -232,6 +232,7 @@ export interface Prefs {
   autopilot: boolean;
   /** Models the CEO pinned: every run of that agent uses it instead of the tier's model. */
   models?: Partial<Record<AgentId, string>>;
+  efforts?: Partial<Record<AgentId, Effort>>;
 }
 
 export interface AgentView {
