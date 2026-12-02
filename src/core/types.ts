@@ -84,6 +84,7 @@ export type AgentEvent =
   | { kind: 'text'; delta: string; newBlock?: boolean }
   | { kind: 'tool'; id: string; name: string; detail?: string }
   | { kind: 'tool_done'; id: string; ok: boolean }
+  | { kind: 'reconnecting'; message: string }
   | { kind: 'usage'; usage: Usage }
   | { kind: 'limits'; limits: AgentLimits }
   | { kind: 'error'; message: string };
@@ -201,6 +202,7 @@ export interface ChatMessage {
   iteration?: number;
   /** kind 'report': the lead's verdict. */
   teamStatus?: TeamStatus;
+  reconnectNotice?: string;
   usage?: Usage;
   error?: string;
   /** The run failed because the agent's subscription quota is spent. */

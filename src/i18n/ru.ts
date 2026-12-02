@@ -352,6 +352,7 @@ export const ru: Strings = {
     missingCwd: (dir) => `рабочая папка не найдена: ${dir}`,
     turnFailed: 'ход завершился ошибкой',
     codexError: 'ошибка codex',
+    capacityRetry: (attempt) => `Модель перегружена. Повторное подключение (${attempt})…`,
     denied: (actions) => `Нет разрешения на: ${actions} — попробуйте режим «Правки»`,
     emptyReply: 'пустой ответ',
     noAnswer: (cli) => `${cli} завершил запуск без ответа`,

@@ -360,6 +360,7 @@ export const en = {
     missingCwd: (dir: string) => `the working folder is missing: ${dir}`,
     turnFailed: 'the turn failed',
     codexError: 'codex error',
+    capacityRetry: (attempt: string) => `Model at capacity. Reconnecting (${attempt})…`,
     denied: (actions: string) => `No permission for: ${actions}. Try the “Edits” mode`,
     emptyReply: 'empty reply',
     noAnswer: (cli: string) => `${cli} ended the run without an answer`,

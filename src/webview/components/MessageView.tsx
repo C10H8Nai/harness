@@ -116,7 +116,8 @@ function AgentMessage({ message: m, busy, canReview, outOfQuota }: Props) {
           </button>
         )}
 
-        {m.status === 'streaming' && !text && !m.parts.some((p) => p.type === 'tool' && p.status === 'running') && (
+        {m.status === 'streaming' && m.reconnectNotice && <div className="thinking" role="status">{m.reconnectNotice}</div>}
+        {m.status === 'streaming' && !m.reconnectNotice && !text && !m.parts.some((p) => p.type === 'tool' && p.status === 'running') && (
           <div className="thinking">
             {s.thinking}<span className="dots" />
           </div>

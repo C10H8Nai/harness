@@ -70,8 +70,9 @@ export class CodexAdapter implements AgentAdapter {
       }
 
       if (res.aborted) return { ok: false, text: state.text, sessionId, error: t().cli.stopped };
-      if (state.failure || (res.code !== 0 && !state.completed)) {
-        const error = state.failure ?? (res.stderr.trim().split('\n').slice(-3).join('\n') || t().cli.exited('codex', res.code));
+      if (state.failure || (!state.completed && (res.code !== 0 || state.lastReconnect))) {
+        const diagnostic = res.stderr.trim().split('\n').slice(-3).join('\n');
+        const error = state.failure ?? (diagnostic || state.lastReconnect || t().cli.exited('codex', res.code));
         return { ok: false, text: state.text, sessionId, error, usage: state.usage };
       }
       let structured: unknown;
@@ -108,6 +109,7 @@ class CodexStream {
   threadId?: string;
   usage?: Usage;
   failure?: string;
+  lastReconnect?: string;
   completed = false;
   text = '';
   lastMessage = '';
@@ -141,9 +143,18 @@ class CodexStream {
       case 'turn.failed':
         this.failure = ev.error?.message ?? t().cli.turnFailed;
         break;
-      case 'error':
-        this.failure = ev.message ?? t().cli.codexError;
+      case 'error': {
+        const message = ev.message ?? t().cli.codexError;
+        const retry = /^Reconnecting(?:\.{3}|…)\s*(\d+\/\d+)/i.exec(message);
+        if (retry) {
+          this.lastReconnect = message;
+          const notice = /model is at capacity/i.test(message) ? t().cli.capacityRetry(retry[1]) : message;
+          this.emit({ kind: 'reconnecting', message: notice });
+        } else {
+          this.failure = message;
+        }
         break;
+      }
     }
   }
 
