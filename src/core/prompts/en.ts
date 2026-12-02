@@ -213,7 +213,7 @@ export const en = {
     ')',
 
   readonlyGemini:
-    "\n\n(Read-only mode: shell commands are not allowed, so explore the project with the file viewing, folder listing and search tools. Answer right here, as text in the chat; don't create plans, artifacts or files.)",
+    "\n\n(Read-only mode: writing files, shell commands and MCP tools (fast batch search included) are denied, so explore the project with the file viewing, folder listing and search tools (grep_search, find_by_name). Answer right here, as text in the chat; don't create plans, artifacts or files.)",
 
   glitchGemini:
     "Your previous run stopped before you answered (a broken tool call, a cut stream or an empty reply). Carry on with the task from where you left off; don't redo finished steps.",
