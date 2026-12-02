@@ -8,7 +8,7 @@ It works **through the official CLIs on your own subscriptions**: the extension 
 
 ## Features
 
-- **Routing.** Without an @mention, a cheap model (Haiku / Luna / Flash at low effort) assesses the task: complexity (`trivial → critical`), area (code, frontend, design, marketing…) and whether the whole team is needed. The assignee is picked by rules, not by the classifier: the agent order for the area (`harness.routing.affinity`) and the quota already spent. Every 60% of spent quota outweighs one step of preference, so the work spreads across all your subscriptions. The router skips an agent that has almost run out of quota.
+- **Routing.** Without an @mention, a cheap model (Haiku / Luna / Hydrogen at low effort) assesses the task: complexity (`trivial → critical`), area (code, frontend, design, marketing…) and whether the whole team is needed. The assignee is picked by rules, not by the classifier: the agent order for the area (`harness.routing.affinity`) and the quota already spent. Every 60% of spent quota outweighs one step of preference, so the work spreads across all your subscriptions. The router skips an agent that has almost run out of quota.
 - **Team.** In Team mode (or in Auto, when the classifier decides the work is large or the CEO asks to split the roles), the lead makes a plan of 2–6 tasks and assigns them by strengths. Tasks of different agents run in parallel, tasks of one agent run in turn, dependencies first. At the end the lead checks the result against the done criteria and gives a verdict: the goal is reached, another iteration is needed, or the CEO has to decide. The task card shows the plan's progress.
 - **Autopilot** (a toggle next to the mode, on by default). If the lead decides another iteration is needed, it plans it right away and the team continues without the CEO until the goal is reached. Autopilot stops when the lead needs the CEO's decision, when the iteration limit is reached (`harness.team.maxIterations`, 5 by default), when no task of an iteration succeeded, when all agents are nearly out of quota, or when the CEO sends a new message. The "Another iteration" button under the lead's check continues the work manually.
 - **@mentions.** `@claude`, `@codex` and `@gemini` address an agent directly. With several mentions, the agents reply in parallel. `@all` starts a brainstorm. Russian aliases work too (`@клод`, `@кодекс`, `@джемини`, `@все`).
@@ -58,7 +58,7 @@ From Telegram you can:
 - use the buttons under answers as in the extension: Retry / Hand over, Review, Fix, Another iteration, Another round, Stronger;
 - `/status`: the team, limits, settings; `/stop`; `/new`; `/chats`;
 - `/mode`, `/profile`, `/access` (full access asks first), `/autopilot`;
-- `/model gemini gemini-3.8-flash-high`, `/model gemini auto`: pin or unpin a model.
+- `/model gemini gemini-4-hydrogen-high`, `/model gemini auto`: pin or unpin a model.
 
 The bot works while VS Code is open: the extension long-polls Telegram, so no public URL is needed. Messages that arrived while VS Code was closed are not run. With several windows open, one serves the bot (`/status` shows which); to switch, run **Harness: Connect Telegram** → "Serve Telegram from this window". In Restricted Mode the bot shows the chat but runs no agents.
 

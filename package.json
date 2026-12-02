@@ -321,19 +321,19 @@
             },
             "gemini": {
               "trivial": {
-                "model": "gemini-3.8-flash-low",
+                "model": "gemini-4-hydrogen-low",
                 "effort": "low"
               },
               "standard": {
-                "model": "gemini-4-argon-low",
+                "model": "gemini-4-hydrogen-low",
                 "effort": "low"
               },
               "hard": {
-                "model": "gemini-4-argon-medium",
+                "model": "gemini-4-hydrogen-medium",
                 "effort": "medium"
               },
               "critical": {
-                "model": "gemini-4-argon-high",
+                "model": "gemini-4-hydrogen-high",
                 "effort": "high"
               }
             }

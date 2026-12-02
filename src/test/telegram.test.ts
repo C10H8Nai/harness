@@ -198,8 +198,8 @@ test('telegram bridge: link a chat with a one-time code, then watch and steer th
     // Settings and pins from the phone reach every view.
     tg.say('/mode team');
     await until(() => last()?.prefs.mode === 'team', 'mode from telegram');
-    tg.say('/model gemini gemini-3.8-flash-low');
-    await until(() => last()?.prefs.models?.gemini === 'gemini-3.8-flash-low', 'pin from telegram');
+    tg.say('/model gemini gemini-4-hydrogen-low');
+    await until(() => last()?.prefs.models?.gemini === 'gemini-4-hydrogen-low', 'pin from telegram');
     tg.say('/access full');
     await until(() => texts().some((x) => x.startsWith('⚠️ Полный доступ')), 'full access asks first');
     assert.equal(last()!.prefs.autonomy, 'auto');
@@ -209,7 +209,7 @@ test('telegram bridge: link a chat with a one-time code, then watch and steer th
     tg.say('/status');
     const status = await until(() => texts().find((x) => x.startsWith('🧭 <b>Harness</b> · test-project')), 'status');
     assert.match(status, /Режим: Команда · Расход лимитов: Баланс · Доступ: Полный доступ · Автопилот: вкл/);
-    assert.match(status, /<b>Gemini<\/b> — свободен · .*📌 <code>gemini-3\.8-flash-low<\/code>/);
+    assert.match(status, /<b>Gemini<\/b> — свободен · .*📌 <code>gemini-4-hydrogen-low<\/code>/);
 
     // A new chat from the phone is announced; old messages are not replayed.
     const before = texts().length;
