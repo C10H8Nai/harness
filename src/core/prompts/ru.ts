@@ -235,6 +235,6 @@ function planRules(roster: string): string {
     '{"tasks": [{"id": "t1", "title": "Короткое название", "agent": "codex", "domain": "code", "tier": "standard", "scope": "backend/", "dependsOn": [], "task": "Подробное ТЗ"}]}',
     '```',
     `agent — одно из имён в кавычках выше; domain: ${DOMAINS.join(', ')}; tier: trivial | standard | hard | critical — не завышай, лимиты ограничены.`,
-    'Tier определяет модель (см. список команды). Поле "model" добавляй к задаче, только если CEO попросил конкретную модель, например "model": "gemini-3.8-flash-high".',
+    'Tier определяет модель (см. список команды). Поле "model" добавляй к задаче, только если CEO попросил конкретную модель, например "model": "gemini-4-hydrogen-high".',
   ].join('\n');
 }

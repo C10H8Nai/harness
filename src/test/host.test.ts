@@ -425,15 +425,15 @@ test('models: the CEO pins a model per agent; every run of that agent uses it', 
   try {
     webview.send({ type: 'ready' });
     const ready = await until(() => (last()?.agents.every((a) => a.installed) ? last() : undefined), 'agents detected');
-    assert.ok(ready.agents.find((a) => a.id === 'gemini')!.models.includes('gemini-4-argon-high'), 'configured models are offered');
-    const prefs = { mode: 'auto', profile: 'balanced', autonomy: 'readonly', autopilot: true, models: { gemini: 'gemini-3.8-flash-high' } };
+    assert.ok(ready.agents.find((a) => a.id === 'gemini')!.models.includes('gemini-4-hydrogen-high'), 'configured models are offered');
+    const prefs = { mode: 'auto', profile: 'balanced', autonomy: 'readonly', autopilot: true, models: { gemini: 'gemini-4-neon-low' } };
     webview.send({ type: 'prefs', prefs });
-    await until(() => (last()?.prefs.models?.gemini === 'gemini-3.8-flash-high' ? last() : undefined), 'pin echoed to the views');
+    await until(() => (last()?.prefs.models?.gemini === 'gemini-4-neon-low' ? last() : undefined), 'pin echoed to the views');
     webview.send({ type: 'send', text: '@gemini критически важно: проверь архитектуру', prefs });
     const s = await until(() => (last()?.running === false && last()!.conversation.messages.some((m) => m.agent === 'gemini') ? last() : undefined), 'gemini answered');
     const answer = s.conversation.messages.find((m) => m.agent === 'gemini')!;
     assert.equal(answer.route?.tier, 'critical');
-    assert.equal(answer.route?.model, 'gemini-3.8-flash-high');
+    assert.equal(answer.route?.model, 'gemini-4-neon-low');
   } finally {
     dispose();
   }

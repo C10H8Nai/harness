@@ -240,6 +240,6 @@ function planRules(roster: string): string {
     '{"tasks": [{"id": "t1", "title": "Short title", "agent": "codex", "domain": "code", "tier": "standard", "scope": "backend/", "dependsOn": [], "task": "Detailed brief"}]}',
     '```',
     `agent: one of the quoted names above; domain: ${DOMAINS.join(', ')}; tier: trivial | standard | hard | critical. Don't overrate it, limits are finite.`,
-    'The tier picks the model (see the team list). Add "model" to a task only when the CEO asked for a specific model, e.g. "model": "gemini-3.8-flash-high".',
+    'The tier picks the model (see the team list). Add "model" to a task only when the CEO asked for a specific model, e.g. "model": "gemini-4-hydrogen-high".',
   ].join('\n');
 }

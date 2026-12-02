@@ -175,16 +175,16 @@ test('router: affinity first, spent quota shifts work to colleagues', () => {
 test('router: tier maps to model and effort', () => {
   assert.deepEqual(router.modelFor('claude', 'trivial'), { model: 'haiku', effort: 'low' });
   assert.deepEqual(router.modelFor('codex', 'critical'), { model: 'gpt-6-astra', effort: 'high' });
-  assert.deepEqual(router.modelFor('gemini', 'standard'), { model: 'gemini-4-argon-low', effort: 'low' });
+  assert.deepEqual(router.modelFor('gemini', 'standard'), { model: 'gemini-4-hydrogen-low', effort: 'low' });
 });
 
 test('router: a mention keeps the tier of the agent\'s ongoing work', () => {
   const c: RouteContext = { ...ctx(), profile: 'balanced', autonomy: 'auto', recent: '', cwd: '' };
   const followUp = 'ты можешь продолжать свою часть работы или нет?';
-  assert.equal(router.forAgent('gemini', followUp, c).model, 'gemini-3.8-flash-low');
-  assert.equal(router.forAgent('gemini', followUp, c, undefined, 'hard').model, 'gemini-4-argon-medium');
+  assert.equal(router.forAgent('gemini', followUp, c).model, 'gemini-4-hydrogen-low');
+  assert.equal(router.forAgent('gemini', followUp, c, undefined, 'hard').model, 'gemini-4-hydrogen-medium');
   assert.equal(router.forAgent('gemini', 'спасибо!', c, undefined, 'hard').tier, 'trivial');
-  assert.equal(router.forAgent('gemini', `вопрос критический, ${followUp}`, c, undefined, 'standard').model, 'gemini-4-argon-high');
+  assert.equal(router.forAgent('gemini', `вопрос критический, ${followUp}`, c, undefined, 'standard').model, 'gemini-4-hydrogen-high');
   assert.equal(router.forAgent('gemini', followUp, { ...c, profile: 'max' }).tier, 'standard');
 });
 
@@ -205,7 +205,7 @@ test('router: an effort the CEO pinned replaces the tier\'s effort, the way a pi
 
 test('discussions and reviews run on strong models', () => {
   assert.equal(discussionTier('как назвать проект?', 'balanced'), 'hard');
-  assert.equal(router.modelFor('gemini', discussionTier('как назвать проект?', 'balanced')).model, 'gemini-4-argon-medium');
+  assert.equal(router.modelFor('gemini', discussionTier('как назвать проект?', 'balanced')).model, 'gemini-4-hydrogen-medium');
   assert.equal(discussionTier('критический выбор архитектуры', 'balanced'), 'critical');
   assert.equal(discussionTier('как назвать проект?', 'max'), 'critical');
   assert.equal(discussionTier('как назвать проект?', 'eco'), 'standard');
