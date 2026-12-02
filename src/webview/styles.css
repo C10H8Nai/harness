@@ -1624,9 +1624,29 @@ kbd {
 .agent-menu {
   top: calc(100% + 4px);
   bottom: auto;
+  display: flex;
+  flex-direction: column;
   min-width: 210px;
   max-height: 60vh;
   overflow-y: auto;
+}
+
+/* Only the model list gives up height: the effort and the actions keep theirs. */
+.agent-menu > * {
+  flex: none;
+}
+
+.agent-menu > .agent-menu-models {
+  flex: 0 1 auto;
+  min-height: 48px;
+  overflow-y: auto;
+  scroll-behavior: smooth;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-menu > .agent-menu-models {
+    scroll-behavior: auto;
+  }
 }
 
 .team-strip .agent-card:last-child .agent-menu {

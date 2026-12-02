@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
 import { exhaustedUntil } from '../../core/quota';
 import type { AgentId, AgentView, Effort, LimitWindow, Prefs, TelegramView, ViewState } from '../../core/types';
 import { formatReset, t } from '../../i18n';
@@ -159,19 +159,22 @@ function AgentMenu({ agent, pinned, effort, until, onPin, onEffort, onClose }: P
   return (
     <div className="picker-menu agent-menu" ref={ref} role="menu">
       <div className="picker-title">{a.modelMenu}</div>
-      <button className="picker-option" role="menuitemradio" aria-checked={!pinned} onClick={() => choose(undefined)}>
-        <i className={cx('codicon', pinned ? 'codicon-blank' : 'codicon-check')} />
-        <span>
-          <span className="picker-option-label">{a.modelAuto}</span>
-          <span className="picker-option-desc">{a.modelAutoHint}</span>
-        </span>
-      </button>
-      {models.map((m) => (
-        <button key={m} className="picker-option" role="menuitemradio" aria-checked={pinned === m} onClick={() => choose(m)}>
-          <i className={cx('codicon', pinned === m ? 'codicon-check' : 'codicon-blank')} />
-          <span className="picker-option-label mono">{m}</span>
+      {/* Only the models scroll: the effort and the actions below stay in view however long the list is. */}
+      <div className="agent-menu-models" onMouseMove={revealOption}>
+        <button className="picker-option" role="menuitemradio" aria-checked={!pinned} onClick={() => choose(undefined)}>
+          <i className={cx('codicon', pinned ? 'codicon-blank' : 'codicon-check')} />
+          <span>
+            <span className="picker-option-label">{a.modelAuto}</span>
+            <span className="picker-option-desc">{a.modelAutoHint}</span>
+          </span>
         </button>
-      ))}
+        {models.map((m) => (
+          <button key={m} className="picker-option" role="menuitemradio" aria-checked={pinned === m} onClick={() => choose(m)}>
+            <i className={cx('codicon', pinned === m ? 'codicon-check' : 'codicon-blank')} />
+            <span className="picker-option-label mono">{m}</span>
+          </button>
+        ))}
+      </div>
       {efforts && (
         <>
           <div className="picker-separator" />
@@ -194,6 +197,20 @@ function AgentMenu({ agent, pinned, effort, until, onPin, onEffort, onClose }: P
       </button>
     </div>
   );
+}
+
+/**
+ * The mouse reached an option that the list cuts off: scroll just enough to show all of it.
+ * Only a real move counts (the browser also reports one with no movement after a scroll), so wheel scrolling is never pushed back.
+ */
+function revealOption(e: ReactMouseEvent<HTMLDivElement>) {
+  if (!e.movementX && !e.movementY) return;
+  const option = (e.target as HTMLElement).closest('.picker-option');
+  if (!option) return;
+  const list = e.currentTarget.getBoundingClientRect();
+  const box = option.getBoundingClientRect();
+  const by = box.bottom > list.bottom ? box.bottom - list.bottom : box.top < list.top ? box.top - list.top : 0;
+  if (by) e.currentTarget.scrollBy({ top: by });
 }
 
 /** The effort as a slider, the way the CLIs' own interfaces show it. The first stop is Auto, then the levels in order. */
