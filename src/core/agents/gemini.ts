@@ -45,7 +45,7 @@ export class GeminiAdapter implements AgentAdapter {
 
   async run(req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
     const path = (await resolveBinary(this.binary())) ?? this.binary();
-    const autonomy = req.ephemeral ? 'readonly' : req.autonomy;
+    const autonomy = req.noTools ? 'readonly' : req.autonomy;
     const brief = !req.sessionId && req.systemPrompt ? `${req.systemPrompt}\n\n---\n\n` : '';
     // Read-only = plan mode without auto-approval: shell commands are denied (--sandbox does not stop
     // `echo > file` in the workspace). Plan mode also nudges the agent towards plan artifacts, hence the hint.

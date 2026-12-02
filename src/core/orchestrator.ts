@@ -15,6 +15,7 @@ import {
   type AgentEvent,
   type AgentId,
   type AgentLimits,
+  type Autonomy,
   type ChatMessage,
   type Conversation,
   type Domain,
@@ -51,6 +52,8 @@ export interface OrchestratorDeps {
   hasQueued: () => boolean;
   /** How many rounds in a row agents may hand the turn to each other by @mention (0 — never). */
   maxHandoffs: () => number;
+  /** Permissions for brainstorms, discussion rounds and their synthesis (the panel's setting is for other work). */
+  discussionAutonomy?: () => Autonomy;
 }
 
 interface DispatchOpts {
@@ -376,13 +379,13 @@ export class Orchestrator {
       const answers = await Promise.all(
         team.map((agent) =>
           this.dispatch({
-            route: this.deps.router.finish(agent, { ...heuristicAssessment(''), tier, reason: t().reasons.debate }, { ...ctx, autonomy: 'readonly' }, 'system', true),
+            route: this.deps.router.finish(agent, { ...heuristicAssessment(''), tier, reason: t().reasons.debate }, { ...ctx, autonomy: this.discussionAutonomy() }, 'system', true),
             kind: 'debate',
             round,
             replyTo: question.id,
             contextUntil: last,
             seenAfter: last,
-            task: prompts().debate(messageText(question)),
+            task: prompts().debate(messageText(question), this.discussionAutonomy()),
           }),
         ),
       );
@@ -394,6 +397,11 @@ export class Orchestrator {
 
   // ---------- Modes ----------
 
+  /** Read-only unless the CEO's settings allow discussions more. */
+  private discussionAutonomy(): Autonomy {
+    return this.deps.discussionAutonomy?.() ?? 'readonly';
+  }
+
   private async brainstorm(text: string, user: ChatMessage, team: AgentId[], prefs: Prefs): Promise<void> {
     const round = randomUUID();
     const userIdx = this.conversation.messages.indexOf(user);
@@ -404,13 +412,13 @@ export class Orchestrator {
     const answers = await Promise.all(
       team.map((agent) =>
         this.dispatch({
-          route: this.deps.router.finish(agent, { ...h, tier, reason: t().reasons.brainstorm }, { ...ctx, autonomy: 'readonly' }, 'system', true),
+          route: this.deps.router.finish(agent, { ...h, tier, reason: t().reasons.brainstorm }, { ...ctx, autonomy: this.discussionAutonomy() }, 'system', true),
           kind: 'brainstorm',
           round,
           replyTo: user.id,
           contextUntil: userIdx - 1,
           seenAfter: userIdx,
-          task: prompts().brainstorm(text),
+          task: prompts().brainstorm(text, this.discussionAutonomy()),
         }),
       ),
     );
@@ -426,7 +434,7 @@ export class Orchestrator {
     const tier = discussionTier(messageText(question), prefs.profile);
     const last = this.conversation.messages.length - 1;
     await this.dispatch({
-      route: this.deps.router.finish(moderator, { ...heuristicAssessment(''), tier, reason: t().reasons.synthesis }, { ...ctx, autonomy: 'readonly' }, 'system', true),
+      route: this.deps.router.finish(moderator, { ...heuristicAssessment(''), tier, reason: t().reasons.synthesis }, { ...ctx, autonomy: this.discussionAutonomy() }, 'system', true),
       kind: 'synthesis',
       round,
       replyTo: question.id,

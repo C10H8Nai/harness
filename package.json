@@ -204,6 +204,21 @@
           "maximum": 30,
           "markdownDescription": "%config.team.maxHandoffs%"
         },
+        "harness.brainstorm.autonomy": {
+          "type": "string",
+          "enum": [
+            "readonly",
+            "auto",
+            "full"
+          ],
+          "enumDescriptions": [
+            "%config.brainstorm.autonomy.readonly%",
+            "%config.brainstorm.autonomy.auto%",
+            "%config.brainstorm.autonomy.full%"
+          ],
+          "default": "readonly",
+          "markdownDescription": "%config.brainstorm.autonomy%"
+        },
         "harness.telegram.enabled": {
           "type": "boolean",
           "default": true,
