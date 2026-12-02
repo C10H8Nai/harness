@@ -123,6 +123,7 @@ export const en = {
     autopilotOff: 'Autopilot off: after the check the lead waits for your decision',
     profile: 'Limit usage',
     access: 'What agents may do in the project',
+    discussionAccess: 'What agents may do in brainstorms (the harness.brainstorm.autonomy setting)',
   },
 
   message: {

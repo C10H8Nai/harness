@@ -15,6 +15,7 @@ import {
   type AgentId,
   type AgentLimits,
   type AgentStatus,
+  type Autonomy,
   type Conversation,
   type Exhaustion,
   type Prefs,
@@ -91,10 +92,7 @@ export class Controller implements vscode.Disposable {
       onSettled: (conv) => this.onSettled(conv),
       maxIterations: () => vscode.workspace.getConfiguration('harness').get<number>('team.maxIterations', 5),
       maxHandoffs: () => vscode.workspace.getConfiguration('harness').get<number>('team.maxHandoffs', 6),
-      discussionAutonomy: () => {
-        const v = vscode.workspace.getConfiguration('harness').get<string>('brainstorm.autonomy', 'readonly');
-        return v === 'auto' || v === 'full' ? v : 'readonly';
-      },
+      discussionAutonomy: () => this.discussionAutonomy(),
       hasQueued: () => this.queue.length > 0,
     });
 
@@ -266,6 +264,12 @@ export class Controller implements vscode.Disposable {
         return;
       case 'copy':
         return vscode.env.clipboard.writeText(m.text);
+      case 'discussionAutonomy': {
+        // Write where the value comes from: a workspace value would hide a change to the user settings.
+        const cfg = vscode.workspace.getConfiguration('harness');
+        const where = cfg.inspect('brainstorm.autonomy')?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+        return cfg.update('brainstorm.autonomy', m.autonomy, where);
+      }
       case 'command':
         if (m.command === 'settings') await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:DimitriyKuschel.harness');
         if (m.command === 'refresh') await this.refreshAgents();
@@ -315,7 +319,13 @@ export class Controller implements vscode.Disposable {
       trusted: vscode.workspace.isTrusted,
       locale: locale(),
       telegram: this.telegram.view(),
+      discussionAutonomy: this.discussionAutonomy(),
     };
+  }
+
+  private discussionAutonomy(): Autonomy {
+    const v = vscode.workspace.getConfiguration('harness').get<string>('brainstorm.autonomy', 'readonly');
+    return v === 'auto' || v === 'full' ? v : 'readonly';
   }
 
   // ---------- State ----------

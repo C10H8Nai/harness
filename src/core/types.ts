@@ -270,6 +270,8 @@ export interface ViewState {
   /** UI language, resolved by the host. */
   locale: Locale;
   telegram: TelegramView;
+  /** Permissions for brainstorms and their discussion (the `harness.brainstorm.autonomy` setting). */
+  discussionAutonomy?: Autonomy;
 }
 
 export function messageText(m: ChatMessage): string {

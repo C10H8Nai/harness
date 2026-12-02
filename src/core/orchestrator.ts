@@ -295,6 +295,21 @@ export class Orchestrator {
     const target = this.find(messageId);
     if (!target?.agent) return;
     const question = this.find(target.replyTo ?? '');
+    if (target.kind === 'synthesis') {
+      // A summary is rebuilt from its round: one-shot, with today's discussion permissions, not the panel's.
+      if (!question || !target.round) return;
+      // The latest answer of each participant: a stronger rerun leaves two in the round.
+      const answers = [
+        ...new Map(
+          this.conversation.messages.filter((m) => m.round === target.round && m.kind !== 'synthesis' && m.status === 'done' && m.agent).map((m) => [m.agent, m]),
+        ).values(),
+      ];
+      try {
+        return await this.synthesize(target.round, question, answers, prefs);
+      } finally {
+        this.settle();
+      }
+    }
     if (target.kind === 'plan') {
       // A failed plan: plan (and execute) again — from the CEO's message, or the next iteration after a check.
       const goal = this.find(target.goal ?? '') ?? question;
@@ -322,9 +337,9 @@ export class Orchestrator {
     const route = this.deps.router.forAgent(agent, '', ctx, stronger ? bumpTier(current) : current);
     route.reason = from ? t().reasons.takeover(AGENT_LABELS[from]) : stronger ? t().reasons.stronger : t().reasons.retry;
     route.domain = domain;
-    if (target.route && (target.kind === 'brainstorm' || target.kind === 'debate' || target.kind === 'review' || target.kind === 'report')) {
-      route.autonomy = target.route.autonomy;
-    }
+    // Discussions follow the current setting: lowering it applies to reruns of earlier answers too.
+    if (target.kind === 'brainstorm' || target.kind === 'debate') route.autonomy = this.discussionAutonomy();
+    else if (target.route && (target.kind === 'review' || target.kind === 'report')) route.autonomy = target.route.autonomy;
     const last = this.conversation.messages.length - 1;
     const instruction = from && WORK_KINDS.has(target.kind) ? prompts().takeover(AGENT_LABELS[from]) : stronger ? prompts().stronger : prompts().retry;
     const brief = target.prompt ?? (question ? prompts().taskQuote(messageText(question)) : '');
