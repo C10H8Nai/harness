@@ -1,0 +1,80 @@
+.effort-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 2px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.effort-value {
+  color: var(--fg);
+  font-family: var(--vscode-editor-font-family, monospace);
+}
+
+.effort-value.auto {
+  font-family: inherit;
+}
+
+.effort-slider {
+  position: relative;
+  height: 16px;
+  margin: 4px 8px 8px;
+}
+
+.effort-slider input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.effort-slider input::-webkit-slider-runnable-track {
+  height: 16px;
+  border-radius: 8px;
+  background: linear-gradient(to right, var(--accent) var(--fill), color-mix(in srgb, var(--fg) 16%, transparent) var(--fill));
+}
+
+.effort-slider input::-webkit-slider-thumb {
+  width: 16px;
+  height: 16px;
+  border: 3px solid var(--accent);
+  border-radius: 50%;
+  background: var(--vscode-button-foreground, #fff);
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.effort-slider input:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+/* One dot per stop, centred where the thumb stops. */
+.effort-dots {
+  position: absolute;
+  inset: 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.effort-dots span {
+  width: 3px;
+  height: 3px;
+  margin: 0 -1.5px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--fg) 55%, transparent);
+}
+
+.effort-dots span.at {
+  visibility: hidden;
+}

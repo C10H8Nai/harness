@@ -1,3 +1,4 @@
+import { geminiVariant } from '../../core/geminiModels';
 import { useEffect, useState } from 'react';
 import { splitAttachments } from '../../core/paths';
 import { stripPlanBlock } from '../../core/plan';
@@ -160,16 +161,19 @@ function AgentMessage({ message: m, busy, canReview, outOfQuota }: Props) {
 function RouteChip({ route }: { route: RouteInfo }) {
   const s = t().message;
   const model = route.resolvedModel ?? route.model ?? s.route.defaultModel;
+  const gemini = route.agent === 'gemini' ? geminiVariant(model) : undefined;
+  const effort = gemini?.effort ?? route.effort;
+  const showEffort = route.agent !== 'gemini' || !/^gemini-pro-orchestrator(?:-|$)/.test(model);
   const title = [
     `${s.route.model}: ${model}`,
-    `${s.route.effort}: ${route.effort}`,
+    ...(showEffort ? [`${s.route.effort}: ${effort}`] : []),
     `${s.route.tier}: ${s.tiers[route.tier]}${route.domain ? ` · ${s.route.domain}: ${s.domains[route.domain]}` : ''}`,
     `${s.route.access}: ${s.autonomy[route.autonomy]}`,
     `${s.route.reason}: ${route.reason}`,
   ].join('\n');
   return (
     <span className="route-chip" title={title}>
-      {route.model ?? shortModel(model)} · {route.effort}
+      {gemini?.family ?? route.model ?? shortModel(model)}{showEffort && ` · ${effort}`}
       {route.autonomy === 'readonly' && <i className="codicon codicon-lock" />}
     </span>
   );

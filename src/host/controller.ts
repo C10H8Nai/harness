@@ -1,3 +1,4 @@
+import { geminiVariant } from '../core/geminiModels';
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
@@ -70,7 +71,7 @@ export class Controller implements vscode.Disposable {
 
     const scratch = vscode.Uri.joinPath(context.globalStorageUri, 'scratch').fsPath;
     mkdirSync(scratch, { recursive: true });
-    const router = new Router(() => this.routerConfig(), this.adapters, () => scratch);
+    const router = new Router(() => this.routerConfig(), this.adapters, () => scratch, () => this.modelChoices('gemini'));
 
     this.store = new ConversationStore(context);
     this.limits = context.globalState.get('harness.limits', {});
@@ -156,7 +157,9 @@ export class Controller implements vscode.Disposable {
   private modelChoices(id: AgentId): string[] {
     const table = this.routerConfig().models[id] ?? {};
     const configured = Object.values(table).map((c) => c?.model).filter((m): m is string => !!m);
-    return [...new Set([...(this.cliModels[id] ?? []), ...configured])];
+    const live = this.cliModels[id] ?? [];
+    if (id === 'gemini' && live.length) return [...new Set([...live, ...configured.filter((m) => !geminiVariant(m))])];
+    return [...new Set([...live, ...configured])];
   }
 
   /** Re-reads quotas through the CLIs; `force` skips the per-agent minimum gap. */

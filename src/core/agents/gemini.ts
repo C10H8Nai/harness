@@ -1,6 +1,7 @@
 import { existsSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
+import { geminiEffortFlag } from '../geminiModels';
 import { t } from '../../i18n';
 import { prompts } from '../prompts';
 import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, LimitWindow, RunOutcome, RunRequest, Usage } from '../types';
@@ -9,7 +10,6 @@ import { shortPath } from './claude';
 
 /** Linux caps a single argv string at 128 KiB, and `agy -p` only takes the prompt as an argument. */
 const MAX_PROMPT_BYTES = 120_000;
-const EFFORT_IN_SLUG = /-(low|medium|high|xhigh|max)$/;
 /**
  * Broken model output (an empty function call, an empty reply) or a cut stream. agy's agent loop usually
  * recovers by itself; when a run still ends on one without an answer, we resume the conversation.
@@ -24,6 +24,7 @@ const MAX_EXTRA_DIRS = 16;
  */
 export class GeminiAdapter implements AgentAdapter {
   readonly id = 'gemini' as const;
+  private models: string[] = [];
   /** Folders outside the workspace that a conversation's prompts named: later turns may go back to them. */
   private readonly extraDirs = new Map<string, string[]>();
 
@@ -53,7 +54,7 @@ export class GeminiAdapter implements AgentAdapter {
     const flags = ['--output-format', 'stream-json'];
     if (req.model) flags.push('--model', req.model);
     // Antigravity model slugs carry the effort ("gemini-4-argon-high", "gemini-4-neon-xhigh"); only pass --effort for bare slugs.
-    if (req.effort && !(req.model && EFFORT_IN_SLUG.test(req.model))) flags.push('--effort', req.effort);
+    if (req.effort && geminiEffortFlag(req.model, this.models)) flags.push('--effort', req.effort);
     if (req.jsonSchema) flags.push('--json-schema', JSON.stringify(req.jsonSchema));
 
     // Print mode can't ask for permission: anything that would prompt is denied.
@@ -104,7 +105,8 @@ export class GeminiAdapter implements AgentAdapter {
   async listModels(): Promise<string[]> {
     const path = await resolveBinary(this.binary());
     if (!path) return [];
-    return parseAgyModels(await runText(path, ['models'], 30_000));
+    this.models = parseAgyModels(await runText(path, ['models'], 30_000));
+    return this.models;
   }
 }
 
