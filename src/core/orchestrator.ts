@@ -972,6 +972,7 @@ export class Orchestrator {
       recent,
       cwd: this.deps.cwd(),
       models: prefs.models,
+      efforts: prefs.efforts,
     };
   }
 

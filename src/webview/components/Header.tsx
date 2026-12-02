@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
 import { exhaustedUntil } from '../../core/quota';
-import type { AgentView, LimitWindow, Prefs, TelegramView, ViewState } from '../../core/types';
+import type { AgentId, AgentView, Effort, LimitWindow, Prefs, TelegramView, ViewState } from '../../core/types';
 import { formatReset, t } from '../../i18n';
 import { AGENT_SHORT, cx, limitLevel, limitsTooltip, liveWindow, relativeTime } from '../util';
 import { post } from '../vscode';
@@ -10,6 +10,12 @@ interface Props {
   prefs: Prefs;
   onPrefs: (p: Prefs) => void;
 }
+
+/** Efforts to pin from the agent card. Antigravity model slugs carry the effort ("gemini-4-argon-high"), so Gemini has no list. */
+const EFFORTS: Partial<Record<AgentId, Effort[]>> = {
+  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
+  codex: ['low', 'medium', 'high', 'xhigh', 'max'],
+};
 
 export function Header({ state, prefs, onPrefs }: Props) {
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -41,7 +47,9 @@ export function Header({ state, prefs, onPrefs }: Props) {
             key={a.id}
             agent={a}
             pinned={prefs.models?.[a.id]}
+            effort={EFFORTS[a.id] ? prefs.efforts?.[a.id] : undefined}
             onPin={(model) => onPrefs({ ...prefs, models: { ...prefs.models, [a.id]: model } })}
+            onEffort={(effort) => onPrefs({ ...prefs, efforts: { ...prefs.efforts, [a.id]: effort } })}
           />
         ))}
       </div>
@@ -70,7 +78,15 @@ function TelegramButton({ view }: { view: TelegramView }) {
   );
 }
 
-function AgentPill({ agent, pinned, onPin }: { agent: AgentView; pinned?: string; onPin: (model: string | undefined) => void }) {
+interface PinProps {
+  agent: AgentView;
+  pinned?: string;
+  effort?: Effort;
+  onPin: (model: string | undefined) => void;
+  onEffort: (effort: Effort | undefined) => void;
+}
+
+function AgentPill({ agent, pinned, effort, onPin, onEffort }: PinProps) {
   const [open, setOpen] = useState(false);
   const off = !agent.installed || !agent.enabled;
   const { agents: a, limits } = t();
@@ -82,6 +98,7 @@ function AgentPill({ agent, pinned, onPin }: { agent: AgentView; pinned?: string
     until ? `${a.outOfQuota} (${formatReset(until)}): ${agent.limits?.exhausted?.message}` : '',
     agent.installed ? limitsTooltip(agent.limits) : '',
     pinned ? a.pinned(pinned) : '',
+    effort ? a.pinnedEffort(effort) : '',
     off ? '' : a.clickForMenu,
   ]
     .filter(Boolean)
@@ -97,7 +114,8 @@ function AgentPill({ agent, pinned, onPin }: { agent: AgentView; pinned?: string
         <div className="agent-card-top">
           <span className="avatar small">{AGENT_SHORT[agent.id]}</span>
           <span className="agent-card-name">{agent.label}</span>
-          {pinned && <i className="codicon codicon-pinned agent-card-pin" />}
+          {(pinned || effort) && <span className="agent-card-pick">{[pinned, effort].filter(Boolean).join(' · ')}</span>}
+          {(pinned || effort) && <i className="codicon codicon-pinned agent-card-pin" />}
         </div>
         {off ? (
           <div className="agent-card-status">{status}</div>
@@ -112,13 +130,13 @@ function AgentPill({ agent, pinned, onPin }: { agent: AgentView; pinned?: string
           </div>
         )}
       </div>
-      {open && <AgentMenu agent={agent} pinned={pinned} until={until} onPin={onPin} onClose={() => setOpen(false)} />}
+      {open && <AgentMenu agent={agent} pinned={pinned} effort={effort} until={until} onPin={onPin} onEffort={onEffort} onClose={() => setOpen(false)} />}
     </div>
   );
 }
 
-/** The agent card's menu: pin a model, re-read the quota, put an agent marked as out of quota back to work. */
-function AgentMenu({ agent, pinned, until, onPin, onClose }: { agent: AgentView; pinned?: string; until?: number; onPin: (model: string | undefined) => void; onClose: () => void }) {
+/** The agent card's menu: pin a model and an effort, re-read the quota, put an agent marked as out of quota back to work. */
+function AgentMenu({ agent, pinned, effort, until, onPin, onEffort, onClose }: PinProps & { until?: number; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -134,27 +152,35 @@ function AgentMenu({ agent, pinned, until, onPin, onClose }: { agent: AgentView;
   }, [onClose]);
 
   const a = t().agents;
-  const choose = (model: string | undefined) => {
-    onPin(model);
-    onClose();
-  };
+  // The menu stays open after a pick, so a model and an effort can be set in one go.
+  const choose = (model: string | undefined) => onPin(model);
+  const efforts = EFFORTS[agent.id];
   const models = pinned && !agent.models.includes(pinned) ? [pinned, ...agent.models] : agent.models;
   return (
     <div className="picker-menu agent-menu" ref={ref} role="menu">
       <div className="picker-title">{a.modelMenu}</div>
-      <button className="picker-option" role="menuitemradio" aria-checked={!pinned} onClick={() => choose(undefined)}>
-        <i className={cx('codicon', pinned ? 'codicon-blank' : 'codicon-check')} />
-        <span>
-          <span className="picker-option-label">{a.modelAuto}</span>
-          <span className="picker-option-desc">{a.modelAutoHint}</span>
-        </span>
-      </button>
-      {models.map((m) => (
-        <button key={m} className="picker-option" role="menuitemradio" aria-checked={pinned === m} onClick={() => choose(m)}>
-          <i className={cx('codicon', pinned === m ? 'codicon-check' : 'codicon-blank')} />
-          <span className="picker-option-label mono">{m}</span>
+      {/* Only the models scroll: the effort and the actions below stay in view however long the list is. */}
+      <div className="agent-menu-models" onMouseMove={revealOption}>
+        <button className="picker-option" role="menuitemradio" aria-checked={!pinned} onClick={() => choose(undefined)}>
+          <i className={cx('codicon', pinned ? 'codicon-blank' : 'codicon-check')} />
+          <span>
+            <span className="picker-option-label">{a.modelAuto}</span>
+            <span className="picker-option-desc">{a.modelAutoHint}</span>
+          </span>
         </button>
-      ))}
+        {models.map((m) => (
+          <button key={m} className="picker-option" role="menuitemradio" aria-checked={pinned === m} onClick={() => choose(m)}>
+            <i className={cx('codicon', pinned === m ? 'codicon-check' : 'codicon-blank')} />
+            <span className="picker-option-label mono">{m}</span>
+          </button>
+        ))}
+      </div>
+      {efforts && (
+        <>
+          <div className="picker-separator" />
+          <EffortSlider levels={efforts} value={effort} onChange={onEffort} />
+        </>
+      )}
       <div className="picker-separator" />
       {until && (
         <button className="picker-option" role="menuitem" onClick={() => (post({ type: 'resetQuota', agent: agent.id }), onClose())}>
@@ -170,6 +196,53 @@ function AgentMenu({ agent, pinned, until, onPin, onClose }: { agent: AgentView;
         <span className="picker-option-label">{a.refreshLimits}</span>
       </button>
     </div>
+  );
+}
+
+/**
+ * The mouse reached an option that the list cuts off: scroll just enough to show all of it.
+ * Only a real move counts (the browser also reports one with no movement after a scroll), so wheel scrolling is never pushed back.
+ */
+function revealOption(e: ReactMouseEvent<HTMLDivElement>) {
+  if (!e.movementX && !e.movementY) return;
+  const option = (e.target as HTMLElement).closest('.picker-option');
+  if (!option) return;
+  const list = e.currentTarget.getBoundingClientRect();
+  const box = option.getBoundingClientRect();
+  const by = box.bottom > list.bottom ? box.bottom - list.bottom : box.top < list.top ? box.top - list.top : 0;
+  if (by) e.currentTarget.scrollBy({ top: by });
+}
+
+/** The effort as a slider, the way the CLIs' own interfaces show it. The first stop is Auto, then the levels in order. */
+function EffortSlider({ levels, value, onChange }: { levels: Effort[]; value?: Effort; onChange: (effort: Effort | undefined) => void }) {
+  const a = t().agents;
+  const at = value ? levels.indexOf(value) + 1 : 0;
+  // The thumb's centre runs from 8px to 8px before the end: the filled part of the track stops under it.
+  const fill = { '--fill': `calc(8px + (100% - 16px) * ${at / levels.length})` } as CSSProperties;
+  return (
+    <>
+      <div className="effort-head">
+        <span>{a.effortMenu}</span>
+        <span className={cx('effort-value', !at && 'auto')}>{at ? value : a.modelAuto}</span>
+      </div>
+      <div className="effort-slider" style={fill} title={at ? value : a.modelAutoHint}>
+        <input
+          type="range"
+          min={0}
+          max={levels.length}
+          step={1}
+          value={at}
+          aria-label={a.effortMenu}
+          aria-valuetext={at ? value : a.modelAuto}
+          onChange={(e) => onChange(levels[Number(e.target.value) - 1])}
+        />
+        <div className="effort-dots">
+          {Array.from({ length: levels.length + 1 }, (_, i) => (
+            <span key={i} className={cx(i === at && 'at')} />
+          ))}
+        </div>
+      </div>
+    </>
   );
 }
 

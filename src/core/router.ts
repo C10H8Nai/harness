@@ -10,6 +10,7 @@ import {
   type AgentLimits,
   type Autonomy,
   type Domain,
+  type Effort,
   type LimitWindow,
   type ModelChoice,
   type Profile,
@@ -36,6 +37,8 @@ export interface RouteContext {
   cwd: string;
   /** Models the CEO pinned per agent. */
   models?: Partial<Record<AgentId, string>>;
+  /** Efforts the CEO pinned per agent. */
+  efforts?: Partial<Record<AgentId, Effort>>;
 }
 
 export interface Assessment {
@@ -97,7 +100,7 @@ export class Router {
     const tier = exactTier ? a.tier : shiftTier(a.tier, ctx.profile);
     const choice = this.modelFor(agent, tier);
     const model = ctx.models?.[agent] || choice.model;
-    return { agent, model, effort: choice.effort, tier, domain: a.domain, autonomy: ctx.autonomy, reason: a.reason, via };
+    return { agent, model, effort: ctx.efforts?.[agent] || choice.effort, tier, domain: a.domain, autonomy: ctx.autonomy, reason: a.reason, via };
   }
 
   modelFor(agent: AgentId, tier: Tier): ModelChoice {
