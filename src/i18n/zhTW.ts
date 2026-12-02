@@ -122,6 +122,7 @@ export const zhTW: Strings = {
     autopilotOff: 'Autopilot 已關閉：檢查完成後，組長會等你做決定',
     profile: '額度用量',
     access: 'agent 可以在專案裡做什麼',
+    discussionAccess: '腦力激盪時 agent 可以做什麼（設定 harness.brainstorm.autonomy）',
   },
 
   message: {
