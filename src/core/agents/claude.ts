@@ -56,8 +56,9 @@ export class ClaudeAdapter implements AgentAdapter {
     const chrome = !req.ephemeral && this.chrome();
     if (chrome) args.push('--chrome');
 
-    if (req.ephemeral) {
-      args.push('--tools', '', '--strict-mcp-config', '--no-session-persistence');
+    if (req.ephemeral) args.push('--no-session-persistence');
+    if (req.noTools) {
+      args.push('--tools', '', '--strict-mcp-config');
     } else if (req.autonomy === 'readonly') {
       args.push('--permission-mode', 'dontAsk', '--allowedTools', ...READONLY_TOOLS);
     } else if (req.autonomy === 'auto') {
@@ -66,7 +67,7 @@ export class ClaudeAdapter implements AgentAdapter {
       args.push('--permission-mode', 'bypassPermissions');
     }
 
-    const prompt = req.autonomy === 'readonly' && !req.ephemeral ? req.prompt + readonlyHint(chrome) : req.prompt;
+    const prompt = req.autonomy === 'readonly' && !req.noTools ? req.prompt + readonlyHint(chrome) : req.prompt;
     const state = new StreamState(req.cwd, onEvent);
     const res = await runJsonl(path, args, { cwd: req.cwd, stdin: prompt, signal, log: this.log }, (line) =>
       state.handle(tryParseJson(line)),

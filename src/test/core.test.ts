@@ -203,6 +203,33 @@ test('router: an effort the CEO pinned replaces the tier\'s effort, the way a pi
   assert.equal(other.effort, router.modelFor('codex', other.tier).effort, 'agents without a pin keep the tier\'s effort');
 });
 
+test("discussions: the moderator gets tools; only the router's classifier runs without them", async () => {
+  const runs: string[] = [];
+  const log = { info: (m: string) => m.startsWith('$ ') && runs.push(m), error: () => {} };
+  const claude = new ClaudeAdapter(() => fakeCli('claude-stream.jsonl'), log);
+  const gemini = new GeminiAdapter(() => fakeCli('gemini-stream.jsonl'), log);
+  const run = (adapter: ClaudeAdapter | GeminiAdapter, autonomy: Autonomy, noTools?: boolean) =>
+    adapter.run({ prompt: 'x', cwd: '/data/harness', autonomy, ephemeral: true, noTools }, () => {}, new AbortController().signal);
+  await run(claude, 'readonly');
+  await run(claude, 'full');
+  await run(claude, 'readonly', true);
+  await run(gemini, 'full');
+  await run(gemini, 'full', true);
+  assert.match(runs[0], /--no-session-persistence/, 'a synthesis still leaves no session behind');
+  assert.match(runs[0], /--allowedTools Read/, 'a read-only synthesis may read files');
+  assert.doesNotMatch(runs[0], /--tools/);
+  assert.match(runs[1], /--permission-mode bypassPermissions/, 'the discussion setting reaches the moderator');
+  assert.match(runs[2], /--tools (''|""|) --strict-mcp-config/, 'the classifier has no tools');
+  assert.match(runs[3], /--dangerously-skip-permissions/);
+  assert.doesNotMatch(runs[4], /--dangerously-skip-permissions/, 'a CLI that cannot drop its tools runs read-only');
+
+  setLocale('en');
+  assert.match(prompts().brainstorm('q'), /read the project files but not change them/);
+  assert.match(prompts().brainstorm('q', 'full'), /run commands.*don't change files unless/);
+  assert.match(prompts().debate('q', 'auto'), /don't change files unless/);
+  assert.match(prompts().synthesis('q', 'a'), /Open project files only to check a specific claim/);
+});
+
 test('discussions and reviews run on strong models', () => {
   assert.equal(discussionTier('как назвать проект?', 'balanced'), 'hard');
   assert.equal(router.modelFor('gemini', discussionTier('как назвать проект?', 'balanced')).model, 'gemini-4-hydrogen-medium');

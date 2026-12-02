@@ -72,8 +72,10 @@ export interface RunRequest {
   systemPrompt?: string;
   /** Ask for structured output matching this JSON schema. */
   jsonSchema?: object;
-  /** One-shot call: no tools, no saved session (router, synthesis). */
+  /** One-shot call: no saved session (router, synthesis). */
   ephemeral?: boolean;
+  /** No tools at all (the router's classifier). A CLI that cannot drop its tools runs read-only. */
+  noTools?: boolean;
 }
 
 /** Normalised stream events emitted by every adapter. */

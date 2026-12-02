@@ -1,4 +1,4 @@
-import { DOMAINS, type AgentId, type TaskStatus } from '../types';
+import { DOMAINS, type AgentId, type Autonomy, type TaskStatus } from '../types';
 
 /** Agent instructions. Callers format the data (quotes, lists); these are the words around it. `ru.ts` mirrors this shape. */
 export const en = {
@@ -60,19 +60,23 @@ export const en = {
     `${from} started this task but ran out of its subscription quota. It may have done part of the work: check the current state (git status / git diff, the files involved), then finish the task.`,
   taskQuote: (task: string) => `Task:\n"""\n${task}\n"""`,
 
-  debate: (question: string) =>
+  debate: (question: string, autonomy: Autonomy = 'readonly') =>
     [
       `Discussion round on the CEO's question:\n"""\n${question}\n"""`,
       "Above are your colleagues' answers and the moderator's summary. Assess them critically: what you agree with, what you don't and why, what was missed.",
-      "Then give an updated recommendation. If you fully agree with someone, say so without repeating their arguments. Up to ~250 words. Don't change any files.",
+      `Then give an updated recommendation. If you fully agree with someone, say so without repeating their arguments. Up to ~250 words. ${
+        autonomy === 'readonly' ? "Don't change any files." : "Colleagues answer at the same time: don't change files unless the question asks for it."
+      }`,
     ].join('\n'),
 
-  brainstorm: (text: string) =>
+  brainstorm: (text: string, autonomy: Autonomy = 'readonly') =>
     [
       'Brainstorm mode: the CEO asks the whole team. Colleagues answer in parallel, so give your own independent view.',
       `"""\n${text}\n"""`,
       'Structure: the key idea or approach; 2–4 options or arguments; risks; your recommendation. Be specific, up to ~300 words.',
-      'You may read the project files but not change them.',
+      autonomy === 'readonly'
+        ? 'You may read the project files but not change them.'
+        : "You may read the project files and run commands. Colleagues answer at the same time: don't change files unless the question asks for it.",
     ].join('\n'),
 
   synthesis: (question: string, answers: string) =>
@@ -88,6 +92,8 @@ export const en = {
       '2. **Disagreements**: where views diverged, who proposes what and why.',
       "3. **Recommendation**: what to do, weighing everyone's arguments.",
       '4. **Questions for the CEO**: what needs a decision or clarification (if anything).',
+      '',
+      "Work from the answers above. Open project files only to check a specific claim, and don't change them.",
     ].join('\n'),
 
   newMessages: 'New messages in the team chat since your last reply:',

@@ -94,6 +94,10 @@ export class Controller implements vscode.Disposable {
       onSettled: (conv) => this.onSettled(conv),
       maxIterations: () => vscode.workspace.getConfiguration('harness').get<number>('team.maxIterations', 5),
       maxHandoffs: () => vscode.workspace.getConfiguration('harness').get<number>('team.maxHandoffs', 6),
+      discussionAutonomy: () => {
+        const v = vscode.workspace.getConfiguration('harness').get<string>('brainstorm.autonomy', 'readonly');
+        return v === 'auto' || v === 'full' ? v : 'readonly';
+      },
       hasQueued: () => this.queue.length > 0,
     });
 

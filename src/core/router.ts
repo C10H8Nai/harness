@@ -147,6 +147,7 @@ export class Router {
           effort,
           autonomy: 'readonly',
           ephemeral: true,
+          noTools: true,
           jsonSchema: CLASSIFIER_SCHEMA,
         },
         () => {},

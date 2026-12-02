@@ -35,7 +35,7 @@ export class CodexAdapter implements AgentAdapter {
     if (req.effort) args.push('-c', `model_reasoning_effort="${req.effort}"`);
     if (req.ephemeral) args.push('--ephemeral');
 
-    const autonomy = req.ephemeral ? 'readonly' : req.autonomy;
+    const autonomy = req.noTools ? 'readonly' : req.autonomy;
     if (autonomy === 'readonly') {
       // No escalation requests: with `approvals_reviewer = "auto_review"` in the user's config they get auto-approved
       // and the command runs outside the sandbox.
