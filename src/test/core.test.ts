@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
+import { WS, fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
 import { ClaudeAdapter, parseClaudeLimits, parseClaudeUsage } from '../core/agents/claude';
 import { CodexAdapter, parseCodexModels, parseCodexRateLimits } from '../core/agents/codex';
 import { GeminiAdapter, agyError, outsideDirs, parseAgyModels } from '../core/agents/gemini';
@@ -208,7 +208,7 @@ test('quota: reset times in Claude /usage', () => {
 test('claude adapter: replays a recorded stream', async () => {
   const events: AgentEvent[] = [];
   const out = await new ClaudeAdapter(() => fakeCli('claude-stream.jsonl')).run(
-    { prompt: 'x', cwd: '/data/harness', autonomy: 'readonly' },
+    { prompt: 'x', cwd: WS, autonomy: 'readonly' },
     (e) => events.push(e),
     new AbortController().signal,
   );
@@ -225,7 +225,7 @@ test('claude adapter: replays a recorded stream', async () => {
 test('codex adapter: replays a recorded stream', async () => {
   const events: AgentEvent[] = [];
   const out = await new CodexAdapter(() => fakeCli('codex-stream.jsonl')).run(
-    { prompt: 'x', cwd: '/data/harness', autonomy: 'readonly', ephemeral: true },
+    { prompt: 'x', cwd: WS, autonomy: 'readonly', ephemeral: true },
     (e) => events.push(e),
     new AbortController().signal,
   );
@@ -239,7 +239,7 @@ test('codex adapter: replays a recorded stream', async () => {
 test('gemini (agy) adapter: replays a recorded stream', async () => {
   const events: AgentEvent[] = [];
   const out = await new GeminiAdapter(() => fakeCli('gemini-stream.jsonl')).run(
-    { prompt: 'x', cwd: '/data/harness', autonomy: 'auto', model: 'gemini-3.8-flash-low' },
+    { prompt: 'x', cwd: WS, autonomy: 'auto', model: 'gemini-3.8-flash-low' },
     (e) => events.push(e),
     new AbortController().signal,
   );
@@ -312,13 +312,13 @@ test('models: lists to pin from each CLI', () => {
 
 test('gemini (agy) adapter: a resumed conversation reports this run\'s tokens, not the whole conversation\'s', async () => {
   const run = (sessionId?: string) =>
-    new GeminiAdapter(() => fakeCli('gemini-resumed.jsonl')).run({ prompt: 'x', cwd: '/data/harness', autonomy: 'readonly', sessionId }, () => {}, new AbortController().signal);
+    new GeminiAdapter(() => fakeCli('gemini-resumed.jsonl')).run({ prompt: 'x', cwd: WS, autonomy: 'readonly', sessionId }, () => {}, new AbortController().signal);
   const resumed = await run('f11ee94a-190a-45c1-9436-ca8bca53ae17');
   assert.ok(resumed.ok, resumed.error);
   assert.deepEqual(resumed.usage, { input: 8672, output: 2, cached: 0 }, 'the result says 16342: both runs of the conversation');
 
   const failed = await new GeminiAdapter(() => fakeCli('gemini-quota.jsonl')).run(
-    { prompt: 'x', cwd: '/data/harness', autonomy: 'auto', sessionId: 'old' },
+    { prompt: 'x', cwd: WS, autonomy: 'auto', sessionId: 'old' },
     () => {},
     new AbortController().signal,
   );
@@ -330,7 +330,7 @@ test('gemini (agy) adapter: a resumed conversation reports this run\'s tokens, n
 test('gemini (agy) adapter: a malformed function call resumes the conversation instead of failing the run', async () => {
   const runs: string[] = [];
   const log = { info: (m: string) => m.startsWith('$ ') && runs.push(m), error: () => {} };
-  const run = (bin: string) => new GeminiAdapter(() => bin, log).run({ prompt: 'x', cwd: '/data/harness', autonomy: 'readonly' }, () => {}, new AbortController().signal);
+  const run = (bin: string) => new GeminiAdapter(() => bin, log).run({ prompt: 'x', cwd: WS, autonomy: 'readonly' }, () => {}, new AbortController().signal);
 
   const out = await run(fakeCliSeq(['gemini-malformed.jsonl', 'gemini-resumed.jsonl']));
   assert.ok(out.ok, out.error);
@@ -354,7 +354,7 @@ test('gemini (agy) adapter: an old error that agy repeats in the result does not
   const runs: string[] = [];
   const log = { info: (m: string) => m.startsWith('$ ') && runs.push(m), error: () => {} };
   const out = await new GeminiAdapter(() => fakeCliSeq(['gemini-stale-error.jsonl']), log).run(
-    { prompt: 'x', cwd: '/data/harness', autonomy: 'auto', sessionId: '9e2bf144-848b-4fe4-87a5-2666bb4704af' },
+    { prompt: 'x', cwd: WS, autonomy: 'auto', sessionId: '9e2bf144-848b-4fe4-87a5-2666bb4704af' },
     () => {},
     new AbortController().signal,
   );
@@ -369,7 +369,7 @@ test('gemini (agy) adapter: a run that ends without an answer on an old error is
   const runs: string[] = [];
   const log = { info: (m: string) => m.startsWith('$ ') && runs.push(m), error: () => {} };
   const run = (bin: string) =>
-    new GeminiAdapter(() => bin, log).run({ prompt: 'x', cwd: '/data/harness', autonomy: 'auto', sessionId: '99572dd6-0dc7-4015-9d24-268783d4cebd' }, () => {}, new AbortController().signal);
+    new GeminiAdapter(() => bin, log).run({ prompt: 'x', cwd: WS, autonomy: 'auto', sessionId: '99572dd6-0dc7-4015-9d24-268783d4cebd' }, () => {}, new AbortController().signal);
 
   const out = await run(fakeCliSeq(['gemini-ended-stale.jsonl', 'gemini-resumed.jsonl']));
   assert.ok(out.ok, out.error);
