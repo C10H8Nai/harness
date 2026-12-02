@@ -9,7 +9,7 @@ import { shortPath } from './claude';
 
 /** Linux caps a single argv string at 128 KiB, and `agy -p` only takes the prompt as an argument. */
 const MAX_PROMPT_BYTES = 120_000;
-const EFFORT_IN_SLUG = /-(low|medium|high)$/;
+const EFFORT_IN_SLUG = /-(low|medium|high|xhigh|max)$/;
 /**
  * Broken model output (an empty function call, an empty reply) or a cut stream. agy's agent loop usually
  * recovers by itself; when a run still ends on one without an answer, we resume the conversation.
@@ -52,7 +52,7 @@ export class GeminiAdapter implements AgentAdapter {
     const hint = autonomy === 'readonly' ? prompts().readonlyGemini : '';
     const flags = ['--output-format', 'stream-json'];
     if (req.model) flags.push('--model', req.model);
-    // Antigravity model slugs carry the effort ("gemini-4-argon-high"); only pass --effort for bare slugs.
+    // Antigravity model slugs carry the effort ("gemini-4-argon-high", "gemini-4-neon-xhigh"); only pass --effort for bare slugs.
     if (req.effort && !(req.model && EFFORT_IN_SLUG.test(req.model))) flags.push('--effort', req.effort);
     if (req.jsonSchema) flags.push('--json-schema', JSON.stringify(req.jsonSchema));
 

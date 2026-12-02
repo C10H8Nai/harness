@@ -476,3 +476,13 @@ test('gemini (agy) adapter: the folders a prompt names are found on Windows too,
     assert.deepEqual(outsideDirs(`${process.env.SystemRoot}\\System32\\drivers\\etc\\hosts and C:\\ and ${join(homedir(), 'AppData', 'Roaming')}`, ws), [], 'system and settings folders');
   }
 });
+
+test('gemini (agy) adapter: --effort only for model slugs that do not carry one', async () => {
+  // agy refuses "--model gemini-4-neon-xhigh --effort low": the slug already fixes the effort.
+  const runs: string[] = [];
+  const log = { info: (m: string) => m.startsWith('$ ') && runs.push(m), error: () => {} };
+  const gemini = new GeminiAdapter(() => fakeCli('gemini-stream.jsonl'), log);
+  for (const model of ['gemini-4-argon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-max', 'gemini-4-argon'])
+    await gemini.run({ prompt: 'x', cwd: '/data/harness', autonomy: 'auto', model, effort: 'low' }, () => {}, new AbortController().signal);
+  assert.deepEqual(runs.map((r) => r.includes('--effort low')), [false, false, false, true]);
+});
