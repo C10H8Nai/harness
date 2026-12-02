@@ -122,7 +122,15 @@ export function App() {
         </button>
       )}
       {state.trusted ? (
-        <Composer ref={composer} prefs={prefs} onPrefs={updatePrefs} agents={state.agents} running={state.running} queue={state.queue} />
+        <Composer
+          ref={composer}
+          prefs={prefs}
+          onPrefs={updatePrefs}
+          agents={state.agents}
+          running={state.running}
+          queue={state.queue}
+          discussionAutonomy={state.discussionAutonomy}
+        />
       ) : (
         <TrustNotice workspace={state.workspace} />
       )}

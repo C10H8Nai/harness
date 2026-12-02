@@ -8,12 +8,12 @@ import { ClaudeAdapter, parseClaudeLimits, parseClaudeUsage } from '../core/agen
 import { CodexAdapter, parseCodexModels, parseCodexRateLimits } from '../core/agents/codex';
 import { GeminiAdapter, agyError, outsideDirs, parseAgyModels } from '../core/agents/gemini';
 import { resolveLocale, setLocale, t } from '../i18n';
-import { discussionTier, handoffMentions, parseMentions, teamBrief } from '../core/orchestrator';
+import { Orchestrator, discussionTier, handoffMentions, parseMentions, teamBrief } from '../core/orchestrator';
 import { parsePlan, parseStatus, stripPlanBlock } from '../core/plan';
 import { prompts } from '../core/prompts';
 import { exhaustedUntil, quotaError } from '../core/quota';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
-import type { AgentEvent, AgentId, AgentLimits, Autonomy } from '../core/types';
+import type { AgentAdapter, AgentEvent, AgentId, AgentLimits, Autonomy, Prefs, RunRequest } from '../core/types';
 
 const pkg = require('../../package.json');
 const props = pkg.contributes.configuration.properties;
@@ -228,6 +228,54 @@ test("discussions: the moderator gets tools; only the router's classifier runs w
   assert.match(prompts().brainstorm('q', 'full'), /run commands.*don't change files unless/);
   assert.match(prompts().debate('q', 'auto'), /don't change files unless/);
   assert.match(prompts().synthesis('q', 'a'), /Open project files only to check a specific claim/);
+});
+
+test("discussions: answers, reruns and the summary use the current brainstorm setting, not the panel's", async () => {
+  const calls: { agent: AgentId; req: RunRequest }[] = [];
+  const fake = (id: AgentId): AgentAdapter => ({
+    id,
+    detect: async () => ({ id, installed: true }),
+    run: async (req) => {
+      calls.push({ agent: id, req });
+      return { ok: true, text: `${id} answer`, sessionId: `${id}-session` };
+    },
+  });
+  const adapters = { claude: fake('claude'), codex: fake('codex'), gemini: fake('gemini') };
+  let level: Autonomy = 'full';
+  const orch = new Orchestrator({
+    adapters,
+    router: new Router(() => config, adapters, () => tmpdir()),
+    log: { info: () => {}, error: () => {} },
+    cwd: () => tmpdir(),
+    available: () => ['claude', 'codex'],
+    limits: () => ({}),
+    onLimits: () => {},
+    onExhausted: () => {},
+    onRunEnd: () => {},
+    onChange: () => {},
+    onSettled: () => {},
+    maxIterations: () => 1,
+    maxHandoffs: () => 0,
+    hasQueued: () => false,
+    discussionAutonomy: () => level,
+  });
+  const panel: Prefs = { mode: 'brainstorm', profile: 'balanced', autonomy: 'readonly', autopilot: false };
+  await orch.send('what next?', panel);
+  assert.deepEqual(calls.map((c) => c.req.autonomy), ['full', 'full', 'full'], 'two answers and the summary');
+  assert.ok(calls[2].req.ephemeral && !calls[2].req.noTools, 'the summary is one-shot, with tools');
+
+  // The CEO lowers the setting and opens the panel up: reruns follow the setting.
+  level = 'readonly';
+  calls.length = 0;
+  const work: Prefs = { ...panel, mode: 'auto', autonomy: 'full' };
+  await orch.rerun(orch.conversation.messages.find((m) => m.kind === 'brainstorm')!.id, work, true);
+  await orch.rerun(orch.conversation.messages.find((m) => m.kind === 'synthesis')!.id, work, false);
+  const [again, summary] = calls;
+  assert.equal(again.req.autonomy, 'readonly');
+  assert.equal(summary.req.autonomy, 'readonly');
+  assert.ok(summary.req.ephemeral && !summary.req.sessionId, "a rebuilt summary does not resume the moderator's chat");
+  assert.match(summary.req.prompt, /claude answer[\s\S]*codex answer|codex answer[\s\S]*claude answer/, "it is built from the round's answers");
+  assert.equal(summary.req.prompt.match(/claude answer/g)?.length, 1, 'one answer per participant');
 });
 
 test('discussions and reviews run on strong models', () => {

@@ -17,6 +17,8 @@ interface Props {
   agents: AgentView[];
   running: boolean;
   queue: string[];
+  /** Brainstorms run with their own permissions (a setting), not the panel's. */
+  discussionAutonomy?: Autonomy;
 }
 
 interface MentionOption {
@@ -82,7 +84,7 @@ function attach(data: DataTransfer): boolean {
   return true;
 }
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue, discussionAutonomy }, ref) {
   const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
   const [active, setActive] = useState(0);
@@ -159,6 +161,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
 
   const s = t();
   const c = s.composer;
+  // In brainstorm mode the access picker shows and sets the brainstorm setting, the one those runs use.
+  const brainstorm = prefs.mode === 'brainstorm';
+  const access = brainstorm ? (discussionAutonomy ?? 'readonly') : prefs.autonomy;
   const options: MentionOption[] = [
     ...agents.map((a) => ({
       id: a.id,
@@ -347,12 +352,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
           label={c.profile}
         />
         <Picker
-          icon={prefs.autonomy === 'readonly' ? 'lock' : prefs.autonomy === 'full' ? 'warning' : 'edit'}
-          value={prefs.autonomy}
+          icon={access === 'readonly' ? 'lock' : access === 'full' ? 'warning' : 'edit'}
+          value={access}
           options={AUTONOMY.map((id) => ({ id, ...c.autonomy[id] }))}
-          onChange={(autonomy) => onPrefs({ ...prefs, autonomy })}
-          label={c.access}
-          danger={prefs.autonomy === 'full'}
+          onChange={(autonomy) => (brainstorm ? post({ type: 'discussionAutonomy', autonomy }) : onPrefs({ ...prefs, autonomy }))}
+          label={brainstorm ? c.discussionAccess : c.access}
+          danger={access === 'full'}
         />
       </div>
       </div>

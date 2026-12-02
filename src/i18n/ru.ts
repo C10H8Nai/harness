@@ -122,6 +122,7 @@ export const ru: Strings = {
     autopilotOff: 'Автопилот выключен: после проверки лид ждёт вашего решения',
     profile: 'Расход лимитов',
     access: 'Что агентам можно делать в проекте',
+    discussionAccess: 'Что агентам можно делать в брейншторме (настройка harness.brainstorm.autonomy)',
   },
 
   message: {
