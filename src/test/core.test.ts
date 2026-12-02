@@ -379,7 +379,8 @@ test('gemini (agy) adapter: a malformed function call resumes the conversation i
   assert.deepEqual(out.usage, { input: 30126 + 8672, output: 331 + 2, cached: 0 }, 'both attempts are one reply');
   assert.equal(runs.length, 2);
   assert.match(runs[1], /--conversation f11ee94a-190a-45c1-9436-ca8bca53ae17/);
-  assert.match(runs[1], /--mode plan/, 'the retry keeps the read-only flags');
+  assert.match(runs[1], /--settings \S*write_file\(\*\)/, 'the retry keeps the read-only flags');
+  assert.doesNotMatch(runs[0], /--mode plan/, 'plan mode drafts a plan and waits for an approval instead of answering');
 
   runs.length = 0;
   const stuck = await run(fakeCliSeq(['gemini-malformed.jsonl']));
@@ -387,6 +388,17 @@ test('gemini (agy) adapter: a malformed function call resumes the conversation i
   assert.match(stuck.error ?? '', /Malformed function call/);
   assert.doesNotMatch(stuck.error ?? '', /AGY_ERROR/);
   assert.equal(runs.length, 3, 'two retries, then the error goes to the chat');
+});
+
+test('gemini (agy) adapter: read-only runs deny writes, shell and MCP by rule instead of plan mode', async () => {
+  const runs: string[] = [];
+  const log = { info: (m: string) => m.startsWith('$ ') && runs.push(m), error: () => {} };
+  const gemini = new GeminiAdapter(() => fakeCli('gemini-stream.jsonl'), log);
+  for (const autonomy of ['readonly', 'full'] as const)
+    await gemini.run({ prompt: 'x', cwd: '/data/harness', autonomy }, () => {}, new AbortController().signal);
+  for (const rule of ['write_file(*)', 'command(*)', 'mcp(*)']) assert.ok(runs[0].includes(rule), rule);
+  assert.doesNotMatch(runs[0], /--mode plan|--dangerously-skip-permissions/);
+  assert.doesNotMatch(runs[1], /--settings/, 'full access stays as it is');
 });
 
 test('gemini (agy) adapter: an old error that agy repeats in the result does not fail a run that answered', async () => {

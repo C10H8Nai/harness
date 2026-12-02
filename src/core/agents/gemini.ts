@@ -11,6 +11,13 @@ import { shortPath } from './claude';
 /** Linux caps a single argv string at 128 KiB, and `agy -p` only takes the prompt as an argument. */
 const MAX_PROMPT_BYTES = 120_000;
 /**
+ * Read-only runs: deny rules for this session only. A tool that hits a deny rule fails and the agent carries on
+ * (agy 1.5.21, verified live); a tool that headless mode merely cannot prompt for ends the whole turn without an
+ * answer. Plan mode is not used: in print mode it drafts a plan artifact and waits for an approval that never comes.
+ * MCP is denied as a whole because agy's own `agy-fast` server cannot be listed tool by tool.
+ */
+const READONLY_SETTINGS = JSON.stringify({ permissions: { deny: ['write_file(*)', 'command(*)', 'mcp(*)'] } });
+/**
  * Broken model output (an empty function call, an empty reply) or a cut stream. agy's agent loop usually
  * recovers by itself; when a run still ends on one without an answer, we resume the conversation.
  */
@@ -48,8 +55,7 @@ export class GeminiAdapter implements AgentAdapter {
     const path = (await resolveBinary(this.binary())) ?? this.binary();
     const autonomy = req.ephemeral ? 'readonly' : req.autonomy;
     const brief = !req.sessionId && req.systemPrompt ? `${req.systemPrompt}\n\n---\n\n` : '';
-    // Read-only = plan mode without auto-approval: shell commands are denied (--sandbox does not stop
-    // `echo > file` in the workspace). Plan mode also nudges the agent towards plan artifacts, hence the hint.
+    // Read-only = deny rules for writes, shell and MCP (--sandbox does not stop `echo > file` in the workspace).
     const hint = autonomy === 'readonly' ? prompts().readonlyGemini : '';
     const flags = ['--output-format', 'stream-json'];
     if (req.model) flags.push('--model', req.model);
@@ -57,14 +63,14 @@ export class GeminiAdapter implements AgentAdapter {
     if (req.effort && geminiEffortFlag(req.model, this.models)) flags.push('--effort', req.effort);
     if (req.jsonSchema) flags.push('--json-schema', JSON.stringify(req.jsonSchema));
 
-    // Print mode can't ask for permission: anything that would prompt is denied.
-    // `--mode plan` is silently ignored together with --disable-slash-commands, so that flag is
-    // only used when plan mode isn't needed (our prompts never start with "/" anyway).
-    if (autonomy === 'readonly') flags.push('--mode', 'plan');
+    // Print mode can't ask for permission: anything that would prompt is denied. The default mode writes files
+    // without asking, so read-only runs add explicit deny rules.
+    if (autonomy === 'readonly') flags.push('--settings', READONLY_SETTINGS, '--disable-slash-commands');
     else if (autonomy === 'auto') flags.push('--dangerously-skip-permissions', '--sandbox', '--disable-slash-commands');
     else flags.push('--dangerously-skip-permissions', '--disable-slash-commands');
-    // Plan mode denies reading files outside the workspace ("~/Downloads/prototype.html" from the CEO).
-    // The other modes approve everything anyway, and there --add-dir would widen the sandbox for writes.
+    // Reading outside the workspace ("~/Downloads/prototype.html" from the CEO) needed --add-dir in plan mode, so
+    // read-only runs keep it; the deny rules still cover writes there. The other modes approve everything anyway,
+    // and there --add-dir would widen the sandbox for writes.
     const dirs = outermost([...((req.sessionId && this.extraDirs.get(req.sessionId)) || []), ...outsideDirs(req.prompt, req.cwd)]);
     if (autonomy === 'readonly') for (const d of dirs) flags.push('--add-dir', d);
 
