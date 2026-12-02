@@ -357,6 +357,7 @@ export const zhTW: Strings = {
     missingCwd: (dir) => `工作資料夾不存在：${dir}`,
     turnFailed: '這一輪執行失敗',
     codexError: 'codex 錯誤',
+    capacityRetry: (attempt) => `模型滿載，正在重連（${attempt}）…`,
     denied: (actions) => `沒有權限執行：${actions}。請改用「可編輯」模式`,
     emptyReply: '回覆是空的',
     noAnswer: (cli) => `${cli} 執行結束但沒有回答`,
