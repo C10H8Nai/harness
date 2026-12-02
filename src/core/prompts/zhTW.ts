@@ -238,6 +238,6 @@ function planRules(roster: string): string {
     '{"tasks": [{"id": "t1", "title": "簡短標題", "agent": "codex", "domain": "code", "tier": "standard", "scope": "backend/", "dependsOn": [], "task": "詳細的交辦說明"}]}',
     '```',
     `agent：上面引號中的名稱之一；domain：${DOMAINS.join(', ')}；tier：trivial | standard | hard | critical。不要高估，額度有限。`,
-    'tier 決定使用的模型（見團隊清單）。只有 CEO 指定特定模型時，才在任務裡加上 "model"，例如 "model": "gemini-3.8-flash-high"。',
+    'tier 決定使用的模型（見團隊清單）。只有 CEO 指定特定模型時，才在任務裡加上 "model"，例如 "model": "gemini-4-hydrogen-high"。',
   ].join('\n');
 }
