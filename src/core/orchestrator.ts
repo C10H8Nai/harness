@@ -862,6 +862,7 @@ export class Orchestrator {
       this.deps.log.error(`${route.agent} run failed: ${errorText(e)}`);
     } finally {
       this.controllers.delete(ac);
+      delete msg.reconnectNotice;
       for (const p of msg.parts) if (p.type === 'tool' && p.status === 'running') p.status = msg.status === 'done' ? 'ok' : 'error';
       msg.endedAt = Date.now();
       conv.updatedAt = Date.now();
@@ -928,7 +929,13 @@ export class Orchestrator {
   }
 
   private apply(msg: ChatMessage, ev: AgentEvent): void {
+    if (ev.kind === 'text' || ev.kind === 'tool' || ev.kind === 'tool_done' || ev.kind === 'usage') {
+      delete msg.reconnectNotice;
+    }
     switch (ev.kind) {
+      case 'reconnecting':
+        msg.reconnectNotice = ev.message;
+        break;
       case 'text': {
         const last = msg.parts[msg.parts.length - 1];
         if (last?.type === 'text') last.text += (ev.newBlock ? '\n\n' : '') + ev.delta;
