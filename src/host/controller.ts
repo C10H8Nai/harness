@@ -345,6 +345,7 @@ export class Controller implements vscode.Disposable {
         limits: this.limits[id],
         busy: busy.has(id),
         models: this.modelChoices(id),
+        efforts: this.adapters[id].modelEfforts?.(),
       })),
       running: this.orch.running,
       queue: this.queue.map((q) => q.text),

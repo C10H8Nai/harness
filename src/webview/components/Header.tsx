@@ -17,6 +17,28 @@ const EFFORTS: Partial<Record<AgentId, Effort[]>> = {
   codex: ['low', 'medium', 'high', 'xhigh', 'max'],
 };
 
+/** The efforts to offer for an agent: its list, narrowed to what the pinned model takes when the CLI has said so. */
+function effortChoices(agent: AgentView, model?: string): Effort[] | undefined {
+  const all = EFFORTS[agent.id];
+  const taken = model ? agent.efforts?.[model] : undefined;
+  if (!all || !taken) return all;
+  const fit = all.filter((e) => taken.includes(e));
+  return fit.length ? fit : undefined;
+}
+
+/** The pinned effort, when the pinned model takes it. */
+function pinnedEffort(agent: AgentView, prefs: Prefs): Effort | undefined {
+  const effort = prefs.efforts?.[agent.id];
+  return effort && effortChoices(agent, prefs.models?.[agent.id])?.includes(effort) ? effort : undefined;
+}
+
+/** Pins a model. An effort that the new model does not take is unpinned with it. */
+function withModel(prefs: Prefs, agent: AgentView, model: string | undefined): Prefs {
+  const effort = prefs.efforts?.[agent.id];
+  const keeps = !effort || effortChoices(agent, model)?.includes(effort);
+  return { ...prefs, models: { ...prefs.models, [agent.id]: model }, efforts: keeps ? prefs.efforts : { ...prefs.efforts, [agent.id]: undefined } };
+}
+
 export function Header({ state, prefs, onPrefs }: Props) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const { conversation, history } = state;
@@ -47,8 +69,8 @@ export function Header({ state, prefs, onPrefs }: Props) {
             key={a.id}
             agent={a}
             pinned={prefs.models?.[a.id]}
-            effort={EFFORTS[a.id] ? prefs.efforts?.[a.id] : undefined}
-            onPin={(model) => onPrefs({ ...prefs, models: { ...prefs.models, [a.id]: model } })}
+            effort={pinnedEffort(a, prefs)}
+            onPin={(model) => onPrefs(withModel(prefs, a, model))}
             onEffort={(effort) => onPrefs({ ...prefs, efforts: { ...prefs.efforts, [a.id]: effort } })}
           />
         ))}
@@ -154,7 +176,7 @@ function AgentMenu({ agent, pinned, effort, until, onPin, onEffort, onClose }: P
   const a = t().agents;
   // The menu stays open after a pick, so a model and an effort can be set in one go.
   const choose = (model: string | undefined) => onPin(model);
-  const efforts = EFFORTS[agent.id];
+  const efforts = effortChoices(agent, pinned);
   const models = pinned && !agent.models.includes(pinned) ? [pinned, ...agent.models] : agent.models;
   return (
     <div className="picker-menu agent-menu" ref={ref} role="menu">

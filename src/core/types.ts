@@ -113,6 +113,8 @@ export interface AgentAdapter {
   readLimits?(): Promise<AgentLimits | undefined>;
   /** Models the CEO can pin this agent to. */
   listModels?(): Promise<string[]>;
+  /** The effort levels each model takes, when the CLI says so: model → levels, an empty list for a model that takes none. */
+  modelEfforts?(): Record<string, string[]>;
 }
 
 // ---- Conversation model (shared with the webview) ----
@@ -247,6 +249,8 @@ export interface AgentView {
   busy: boolean;
   /** Models to pin, for the agent card's menu. */
   models: string[];
+  /** The effort levels a model takes, when its CLI says so: the effort slider only offers those. */
+  efforts?: Record<string, string[]>;
 }
 
 export interface TelegramView {

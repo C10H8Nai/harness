@@ -125,6 +125,10 @@ export class ClaudeAdapter implements AgentAdapter {
     }
     return models.length ? models : MODEL_ALIASES;
   }
+
+  modelEfforts(): Record<string, string[]> {
+    return this.efforts;
+  }
 }
 
 /** The same answer, as model → the effort levels it takes. A model that takes none gets an empty list. */
