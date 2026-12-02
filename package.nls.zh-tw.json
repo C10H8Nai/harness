@@ -3,6 +3,7 @@
   "untrusted.description": "agent 會在專案裡執行指令、修改檔案，所以在受限模式下，對話只能開啟來查看紀錄。",
   "command.newChat": "新對話",
   "command.openInEditor": "在編輯器分頁開啟對話",
+  "command.open": "開啟 AI 團隊對話",
   "command.refreshAgents": "檢查 agent",
   "command.showLog": "顯示記錄",
   "command.telegramConnect": "連接 Telegram",
