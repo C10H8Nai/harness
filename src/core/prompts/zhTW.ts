@@ -28,6 +28,8 @@ export const zhTW: Prompts = {
     ].join('\n'),
 
   parallelNote: '\n（CEO 把這則訊息同時交給多個 agent：他們會平行回覆。）',
+  namesChanged: (roster) =>
+    `（CEO 改了這個對話裡 agent 的名字。現在是：${roster}。對話紀錄用這些名字標示，用其中任何一個 @ 名字都能叫到那位同事。）`,
 
   handoff: (single, quoted) =>
     [

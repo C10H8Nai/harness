@@ -80,7 +80,9 @@ export const zhTW: Strings = {
       chars: '只能用文字、數字、- 和 _，不然 @ 點不到',
       long: (max) => `最多 ${max} 個字`,
       taken: (who) => `@ 這個名字已經會叫到 ${who}`,
+      reserved: '對話裡「CEO」是你的稱呼，agent 不能用',
     },
+    autoModel: '自動',
   },
 
   empty: {
