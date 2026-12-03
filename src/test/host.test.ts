@@ -440,11 +440,15 @@ test('models: the CEO pins a model per agent; every run of that agent uses it', 
 });
 
 test('team look: the CEO renames an agent and gives it a picture; the chat and @mentions follow, the CLI stays', async () => {
-  const { last, webview, dispose } = startHost();
+  const { root, last, webview, dispose } = startHost();
   try {
     await until(() => last()?.agents.length, 'first state');
-    webview.send({ type: 'look', agent: 'codex', look: { name: '栞', aliases: ['Shiori', 'Claude'], color: '#C586C0' } });
-    let s = await until(() => (last()?.looks?.codex?.name ? last() : undefined), 'renamed');
+    // One change per message, back to back like a rename followed at once by a color: none undoes another.
+    webview.send({ type: 'look', agent: 'codex', change: { name: '栞' } });
+    webview.send({ type: 'look', agent: 'codex', change: { addAlias: 'Shiori' } });
+    webview.send({ type: 'look', agent: 'codex', change: { addAlias: 'Claude' } });
+    webview.send({ type: 'look', agent: 'codex', change: { color: '#C586C0' } });
+    let s = await until(() => (last()?.looks?.codex?.color ? last() : undefined), 'renamed');
     assert.equal(s.agents.find((a) => a.id === 'codex')?.label, '栞');
     // `Claude` already calls another agent, so it isn't kept.
     assert.deepEqual({ ...s.looks?.codex }, { name: '栞', aliases: ['Shiori'], color: '#c586c0' });
@@ -469,6 +473,11 @@ test('team look: the CEO renames an agent and gives it a picture; the chat and @
     webview.send({ type: 'resetLook', agent: 'codex' });
     s = await until(() => (last()?.agents.find((a) => a.id === 'codex')?.label === 'Codex' ? last() : undefined), 'reset');
     assert.deepEqual({ ...s.looks?.codex }, {});
+
+    // Every window shares one file: when another window writes it, this one follows.
+    writeFileSync(join(root, 'global', 'looks.json'), JSON.stringify({ gemini: { name: 'Nova' } }));
+    s = await until(() => (last()?.agents.find((a) => a.id === 'gemini')?.label === 'Nova' ? last() : undefined), 'another window');
+    assert.equal(s.looks?.gemini?.name, 'Nova');
   } finally {
     vscode.mock.openDialog = undefined;
     dispose();

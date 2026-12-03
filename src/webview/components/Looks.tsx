@@ -1,6 +1,6 @@
 import { useEffect, useState, type KeyboardEvent } from 'react';
-import { agentName, initials, lookOf, nameProblem, NAME_MAX, type AgentLook, type Looks } from '../../core/appearance';
-import { AGENT_LABELS, type AgentId, type AgentView } from '../../core/types';
+import { agentName, initials, lookOf, nameProblem, NAME_MAX, type LookChange, type Looks } from '../../core/appearance';
+import { AGENT_LABELS, type AgentId, type AgentView, type Prefs } from '../../core/types';
 import { t } from '../../i18n';
 import { AGENT_SHORT, cx } from '../util';
 import { post } from '../vscode';
@@ -24,7 +24,7 @@ export function LookStyles({ looks }: { looks?: Looks }) {
 }
 
 /** Game-style character settings: one card per agent, changes apply at once. */
-export function LooksDialog({ agents, onClose }: { agents: AgentView[]; onClose: () => void }) {
+export function LooksDialog({ agents, prefs, onClose }: { agents: AgentView[]; prefs: Prefs; onClose: () => void }) {
   const s = t().looks;
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => e.key === 'Escape' && onClose();
@@ -44,7 +44,7 @@ export function LooksDialog({ agents, onClose }: { agents: AgentView[]; onClose:
         <p className="looks-hint">{s.hint}</p>
         <div className="looks-cards">
           {agents.map((a) => (
-            <LookCard key={a.id} agent={a} />
+            <LookCard key={a.id} agent={a} pinned={prefs.models?.[a.id]} />
           ))}
         </div>
         <button className="looks-advanced" onClick={() => post({ type: 'command', command: 'settings' })}>
@@ -60,10 +60,11 @@ function problemText(problem: ReturnType<typeof nameProblem>): string | undefine
   if (!problem) return undefined;
   if (problem.kind === 'chars') return p.chars;
   if (problem.kind === 'long') return p.long(NAME_MAX);
+  if (problem.kind === 'reserved') return p.reserved;
   return p.taken(problem.by === 'all' ? '@all' : agentName(problem.by));
 }
 
-function LookCard({ agent }: { agent: AgentView }) {
+function LookCard({ agent, pinned }: { agent: AgentView; pinned?: string }) {
   const s = t().looks;
   const look = lookOf(agent.id);
   const [name, setName] = useState(look.name ?? '');
@@ -74,16 +75,16 @@ function LookCard({ agent }: { agent: AgentView }) {
 
   const nameError = name.trim() ? problemText(nameProblem(agent.id, name.trim())) : undefined;
   const aliasError = alias?.trim() ? problemText(nameProblem(agent.id, alias.trim())) : undefined;
-  const send = (change: AgentLook) =>
-    post({ type: 'look', agent: agent.id, look: { name: look.name, aliases: look.aliases, color: look.color, ...change } });
+  // Only what changed: the host applies it to the latest look, so quick edits don't undo each other.
+  const send = (change: LookChange) => post({ type: 'look', agent: agent.id, change });
 
   const saveName = () => {
     const next = name.trim();
-    if (!nameError && next !== (look.name ?? '')) send({ name: next });
+    if (!nameError && next !== (look.name ?? '')) send({ name: next || null });
   };
   const addAlias = () => {
     const next = alias?.trim();
-    if (next && !aliasError) send({ aliases: [...(look.aliases ?? []), next] });
+    if (next && !aliasError) send({ addAlias: next });
     setAlias(undefined);
   };
   const onEnter = (save: () => void) => (e: KeyboardEvent<HTMLInputElement>) => {
@@ -127,7 +128,7 @@ function LookCard({ agent }: { agent: AgentView }) {
             <button
               className="look-chip-remove"
               title={t().header.delete}
-              onClick={() => send({ aliases: (look.aliases ?? []).filter((x) => x !== a) })}
+              onClick={() => send({ removeAlias: a })}
             >
               <i className="codicon codicon-close" />
             </button>
@@ -159,15 +160,14 @@ function LookCard({ agent }: { agent: AgentView }) {
             key={c ?? 'default'}
             className={cx('look-swatch', (look.color ?? undefined) === c && 'selected')}
             style={{ background: c ?? `var(--c-${agent.id})` }}
-            onClick={() => send({ color: c })}
+            onClick={() => send({ color: c ?? null })}
           />
         ))}
       </div>
 
       <div className="look-foot">
-        <span className="look-cli" title={agent.version}>
-          {AGENT_LABELS[agent.id]}
-          {agent.version ? ` ${agent.version}` : ''}
+        <span className="look-cli" title={[AGENT_LABELS[agent.id], agent.version].filter(Boolean).join(' ')}>
+          {AGENT_LABELS[agent.id]} · {pinned ?? s.autoModel}
         </span>
         <button className="look-reset" onClick={() => post({ type: 'resetLook', agent: agent.id })}>
           {s.reset}
