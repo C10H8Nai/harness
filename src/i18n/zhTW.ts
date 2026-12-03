@@ -133,8 +133,8 @@ export const zhTW: Strings = {
     mentionAllHint: '和整個團隊腦力激盪',
     unqueue: '從佇列移除',
     detach: '移除附件',
+    autoPlaceholder: (mentions) => `交給團隊的任務。用 ${mentions.join('、')} 直接指定某個 agent`,
     placeholders: {
-      auto: '交給團隊的任務。用 @claude、@codex、@gemini 直接指定某個 agent',
       team: '交給整個團隊的任務：組長會分配工作…',
       brainstorm: '腦力激盪的主題：每個 agent 都會回答…',
     },
