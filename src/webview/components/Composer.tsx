@@ -97,7 +97,6 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
   // The missing-chat note travels with the draft in the view's state (read before the first render, like the draft).
   const [keptNote, setKeptNote] = useState(() => loadUiState<{ chatMissingNote: boolean }>().chatMissingNote === true);
-  const note = chatMissingNote(keptNote, chatMissing, text);
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
   const [active, setActive] = useState(0);
   const [dragging, setDragging] = useState(false);
@@ -105,6 +104,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   const [attaching, setAttaching] = useState(0);
   /** Paths of the files attached to the draft. */
   const [attachments, setAttachments] = useState<string[]>(() => (loadUiState<{ attachments: string[] }>().attachments as string[]) ?? []);
+  // The draft the missing-chat note is about includes its attachments.
+  const note = chatMissingNote(keptNote, chatMissing, [text, ...attachments].join(' '));
   const area = useRef<HTMLTextAreaElement>(null);
 
   useImperativeHandle(ref, () => ({
