@@ -1,5 +1,5 @@
 import * as esbuild from 'esbuild';
-import { readdirSync } from 'node:fs';
+import { readdirSync, rmSync } from 'node:fs';
 
 const watch = process.argv.includes('--watch');
 const production = process.argv.includes('--production');
@@ -49,6 +49,8 @@ const testBuild = () => ({
 });
 
 const configs = tests ? [testBuild()] : [extension, webview];
+// `npm test` runs every file in dist-test: drop the ones another branch built.
+if (tests) rmSync('dist-test', { recursive: true, force: true });
 
 if (watch) {
   for (const cfg of configs) await (await esbuild.context(cfg)).watch();
