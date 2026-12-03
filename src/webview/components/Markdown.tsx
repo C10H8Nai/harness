@@ -6,7 +6,8 @@ import { post } from '../vscode';
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true });
 
 const escape = md.utils.escapeHtml;
-const FILE_REF = /^(?:\.{1,2}\/|\/)?[\w@.\-[\]]+(?:\/[\w@.\-[\]]+)*\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+(?::\d+)?)?$/;
+// Names may be in any script (`docs/設計.md`); a reference may point at a line, line:col or a range (`a.ts:12-30`).
+const FILE_REF = /^(?:\.{1,2}\/|\/)?[\p{L}\p{N}_@.\-[\]]+(?:\/[\p{L}\p{N}_@.\-[\]]+)*\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+(?::\d+|-\d+)?)?$/u;
 
 md.renderer.rules.fence = (tokens, idx) => {
   const token = tokens[idx];
