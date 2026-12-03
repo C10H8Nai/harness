@@ -1,4 +1,5 @@
 import { t } from '../i18n';
+import { agentName } from './appearance';
 import { prompts } from './prompts';
 import { exhaustedUntil } from './quota';
 import {
@@ -165,7 +166,7 @@ export class Router {
   roster(ctx: Pick<RouteContext, 'available' | 'limits' | 'models'>): string {
     const strengths = this.strengths();
     return ctx.available
-      .map((id) => prompts().rosterLine(AGENT_LABELS[id], id, strengths[id], Math.round(effectiveUsage(ctx.limits[id])), this.modelsLine(id, ctx.models?.[id])))
+      .map((id) => prompts().rosterLine(agentName(id), id, strengths[id], Math.round(effectiveUsage(ctx.limits[id])), this.modelsLine(id, ctx.models?.[id])))
       .join('\n');
   }
 

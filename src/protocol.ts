@@ -1,3 +1,4 @@
+import type { AgentLook } from './core/appearance';
 import type { AgentId, Prefs, ViewState } from './core/types';
 
 /** Webview → extension host. */
@@ -20,6 +21,11 @@ export type ToHost =
   | { type: 'openFile'; path: string }
   | { type: 'openLink'; url: string }
   | { type: 'copy'; text: string }
+  /** The CEO's name, other names and color for an agent; the picture comes from pickAvatar. */
+  | { type: 'look'; agent: AgentId; look: AgentLook }
+  | { type: 'pickAvatar'; agent: AgentId }
+  /** Back to the CLI's name and look, or only drop the picture. */
+  | { type: 'resetLook'; agent: AgentId; part?: 'avatar' }
   | { type: 'command'; command: 'settings' | 'refresh' | 'limits' | 'log' | 'trust' | 'telegram' };
 
 /** Extension host → webview. */

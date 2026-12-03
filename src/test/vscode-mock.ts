@@ -1,5 +1,5 @@
 // Minimal stand-in for the `vscode` module: enough of the API for the extension host code to run in Node tests.
-import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 const pkg = require('../../package.json');
@@ -62,6 +62,8 @@ export const mock = {
   infoButton: undefined as string | undefined,
   infos: [] as string[],
   external: [] as string[],
+  /** The file the next open dialog picks; undefined cancels it. */
+  openDialog: undefined as string | undefined,
 };
 
 const defaults: Record<string, unknown> = Object.fromEntries(
@@ -98,6 +100,10 @@ export const workspace = {
     },
     createDirectory: async (u: Uri) => void (await mkdir(u.fsPath, { recursive: true })),
     delete: async (u: Uri) => rm(u.fsPath, { force: true, recursive: true }),
+    copy: async (from: Uri, to: Uri) => {
+      await mkdir(dirname(to.fsPath), { recursive: true });
+      await copyFile(from.fsPath, to.fsPath);
+    },
     stat: async (u: Uri) => stat(u.fsPath),
   },
   findFiles: async () => [] as Uri[],
@@ -121,6 +127,7 @@ export const window = {
   showWarningMessage: async (m: string) => {
     mock.warnings.push(m);
   },
+  showOpenDialog: async () => (mock.openDialog ? [Uri.file(mock.openDialog)] : undefined),
   showErrorMessage: async (m: string) => {
     mock.warnings.push(m);
   },

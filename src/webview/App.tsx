@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { exhaustedUntil } from '../core/quota';
-import { AGENT_LABELS, type Mode, type Prefs, type ViewState } from '../core/types';
+import { agentName, setLooks } from '../core/appearance';
+import { type Mode, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
 import { Composer, type ComposerHandle } from './components/Composer';
 import { EmptyState } from './components/EmptyState';
 import { Header } from './components/Header';
+import { LookStyles } from './components/Looks';
 import { MessageView, RoundHeader } from './components/MessageView';
 import { TrustNotice } from './components/TrustNotice';
 import { post } from './vscode';
@@ -88,12 +90,14 @@ export function App() {
 
   // Module-level strings read the locale at render time, so set it before anything renders.
   setLocale(state.locale);
+  setLooks(state.looks);
   const { messages } = state.conversation;
   const canReview = state.agents.filter((a) => a.installed && a.enabled).length >= 2;
   const outOfQuota = new Set(state.agents.filter((a) => exhaustedUntil(a.limits)).map((a) => a.id));
 
   return (
     <div className="app">
+      <LookStyles looks={state.looks} />
       <Header state={state} prefs={prefs} onPrefs={updatePrefs} />
       <div className="messages" ref={scroller} onScroll={onScroll}>
         <div className="messages-inner">
@@ -104,7 +108,7 @@ export function App() {
               const startsRound =
                 m.round && (m.kind === 'brainstorm' || m.kind === 'debate') && messages[i - 1]?.round !== m.round;
               const roundAgents = startsRound
-                ? messages.filter((x) => x.round === m.round && x.kind !== 'synthesis' && x.agent).map((x) => AGENT_LABELS[x.agent!])
+                ? messages.filter((x) => x.round === m.round && x.kind !== 'synthesis' && x.agent).map((x) => agentName(x.agent!))
                 : [];
               return (
                 <div key={m.id} id={`msg-${m.id}`}>

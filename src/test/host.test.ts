@@ -1,7 +1,7 @@
 // Extension host end-to-end: activation → webview → chat flows, with `vscode` mocked and
 // fake CLIs replaying recorded streams (no quota spent).
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -435,6 +435,42 @@ test('models: the CEO pins a model per agent; every run of that agent uses it', 
     assert.equal(answer.route?.tier, 'critical');
     assert.equal(answer.route?.model, 'gemini-3.8-flash-high');
   } finally {
+    dispose();
+  }
+});
+
+test('team look: the CEO renames an agent and gives it a picture; the chat and @mentions follow, the CLI stays', async () => {
+  const { last, webview, dispose } = startHost();
+  try {
+    await until(() => last()?.agents.length, 'first state');
+    webview.send({ type: 'look', agent: 'codex', look: { name: '栞', aliases: ['Shiori', 'Claude'], color: '#C586C0' } });
+    let s = await until(() => (last()?.looks?.codex?.name ? last() : undefined), 'renamed');
+    assert.equal(s.agents.find((a) => a.id === 'codex')?.label, '栞');
+    // `Claude` already calls another agent, so it isn't kept.
+    assert.deepEqual({ ...s.looks?.codex }, { name: '栞', aliases: ['Shiori'], color: '#c586c0' });
+
+    // The picture is copied into Harness's storage: the original can go away.
+    const picture = join(vscode.mock.workspaceDir, 'shiori.png');
+    writeFileSync(picture, 'png');
+    vscode.mock.openDialog = picture;
+    webview.send({ type: 'pickAvatar', agent: 'codex' });
+    s = await until(() => (last()?.looks?.codex?.avatar ? last() : undefined), 'picture set');
+    // The webview gets a URI it may load (the mock's is file://).
+    const kept = String(s.looks?.codex?.avatar).replace(/^file:\/\//, '');
+    assert.match(kept, /avatars[\/]codex-\d+\.png$/);
+    assert.ok(existsSync(kept));
+    assert.equal(s.looks?.codex?.name, '栞', 'the picture keeps the name');
+
+    // Dropping the picture deletes Harness's copy; a reset brings back the CLI's name.
+    webview.send({ type: 'resetLook', agent: 'codex', part: 'avatar' });
+    s = await until(() => (last()?.looks?.codex && !last()!.looks!.codex!.avatar ? last() : undefined), 'picture dropped');
+    assert.ok(!existsSync(kept));
+    assert.equal(s.looks?.codex?.name, '栞');
+    webview.send({ type: 'resetLook', agent: 'codex' });
+    s = await until(() => (last()?.agents.find((a) => a.id === 'codex')?.label === 'Codex' ? last() : undefined), 'reset');
+    assert.deepEqual({ ...s.looks?.codex }, {});
+  } finally {
+    vscode.mock.openDialog = undefined;
     dispose();
   }
 });

@@ -59,9 +59,29 @@ export const en = {
 
   header: {
     history: 'Chat history',
-    settings: 'Routing and model settings',
+    settings: 'Team look and settings',
     historyEmpty: 'Past discussions will appear here',
     delete: 'Delete',
+  },
+
+  looks: {
+    title: 'Team look',
+    hint: "Names and pictures change only in this panel; the CLIs and their own settings stay as they are.",
+    name: 'Name (also for @)',
+    aliases: 'Other names',
+    addAlias: 'Add a name',
+    color: 'Color',
+    picture: 'Change picture',
+    removePicture: 'Remove picture',
+    reset: 'Reset',
+    advanced: 'Advanced settings (VS Code)',
+    pictures: 'Images',
+    close: 'Close',
+    problems: {
+      chars: 'Letters, digits, - and _ only, or @ won’t reach it',
+      long: (max: number) => `At most ${max} characters`,
+      taken: (who: string) => `@ with this name already calls ${who}`,
+    },
   },
 
   empty: {

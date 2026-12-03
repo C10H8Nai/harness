@@ -1,8 +1,10 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
-import type { AgentView, Autonomy, Mode, Prefs, Profile } from '../../core/types';
+import { lookOf } from '../../core/appearance';
+import type { AgentId, AgentView, Autonomy, Mode, Prefs, Profile } from '../../core/types';
 import { t } from '../../i18n';
-import { AGENT_SHORT, cx } from '../util';
+import { cx } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
+import { AvatarFace } from './Looks';
 
 export interface ComposerHandle {
   fill(text: string, mode?: Mode): void;
@@ -21,6 +23,10 @@ interface MentionOption {
   label: string;
   hint: string;
   disabled?: boolean;
+  /** What @ inserts: the CEO's name for the agent, or its id. */
+  mention: string;
+  /** Other names the menu also matches. */
+  aliases?: string[];
 }
 
 const MODES: { id: Mode; icon: string }[] = [
@@ -72,12 +78,14 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
       label: a.label,
       hint: a.installed && a.enabled ? s.agents.taglines[a.id] : a.installed ? s.agents.disabled : s.agents.notInstalled,
       disabled: !a.installed || !a.enabled,
+      mention: lookOf(a.id).name ?? a.id,
+      aliases: lookOf(a.id).aliases,
     })),
-    { id: 'all', label: c.mentionAll, hint: c.mentionAllHint },
-  ].filter((o) => !mention || o.id.startsWith(mention.query.toLowerCase()) || o.label.toLowerCase().startsWith(mention.query.toLowerCase()));
+    { id: 'all', label: c.mentionAll, hint: c.mentionAllHint, mention: 'all' } as MentionOption,
+  ].filter((o) => !mention || [o.id, o.label, ...(o.aliases ?? [])].some((n) => n.toLowerCase().startsWith(mention.query.toLowerCase())));
 
   const updateMention = (value: string, caret: number) => {
-    const m = /(?:^|\s)@([\p{L}\p{N}_-]*)$/u.exec(value.slice(0, caret));
+    const m = /(?:^|[\s\p{Lo}])@([\p{L}\p{N}_-]*)$/u.exec(value.slice(0, caret));
     if (m) {
       setMention({ query: m[1], start: caret - m[1].length - 1 });
       setActive(0);
@@ -89,10 +97,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   const insertMention = (opt: MentionOption) => {
     if (!mention || opt.disabled) return;
     const caret = area.current?.selectionStart ?? text.length;
-    const next = `${text.slice(0, mention.start)}@${opt.id} ${text.slice(caret)}`;
+    const next = `${text.slice(0, mention.start)}@${opt.mention} ${text.slice(caret)}`;
     setText(next);
     setMention(null);
-    const pos = mention.start + opt.id.length + 2;
+    const pos = mention.start + opt.mention.length + 2;
     requestAnimationFrame(() => area.current?.setSelectionRange(pos, pos));
   };
 
@@ -164,9 +172,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
                     <i className="codicon codicon-organization" />
                   </span>
                 ) : (
-                  <span className={cx('avatar', 'small', `agent-${o.id}`)}>{AGENT_SHORT[o.id as keyof typeof AGENT_SHORT]}</span>
+                  <span className={cx('avatar', 'small', `agent-${o.id}`)}>
+                    <AvatarFace agent={o.id as AgentId} />
+                  </span>
                 )}
-                <span className="mention-label">@{o.id}</span>
+                <span className="mention-label">@{o.mention}</span>
                 <span className="mention-hint">{o.hint}</span>
               </button>
             ))}

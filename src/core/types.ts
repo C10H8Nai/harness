@@ -1,4 +1,5 @@
 import type { Locale } from '../i18n';
+import type { Looks } from './appearance';
 
 export const AGENT_IDS = ['claude', 'codex', 'gemini'] as const;
 export type AgentId = (typeof AGENT_IDS)[number];
@@ -268,6 +269,8 @@ export interface ViewState {
   /** UI language, resolved by the host. */
   locale: Locale;
   telegram: TelegramView;
+  /** The CEO's names, colors and pictures for the agents (pictures as URIs the webview can load). */
+  looks?: Looks;
 }
 
 export function messageText(m: ChatMessage): string {
