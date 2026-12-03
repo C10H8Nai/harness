@@ -1,6 +1,7 @@
 import { geminiVariant } from './geminiModels';
 import { randomUUID } from 'node:crypto';
 import { formatReset, t } from '../i18n';
+import { agentName, agentTitle, mentionTarget } from './appearance';
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
 import { prompts } from './prompts';
 import type { Logger } from './proc';
@@ -9,7 +10,6 @@ import { exhaustedUntil, quotaError } from './quota';
 import { type Router, bumpTier, effectiveUsage, heuristicAssessment, quotaPenalty, shiftTier, type RouteContext } from './router';
 import {
   AGENT_IDS,
-  AGENT_LABELS,
   TIERS,
   messageText,
   type AgentAdapter,
@@ -91,27 +91,12 @@ const PER_MESSAGE_CHARS = 4_000;
 /** Replies whose @mentions hand the turn to a colleague. Brainstorms discuss in parallel; team runs follow the lead's plan. */
 const HANDOFF_KINDS = new Set<MessageKind | undefined>(['answer', 'review', 'fix']);
 
-const MENTION_ALIASES: Record<string, AgentId | 'all'> = {
-  claude: 'claude',
-  клод: 'claude',
-  codex: 'codex',
-  кодекс: 'codex',
-  gemini: 'gemini',
-  джемини: 'gemini',
-  гемини: 'gemini',
-  agy: 'gemini',
-  antigravity: 'gemini',
-  all: 'all',
-  все: 'all',
-  team: 'all',
-  команда: 'all',
-};
-
 export function parseMentions(text: string): { agents: AgentId[]; all: boolean } {
   const agents = new Set<AgentId>();
   let all = false;
-  for (const m of text.matchAll(/(?<![\p{L}\p{N}])@([\p{L}\p{N}_-]+)/gu)) {
-    const target = MENTION_ALIASES[m[1].toLowerCase()];
+  // Not after a Latin or Cyrillic letter or a digit (admin@example.local); CJK writes `請@栞` without a space.
+  for (const m of text.matchAll(/(?<![\p{Lu}\p{Ll}\p{Lt}\p{N}])@([\p{L}\p{N}_-]+)/gu)) {
+    const target = mentionTarget(m[1]);
     if (target === 'all') all = true;
     else if (target) agents.add(target);
   }
@@ -183,7 +168,7 @@ export class Orchestrator {
     const mentions = parseMentions(text);
     const mentioned = mentions.agents.filter((a) => available.includes(a));
     const missing = mentions.agents.filter((a) => !available.includes(a));
-    if (missing.length) this.notice(t().notices.unavailable(missing.map((a) => AGENT_LABELS[a]).join(', ')), user.id);
+    if (missing.length) this.notice(t().notices.unavailable(missing.map((a) => agentName(a)).join(', ')), user.id);
 
     const ctx = this.routeContext(prefs, userIdx);
     const base = { contextUntil: userIdx - 1, seenAfter: userIdx, replyTo: user.id };
@@ -243,7 +228,7 @@ export class Orchestrator {
     }
     const question = this.find(target.replyTo ?? '');
     const tier = clampTier(target.route?.tier ?? 'standard', discussionTier(question ? messageText(question) : '', prefs.profile), 'critical');
-    const route = this.deps.router.finish(reviewer, { ...heuristicAssessment(''), tier, domain, reason: t().reasons.review(AGENT_LABELS[target.agent]) }, { ...ctx, autonomy: 'readonly' }, 'system', true);
+    const route = this.deps.router.finish(reviewer, { ...heuristicAssessment(''), tier, domain, reason: t().reasons.review(agentName(target.agent)) }, { ...ctx, autonomy: 'readonly' }, 'system', true);
     const last = this.conversation.messages.length - 1;
     try {
       const msg = await this.dispatch({
@@ -269,7 +254,7 @@ export class Orchestrator {
     if (!review?.agent || !target?.agent) return;
     const ctx = this.routeContext(prefs, this.conversation.messages.length);
     const route = this.deps.router.forAgent(target.agent, '', ctx, target.route?.tier ?? 'standard');
-    route.reason = t().reasons.fix(AGENT_LABELS[review.agent]);
+    route.reason = t().reasons.fix(agentName(review.agent));
     route.domain = target.route?.domain ?? route.domain;
     const last = this.conversation.messages.length - 1;
     try {
@@ -280,7 +265,7 @@ export class Orchestrator {
         contextUntil: last,
         seenAfter: last,
         excludeIds: [review.id],
-        task: prompts().fix(AGENT_LABELS[review.agent], messageText(review)),
+        task: prompts().fix(agentName(review.agent), messageText(review)),
       });
       await this.relay([msg], prefs);
     } finally {
@@ -336,13 +321,13 @@ export class Orchestrator {
     }
     if (!ctx.available.includes(agent)) return;
     const route = this.deps.router.forAgent(agent, '', ctx, stronger ? bumpTier(current) : current);
-    route.reason = from ? t().reasons.takeover(AGENT_LABELS[from]) : stronger ? t().reasons.stronger : t().reasons.retry;
+    route.reason = from ? t().reasons.takeover(agentName(from)) : stronger ? t().reasons.stronger : t().reasons.retry;
     route.domain = domain;
     // Discussions follow the current setting: lowering it applies to reruns of earlier answers too.
     if (target.kind === 'brainstorm' || target.kind === 'debate') route.autonomy = this.discussionAutonomy();
     else if (target.route && (target.kind === 'review' || target.kind === 'report')) route.autonomy = target.route.autonomy;
     const last = this.conversation.messages.length - 1;
-    const instruction = from && WORK_KINDS.has(target.kind) ? prompts().takeover(AGENT_LABELS[from]) : stronger ? prompts().stronger : prompts().retry;
+    const instruction = from && WORK_KINDS.has(target.kind) ? prompts().takeover(agentName(from)) : stronger ? prompts().stronger : prompts().retry;
     const brief = target.prompt ?? (question ? prompts().taskQuote(messageText(question)) : '');
     const planTask = target.taskId ? question?.plan?.find((t) => t.id === target.taskId) : undefined;
     if (planTask) {
@@ -460,7 +445,7 @@ export class Orchestrator {
       failover: { prefs },
       task: prompts().synthesis(
         messageText(question),
-        ok.map((m) => `\n### ${AGENT_LABELS[m.agent!]}\n${truncate(messageText(m), 6000)}`).join('\n'),
+        ok.map((m) => `\n### ${agentName(m.agent!)}\n${truncate(messageText(m), 6000)}`).join('\n'),
       ),
     });
   }
@@ -652,15 +637,15 @@ export class Orchestrator {
           ...heuristicAssessment(''),
           tier: t.tier,
           domain: t.domain,
-          reason: t.takeoverFrom ? reasons.takeover(AGENT_LABELS[t.takeoverFrom]) : reasons.planTask(n, tasks.length, AGENT_LABELS[lead]),
+          reason: t.takeoverFrom ? reasons.takeover(agentName(t.takeoverFrom)) : reasons.planTask(n, tasks.length, agentName(lead)),
         },
         ctx,
         'system',
       );
       if (t.model && !prefs.models?.[t.agent]) route.model = t.model;
       const last = this.settledUntil();
-      const brief = prompts().taskBrief(n, tasks.length, AGENT_LABELS[lead], t.title, t.task, t.scope);
-      const prompt = t.takeoverFrom ? `${prompts().takeover(AGENT_LABELS[t.takeoverFrom])}\n\n${brief}` : brief;
+      const brief = prompts().taskBrief(n, tasks.length, agentName(lead), t.title, t.task, t.scope);
+      const prompt = t.takeoverFrom ? `${prompts().takeover(agentName(t.takeoverFrom))}\n\n${brief}` : brief;
       const msg = this.add({ role: 'agent', parts: [], status: 'streaming' });
       t.messageId = msg.id;
       await this.dispatch({
@@ -719,7 +704,7 @@ export class Orchestrator {
         const asks = this.handoffs(replies);
         if (!asks.size || ac.signal.aborted) return;
         const notices = t().notices;
-        const waiting = [...asks].map(([agent, from]) => notices.calledBy(AGENT_LABELS[agent], senders(from))).join(', ');
+        const waiting = [...asks].map(([agent, from]) => notices.calledBy(agentName(agent), senders(from))).join(', ');
         const anchor = replies[replies.length - 1].id;
         if (round >= max) return this.notice(notices.handoffLimit(max, waiting), anchor);
         if (this.deps.hasQueued()) return this.notice(notices.handoffDeferred(waiting), anchor);
@@ -753,7 +738,7 @@ export class Orchestrator {
     if (skipped.size) {
       const notices = t().notices;
       const list = [...skipped]
-        .map((a) => `${AGENT_LABELS[a]}${busy.has(a) ? notices.busy : this.exhausted(a) ? notices.outOfQuota(formatReset(this.exhausted(a))) : ''}`)
+        .map((a) => `${agentName(a)}${busy.has(a) ? notices.busy : this.exhausted(a) ? notices.outOfQuota(formatReset(this.exhausted(a))) : ''}`)
         .join(', ');
       this.notice(notices.noHandoff(list), replies[replies.length - 1].id);
     }
@@ -885,12 +870,12 @@ export class Orchestrator {
     const notices = t().notices;
     const until = formatReset(this.exhausted(from));
     if (!agent) {
-      this.notice(notices.noTakeover(AGENT_LABELS[from], until), failed.id);
+      this.notice(notices.noTakeover(agentName(from), until), failed.id);
       return undefined;
     }
-    this.notice(notices.takeover(AGENT_LABELS[from], until, AGENT_LABELS[agent]), failed.id);
-    const route = this.deps.router.finish(agent, { ...heuristicAssessment(''), tier: o.route.tier, domain, reason: t().reasons.takeover(AGENT_LABELS[from]) }, ctx, o.route.via, true);
-    const task = WORK_KINDS.has(o.kind) ? `${prompts().takeover(AGENT_LABELS[from])}\n\n${o.task}` : o.task;
+    this.notice(notices.takeover(agentName(from), until, agentName(agent)), failed.id);
+    const route = this.deps.router.finish(agent, { ...heuristicAssessment(''), tier: o.route.tier, domain, reason: t().reasons.takeover(agentName(from)) }, ctx, o.route.via, true);
+    const task = WORK_KINDS.has(o.kind) ? `${prompts().takeover(agentName(from))}\n\n${o.task}` : o.task;
     return this.dispatch({ ...o, route, task, message: undefined, failover: { ...o.failover!, exclude } });
   }
 
@@ -903,7 +888,7 @@ export class Orchestrator {
     // The lead's model was for the first assignee.
     Object.assign(task, { agent, model: undefined, status: 'pending' });
     if (failed) task.takeoverFrom = from;
-    this.notice(t().notices.reassigned(task.title, AGENT_LABELS[from], formatReset(this.exhausted(from)), AGENT_LABELS[agent]), failed?.id);
+    this.notice(t().notices.reassigned(task.title, agentName(from), formatReset(this.exhausted(from)), agentName(agent)), failed?.id);
   }
 
   /** The best colleague for `domain` that still has quota, `exclude` aside. */
@@ -923,7 +908,7 @@ export class Orchestrator {
     if (!ok.length || ok.length === team.length) return team;
     if (anchor) {
       const out = team.filter((a) => this.exhausted(a));
-      this.notice(t().notices.sittingOut(out.map((a) => `${AGENT_LABELS[a]} (${formatReset(this.exhausted(a))})`).join(', ')), anchor);
+      this.notice(t().notices.sittingOut(out.map((a) => `${agentName(a)} (${formatReset(this.exhausted(a))})`).join(', ')), anchor);
     }
     return ok;
   }
@@ -993,7 +978,7 @@ export class Orchestrator {
     const recent = this.conversation.messages
       .slice(Math.max(0, beforeIdx - 4), beforeIdx)
       .filter((m) => m.status === 'done' && m.role !== 'system')
-      .map((m) => `[${m.role === 'user' ? 'CEO' : AGENT_LABELS[m.agent!]}]: ${truncate(messageText(m).replace(/\s+/g, ' '), 300)}`)
+      .map((m) => `[${m.role === 'user' ? 'CEO' : agentName(m.agent!)}]: ${truncate(messageText(m).replace(/\s+/g, ' '), 300)}`)
       .join('\n');
     return {
       available: this.deps.available(),
@@ -1058,8 +1043,8 @@ export class Orchestrator {
 // ---------- Prompts ----------
 
 export function teamBrief(agent: AgentId, cwd: string): string {
-  const others = AGENT_IDS.filter((a) => a !== agent).map((a) => AGENT_LABELS[a]).join(', ');
-  return prompts().teamBrief(AGENT_LABELS[agent], others, cwd);
+  const others = AGENT_IDS.filter((a) => a !== agent).map(agentTitle).join(', ');
+  return prompts().teamBrief(agentTitle(agent), others, cwd);
 }
 
 function ceoTask(text: string, parallel: boolean): string {
@@ -1068,12 +1053,12 @@ function ceoTask(text: string, parallel: boolean): string {
 
 function handoffTask(from: ChatMessage[]): string {
   const one = from.length === 1;
-  const quoted = from.map((m) => `${one ? '' : `### ${AGENT_LABELS[m.agent!]}\n`}"""\n${truncate(messageText(m), 8000)}\n"""`).join('\n\n');
-  return prompts().handoff(one ? AGENT_LABELS[from[0].agent!] : undefined, quoted);
+  const quoted = from.map((m) => `${one ? '' : `### ${agentName(m.agent!)}\n`}"""\n${truncate(messageText(m), 8000)}\n"""`).join('\n\n');
+  return prompts().handoff(one ? agentName(from[0].agent!) : undefined, quoted);
 }
 
 function senders(from: ChatMessage[]): string {
-  return [...new Set(from.map((m) => AGENT_LABELS[m.agent!]))].join(', ');
+  return [...new Set(from.map((m) => agentName(m.agent!)))].join(', ');
 }
 
 /** The paragraphs of a reply that address `agent`: what is asked of it, to judge the request's size. */
@@ -1093,7 +1078,7 @@ function reviewTask(target: ChatMessage, question?: ChatMessage): string {
     .slice(0, 30)
     .map((p) => `- ${p.name}${p.detail ? `: ${p.detail}` : ''}`);
   return prompts().review(
-    AGENT_LABELS[target.agent!],
+    agentName(target.agent!),
     question ? truncate(messageText(question), 4000) : undefined,
     truncate(messageText(target), 8000),
     tools.join('\n'),
@@ -1102,7 +1087,7 @@ function reviewTask(target: ChatMessage, question?: ChatMessage): string {
 
 function reportTask(goal: string, tasks: PlanTask[], iteration: number, roster?: string): string {
   const p = prompts();
-  const lines = tasks.map((task) => p.taskLine(task.id, AGENT_LABELS[task.agent], task.title, p.taskStatus[task.status]));
+  const lines = tasks.map((task) => p.taskLine(task.id, agentName(task.agent), task.title, p.taskStatus[task.status]));
   return p.report(truncate(goal, 4000), iteration, lines.join('\n'), roster);
 }
 
@@ -1131,7 +1116,7 @@ function clampTier(tier: Tier, min: Tier, max: Tier): Tier {
 
 function formatForContext(m: ChatMessage): string {
   const c = prompts().context;
-  const label = AGENT_LABELS[m.agent!];
+  const label = agentName(m.agent!);
   const who =
     m.role === 'user'
       ? 'CEO'
@@ -1155,7 +1140,7 @@ function planForContext(m: ChatMessage): string {
   const prose = stripPlanBlock(messageText(m));
   if (!m.plan?.length) return prose;
   const c = prompts().context;
-  return [prose, '', c.tasks, ...m.plan.map((t) => `- ${t.id} → ${AGENT_LABELS[t.agent]}: ${t.title}${t.scope ? c.scope(t.scope) : ''}`)].join('\n');
+  return [prose, '', c.tasks, ...m.plan.map((t) => `- ${t.id} → ${agentName(t.agent)}: ${t.title}${t.scope ? c.scope(t.scope) : ''}`)].join('\n');
 }
 
 function errorText(e: unknown): string {

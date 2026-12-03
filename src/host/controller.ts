@@ -1,11 +1,12 @@
 import { geminiVariant } from '../core/geminiModels';
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { basename, extname, isAbsolute, join } from 'node:path';
 import * as vscode from 'vscode';
 import { imagePreview, onAgentsHost, promptPath, saveAttachment } from '../core/attach';
 import { IMAGE_FILE } from '../core/paths';
 import { ClaudeAdapter } from '../core/agents/claude';
+import { agentName, cleanLook, setLooks, type AgentLook, type Looks } from '../core/appearance';
 import { CodexAdapter } from '../core/agents/codex';
 import { GeminiAdapter } from '../core/agents/gemini';
 import { Orchestrator, newConversation } from '../core/orchestrator';
@@ -13,7 +14,6 @@ import type { Logger } from '../core/proc';
 import { Router, type RouterConfig } from '../core/router';
 import {
   AGENT_IDS,
-  AGENT_LABELS,
   type AgentAdapter,
   type AgentId,
   type AgentLimits,
@@ -36,6 +36,8 @@ const RUNS_AGENTS = new Set<ToHost['type']>(['send', 'review', 'fix', 'rerun', '
 /** Quotas go stale when the CLIs are also used outside Harness, so they are re-read now and then (no model calls). */
 const LIMITS_POLL_MS = 5 * 60_000;
 const LIMITS_MIN_GAP_MS = 60_000;
+/** Pictures an agent's avatar can be. */
+const AVATAR_TYPES = ['png', 'jpg', 'jpeg', 'gif', 'webp'];
 
 export class Controller implements vscode.Disposable {
   private readonly adapters: Record<AgentId, AgentAdapter>;
@@ -54,6 +56,9 @@ export class Controller implements vscode.Disposable {
   private queue: { text: string; prefs: Prefs }[] = [];
   private panel?: vscode.WebviewPanel;
   readonly telegram: TelegramService;
+  /** The CEO's names, colors and pictures for the agents; `avatar` is a file name in `avatarDir`. */
+  private looks: Looks;
+  private readonly avatarDir: vscode.Uri;
   private emitTimer?: NodeJS.Timeout;
   private saveTimer?: NodeJS.Timeout;
 
@@ -77,6 +82,9 @@ export class Controller implements vscode.Disposable {
     this.store = new ConversationStore(context);
     this.limits = context.globalState.get('harness.limits', {});
     this.prefs = { ...DEFAULT_PREFS, ...context.globalState.get<Partial<Prefs>>('harness.prefs', {}) };
+    this.avatarDir = vscode.Uri.joinPath(context.globalStorageUri, 'avatars');
+    this.looks = context.globalState.get<Looks>('harness.looks', {});
+    setLooks(this.looks);
 
     this.orch = new Orchestrator({
       adapters: this.adapters,
@@ -184,7 +192,7 @@ export class Controller implements vscode.Disposable {
   // ---------- Webviews ----------
 
   attach(webview: vscode.Webview): vscode.Disposable {
-    webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist')] };
+    webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist'), this.avatarDir] };
     webview.html = renderHtml(webview, this.context.extensionUri, locale());
     this.webviews.add(webview);
     const sub = webview.onDidReceiveMessage((m: ToHost) =>
@@ -278,6 +286,12 @@ export class Controller implements vscode.Disposable {
         const where = cfg.inspect('brainstorm.autonomy')?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
         return cfg.update('brainstorm.autonomy', m.autonomy, where);
       }
+      case 'look':
+        return this.setLook(m.agent, m.look);
+      case 'pickAvatar':
+        return this.pickAvatar(m.agent);
+      case 'resetLook':
+        return this.resetLook(m.agent, m.part);
       case 'command':
         if (m.command === 'settings') await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:DimitriyKuschel.harness');
         if (m.command === 'refresh') await this.refreshAgents();
@@ -335,9 +349,64 @@ export class Controller implements vscode.Disposable {
   }
 
   private emit(): void {
-    const msg: ToWebview = { type: 'state', state: this.viewState() };
-    for (const w of this.webviews) void w.postMessage(msg);
+    const state = this.viewState();
+    for (const w of this.webviews) {
+      const msg: ToWebview = { type: 'state', state: { ...state, looks: this.lookViews(w) } };
+      void w.postMessage(msg);
+    }
     this.telegram.notify();
+  }
+
+  // ---------- Agents' looks ----------
+
+  /** Looks as a webview gets them: picture file names become URIs it may load. */
+  private lookViews(w: vscode.Webview): Looks {
+    return Object.fromEntries(
+      Object.entries(this.looks).map(([id, look]) => [
+        id,
+        look?.avatar ? { ...look, avatar: w.asWebviewUri(vscode.Uri.joinPath(this.avatarDir, look.avatar)).toString() } : look,
+      ]),
+    );
+  }
+
+  private async saveLooks(next: Looks): Promise<void> {
+    this.looks = next;
+    setLooks(next);
+    await this.context.globalState.update('harness.looks', next);
+    this.emit();
+  }
+
+  /** Name, other names and color from the webview; whatever isn't a usable @name is dropped. */
+  private setLook(agent: AgentId, look: AgentLook): Promise<void> {
+    if (!AGENT_IDS.includes(agent)) return Promise.resolve();
+    const avatar = this.looks[agent]?.avatar;
+    return this.saveLooks({ ...this.looks, [agent]: { ...cleanLook(agent, look, this.looks), ...(avatar ? { avatar } : {}) } });
+  }
+
+  /** The CEO picks a picture; Harness keeps its own copy, so moving or deleting the original changes nothing. */
+  private async pickAvatar(agent: AgentId): Promise<void> {
+    if (!AGENT_IDS.includes(agent)) return;
+    const [file] = (await vscode.window.showOpenDialog({ canSelectMany: false, filters: { [t().looks.pictures]: AVATAR_TYPES } })) ?? [];
+    const ext = file ? extname(file.fsPath).toLowerCase() : '';
+    if (!file || !AVATAR_TYPES.includes(ext.slice(1))) return;
+    const name = `${agent}-${Date.now()}${ext}`;
+    await vscode.workspace.fs.createDirectory(this.avatarDir);
+    await vscode.workspace.fs.copy(file, vscode.Uri.joinPath(this.avatarDir, name), { overwrite: true });
+    await this.removeAvatar(this.looks[agent]?.avatar);
+    await this.saveLooks({ ...this.looks, [agent]: { ...this.looks[agent], avatar: name } });
+  }
+
+  /** Back to the CLI's name and look, or only drop the picture. */
+  private async resetLook(agent: AgentId, part?: 'avatar'): Promise<void> {
+    if (!AGENT_IDS.includes(agent)) return;
+    const { avatar, ...rest } = this.looks[agent] ?? {};
+    await this.removeAvatar(avatar);
+    await this.saveLooks({ ...this.looks, [agent]: part === 'avatar' ? rest : {} });
+  }
+
+  private async removeAvatar(name: string | undefined): Promise<void> {
+    if (!name) return;
+    await vscode.workspace.fs.delete(vscode.Uri.joinPath(this.avatarDir, basename(name))).then(undefined, () => undefined);
   }
 
   private viewState(): ViewState {
@@ -347,7 +416,7 @@ export class Controller implements vscode.Disposable {
       history: this.store.list(),
       agents: AGENT_IDS.map((id) => ({
         id,
-        label: AGENT_LABELS[id],
+        label: agentName(id),
         installed: !!this.statuses[id]?.installed,
         enabled: this.isEnabled(id),
         version: this.statuses[id]?.version,
@@ -431,7 +500,7 @@ export class Controller implements vscode.Disposable {
   }
 
   private updateStatusItem(): void {
-    const busy = [...this.orch.busyAgents()].map((a) => AGENT_LABELS[a]);
+    const busy = [...this.orch.busyAgents()].map(agentName);
     this.statusItem.text = busy.length ? `$(sync~spin) ${busy.join(', ')}` : '$(organization) AI Team';
     this.statusItem.tooltip = busy.length ? t().host.statusBusy : t().host.statusIdle;
   }

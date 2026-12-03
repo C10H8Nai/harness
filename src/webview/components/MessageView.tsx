@@ -2,8 +2,8 @@ import { geminiVariant } from '../../core/geminiModels';
 import { useEffect, useState } from 'react';
 import { splitAttachments } from '../../core/paths';
 import { stripPlanBlock } from '../../core/plan';
+import { agentName } from '../../core/appearance';
 import {
-  AGENT_LABELS,
   type AgentId,
   type ChatMessage,
   type MessageKind,
@@ -17,8 +17,9 @@ import {
 } from '../../core/types';
 import { t } from '../../i18n';
 import { usePreview } from '../previews';
-import { AGENT_SHORT, cx, formatDuration, formatTokens, isFileTool, toolIcon } from '../util';
+import { cx, formatDuration, formatTokens, isFileTool, toolIcon } from '../util';
 import { post } from '../vscode';
+import { AvatarFace } from './Looks';
 import { Markdown } from './Markdown';
 
 const TEAM_STATUS_ICONS: Record<TeamStatus['status'], string> = {
@@ -101,11 +102,11 @@ function AgentMessage({ message: m, busy, canReview, outOfQuota }: Props) {
   return (
     <div className={cx('msg', 'agent', agent && `agent-${agent}`, m.kind === 'synthesis' && 'synthesis', m.status === 'error' && 'failed')}>
       <div className={cx('avatar', live && 'pulse')}>
-        {agent ? AGENT_SHORT[agent] : <i className="codicon codicon-loading codicon-modifier-spin" />}
+        {agent ? <AvatarFace agent={agent} /> : <i className="codicon codicon-loading codicon-modifier-spin" />}
       </div>
       <div className="msg-body">
         <div className="msg-head">
-          <span className="msg-name">{agent ? AGENT_LABELS[agent] : s.router}</span>
+          <span className="msg-name">{agent ? agentName(agent) : s.router}</span>
           {kindLabel && <span className="kind-badge">{kindLabel}</span>}
           {m.route && <RouteChip route={m.route} />}
         </div>
@@ -282,8 +283,8 @@ function PlanCard({ tasks, title }: { tasks: PlanTask[]; title?: string }) {
           return (
             <li key={t.id} className={cx('plan-task', t.status, `agent-${t.agent}`)}>
               <i className={`codicon codicon-${TASK_STATUS_ICONS[t.status]} task-status`} title={status} />
-              <span className="avatar small" title={AGENT_LABELS[t.agent]}>
-                {AGENT_SHORT[t.agent]}
+              <span className="avatar small" title={agentName(t.agent)}>
+                <AvatarFace agent={t.agent} />
               </span>
               <div className="task-text">
                 <button
@@ -315,7 +316,7 @@ function Footer({ m, busy, canReview, text, handOver }: { m: ChatMessage; busy: 
   if (m.status === 'error' || m.status === 'stopped') {
     // Mirrors the host: discussions stay with their author, other work goes to a colleague with quota left.
     const elsewhere = handOver && m.kind !== 'brainstorm' && m.kind !== 'debate' && m.kind !== 'fix';
-    const retry = elsewhere ? a.retryElsewhere(AGENT_LABELS[m.agent!]) : a.retry;
+    const retry = elsewhere ? a.retryElsewhere(agentName(m.agent!)) : a.retry;
     actions.push({ icon: elsewhere ? 'arrow-swap' : 'refresh', ...retry, run: () => post({ type: 'rerun', id: m.id, stronger: false }), primary: true });
   }
   if (m.status === 'done') {

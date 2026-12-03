@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { exhaustedUntil } from '../../core/quota';
 import type { AgentId, AgentView, Effort, LimitWindow, Prefs, TelegramView, ViewState } from '../../core/types';
 import { formatReset, t } from '../../i18n';
-import { AGENT_SHORT, cx, limitLevel, limitsTooltip, liveWindow, relativeTime } from '../util';
+import { cx, limitLevel, limitsTooltip, liveWindow, relativeTime } from '../util';
 import { post } from '../vscode';
 import { geminiCard } from '../geminiCard';
 import { EffortSlider } from './EffortSlider';
+import { AvatarFace, LooksDialog } from './Looks';
 
 interface Props {
   state: ViewState;
@@ -43,6 +44,8 @@ function withModel(prefs: Prefs, agent: AgentView, model: string | undefined): P
 
 export function Header({ state, prefs, onPrefs }: Props) {
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [looksOpen, setLooksOpen] = useState(false);
+  const closeLooks = useCallback(() => setLooksOpen(false), []);
   const { conversation, history } = state;
   const hasMessages = conversation.messages.length > 0;
   const s = t();
@@ -60,7 +63,7 @@ export function Header({ state, prefs, onPrefs }: Props) {
         <button className="icon-button" title={s.newChat} onClick={() => post({ type: 'newChat' })}>
           <i className="codicon codicon-add" />
         </button>
-        <button className="icon-button" title={s.header.settings} onClick={() => post({ type: 'command', command: 'settings' })}>
+        <button className="icon-button" title={s.header.settings} onClick={() => setLooksOpen(true)}>
           <i className="codicon codicon-settings-gear" />
         </button>
       </div>
@@ -81,6 +84,8 @@ export function Header({ state, prefs, onPrefs }: Props) {
           );
         })}
       </div>
+
+      {looksOpen && <LooksDialog agents={state.agents} onClose={closeLooks} />}
 
       {historyOpen && (
         <HistoryMenu
@@ -141,7 +146,9 @@ function AgentPill({ agent, pinned, effort, levels, onPin, onEffort }: PinProps)
         onClick={() => (off ? post({ type: 'command', command: agent.installed ? 'settings' : 'refresh' }) : setOpen((v) => !v))}
       >
         <div className="agent-card-top">
-          <span className="avatar small">{AGENT_SHORT[agent.id]}</span>
+          <span className="avatar small">
+            <AvatarFace agent={agent.id} />
+          </span>
           <span className="agent-card-name">{agent.label}</span>
           {(pinned || effort) && <span className="agent-card-pick">{[pinned, effort].filter(Boolean).join(' · ')}</span>}
           {(pinned || effort) && <i className="codicon codicon-pinned agent-card-pin" />}

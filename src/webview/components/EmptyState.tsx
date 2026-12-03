@@ -1,7 +1,8 @@
 import type { AgentView, Mode } from '../../core/types';
 import { t, type Strings } from '../../i18n';
-import { AGENT_SHORT, cx } from '../util';
+import { cx } from '../util';
 import { post } from '../vscode';
+import { AvatarFace } from './Looks';
 
 const SUGGESTIONS: { key: keyof Strings['empty']['suggestions']; mode: Mode; icon: string }[] = [
   { icon: 'lightbulb', mode: 'brainstorm', key: 'architecture' },
@@ -28,7 +29,7 @@ export function EmptyState({
       <div className="empty-avatars">
         {agents.map((a) => (
           <span key={a.id} className={cx('avatar', 'large', `agent-${a.id}`, !(a.installed && a.enabled) && 'off')}>
-            {AGENT_SHORT[a.id]}
+            <AvatarFace agent={a.id} />
           </span>
         ))}
       </div>
@@ -46,7 +47,9 @@ export function EmptyState({
       <div className="team-cards">
         {agents.map((a) => (
           <div key={a.id} className={cx('team-card', `agent-${a.id}`, !(a.installed && a.enabled) && 'off')}>
-            <span className={cx('avatar', 'small')}>{AGENT_SHORT[a.id]}</span>
+            <span className={cx('avatar', 'small')}>
+              <AvatarFace agent={a.id} />
+            </span>
             <div>
               <div className="team-card-name">
                 {a.label} {a.version && <span className="muted">{a.version}</span>}

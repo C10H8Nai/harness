@@ -1,4 +1,5 @@
 import type { Locale } from '../i18n';
+import type { Looks } from './appearance';
 
 export const AGENT_IDS = ['claude', 'codex', 'gemini'] as const;
 export type AgentId = (typeof AGENT_IDS)[number];
@@ -280,6 +281,8 @@ export interface ViewState {
   telegram: TelegramView;
   /** Permissions for brainstorms and their discussion (the `harness.brainstorm.autonomy` setting). */
   discussionAutonomy?: Autonomy;
+  /** The CEO's names, colors and pictures for the agents (pictures as URIs the webview can load). */
+  looks?: Looks;
 }
 
 export function messageText(m: ChatMessage): string {
