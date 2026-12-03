@@ -168,13 +168,11 @@ test("discussions: the moderator gets tools; only the router's classifier runs w
   const log = { info: (m: string) => m.startsWith('$ ') && runs.push(m), error: () => {} };
   const claude = new ClaudeAdapter(() => fakeCli('claude-stream.jsonl'), log);
   const gemini = new GeminiAdapter(() => fakeCli('gemini-stream.jsonl'), log);
+  const cwd = mkdtempSync(join(tmpdir(), 'harness-ws-'));
   const run = (adapter: ClaudeAdapter | GeminiAdapter, autonomy: Autonomy, noTools?: boolean) =>
-    adapter.run({ prompt: 'x', cwd: '/data/harness', autonomy, ephemeral: true, noTools }, () => {}, new AbortController().signal);
-  await run(claude, 'readonly');
-  await run(claude, 'full');
-  await run(claude, 'readonly', true);
-  await run(gemini, 'full');
-  await run(gemini, 'full', true);
+    adapter.run({ prompt: 'x', cwd, autonomy, ephemeral: true, noTools }, () => {}, new AbortController().signal);
+  const outs = [await run(claude, 'readonly'), await run(claude, 'full'), await run(claude, 'readonly', true), await run(gemini, 'full'), await run(gemini, 'full', true)];
+  for (const out of outs) assert.ok(out.ok, out.error);
   assert.match(runs[0], /--no-session-persistence/, 'a synthesis still leaves no session behind');
   assert.match(runs[0], /--allowedTools Read/, 'a read-only synthesis may read files');
   assert.doesNotMatch(runs[0], /--tools/);
