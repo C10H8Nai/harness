@@ -77,7 +77,7 @@ export const en = {
       'You may read the project files but not change them.',
     ].join('\n'),
 
-  synthesis: (question: string, answers: string) =>
+  synthesis: (question: string, answers: string, user?: string) =>
     [
       "You are the moderator of a team brainstorm. The CEO's question:",
       `"""\n${question}\n"""`,
@@ -89,7 +89,7 @@ export const en = {
       '1. **Consensus**: what the participants agree on.',
       '2. **Disagreements**: where views diverged, who proposes what and why.',
       "3. **Recommendation**: what to do, weighing everyone's arguments.",
-      '4. **Questions for the CEO**: what needs a decision or clarification (if anything).',
+      `4. **Questions for ${user ?? 'the CEO'}**: what needs a decision or clarification (if anything).`,
     ].join('\n'),
 
   newMessages: 'New messages in the team chat since your last reply:',

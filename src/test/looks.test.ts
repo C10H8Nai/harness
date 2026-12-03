@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { agentName, agentTitle, applyLookChange, cleanLook, initials, nameProblem, setLooks } from '../core/appearance';
 import { Orchestrator, handoffMentions, parseMentions, teamBrief } from '../core/orchestrator';
+import { prompts } from '../core/prompts';
 import { Router } from '../core/router';
 import type { AgentAdapter, AgentId, RunRequest } from '../core/types';
 import { setLocale } from '../i18n';
@@ -39,6 +40,9 @@ test('looks: the user gets a name too; agents learn it and can’t take it', () 
     setLooks({});
   }
   assert.match(teamBrief('claude', '/tmp/p'), /The user is the CEO:/);
+  // The moderator's questions go to the user by name.
+  assert.match(prompts().synthesis('q', 'a', '萘伊'), /Questions for 萘伊/);
+  assert.match(prompts().synthesis('q', 'a'), /Questions for the CEO/);
 });
 
 test('looks: one change at a time, on top of the latest look', () => {
