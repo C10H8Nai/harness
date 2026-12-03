@@ -448,6 +448,7 @@ export class Orchestrator {
       task: prompts().synthesis(
         messageText(question),
         ok.map((m) => `\n### ${agentName(m.agent!)}\n${truncate(messageText(m), 6000)}`).join('\n'),
+        userName(),
       ),
     });
   }
