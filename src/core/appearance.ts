@@ -69,9 +69,9 @@ export function agentName(agent: AgentId): string {
   return looks[agent]?.name || AGENT_LABELS[agent];
 }
 
-/** The @name to show and insert for an agent: the CEO's name for it, else its first other name, else its id. */
-export function mentionLabel(agent: AgentId): string {
-  return looks[agent]?.name || looks[agent]?.aliases?.[0] || agent;
+export function mentionLabel(agent: AgentId, query?: string): string {
+  const typedAlias = query && looks[agent]?.aliases?.find((alias) => alias.toLowerCase() === query.toLowerCase());
+  return typedAlias || agentName(agent);
 }
 
 /** The user's own name, if they gave one. */
@@ -138,7 +138,7 @@ export function nameProblem(owner: LookOwner, name: string, from: Looks = looks)
 /** What the avatar shows without a picture: the default initials, or the start of the CEO's name. */
 export function initials(owner: LookOwner, short: string): string {
   const name = looks[owner]?.name;
-  if (!name) return short;
+  if (!name || name === defaultName(owner)) return short;
   const chars = [...name];
   if (/^\p{Lo}/u.test(name)) return chars[0];
   return (chars[0].toUpperCase() + (chars[1] ?? '')).trim();
@@ -156,15 +156,19 @@ export function applyLookChange(owner: LookOwner, look: AgentLook, change: LookC
 
 /** Everyone's names and @names, for telling a running conversation that they changed. */
 export function rosterKey(from: Looks = looks): string {
-  return JSON.stringify([from.user?.name ?? '', ...AGENT_IDS.map((a) => [from[a]?.name ?? '', ...(from[a]?.aliases ?? [])])]);
+  return JSON.stringify([from.user?.name ?? '', ...AGENT_IDS.map((a) => [from[a]?.name ?? defaultName(a), ...(from[a]?.aliases ?? [])])]);
 }
 
 /** "CEO = 萘伊; 栞 (Codex): @栞 @Shiori @codex; Claude: @claude; …" */
 export function rosterLine(): string {
   const user = userName() ? [`${USER_TAG} = ${userName()}`] : [];
-  const agents = AGENT_IDS.map(
-    (a) => `${agentTitle(a)}: ${[looks[a]?.name, ...(looks[a]?.aliases ?? []), a].filter(Boolean).map((n) => `@${n}`).join(' ')}`,
-  );
+  const agents = AGENT_IDS.map((a) => {
+    const name = agentName(a);
+    const aliases = (looks[a]?.aliases ?? []).filter((alias) => alias.toLowerCase() !== name.toLowerCase() && alias.toLowerCase() !== a);
+    const names = [name, ...aliases];
+    if (name.toLowerCase() !== a) names.push(a);
+    return `${agentTitle(a)}: ${names.map((n) => `@${n}`).join(' ')}`;
+  });
   return [...user, ...agents].join('; ');
 }
 
@@ -182,7 +186,7 @@ export function cleanLook(owner: LookOwner, look: AgentLook, from: Looks): Omit<
   }
   const color = typeof look.color === 'string' && /^#[0-9a-f]{6}$/i.test(look.color) ? look.color.toLowerCase() : undefined;
   return {
-    ...(ok(name) && name.toLowerCase() !== defaultName(owner).toLowerCase() ? { name } : {}),
+    ...(ok(name) && (owner !== 'user' || name.toLowerCase() !== USER_TAG.toLowerCase()) ? { name } : {}),
     ...(aliases.length ? { aliases } : {}),
     ...(color ? { color } : {}),
   };
