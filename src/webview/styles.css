@@ -1809,6 +1809,7 @@ kbd {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  margin-bottom: 14px;
 }
 
 .look-swatch {
@@ -1831,7 +1832,8 @@ kbd {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-top: 14px;
+  /* Footers line up at the bottom of cards of different heights (the user's card has no other names). */
+  margin-top: auto;
   padding-top: 8px;
   border-top: 1px solid var(--border);
   font-size: 11px;
