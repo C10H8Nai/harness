@@ -58,9 +58,29 @@ export const zhTW: Strings = {
 
   header: {
     history: '對話紀錄',
-    settings: '路由與模型設定',
+    settings: '角色與設定',
     historyEmpty: '之前的討論會出現在這裡',
     delete: '刪除',
+  },
+
+  looks: {
+    title: '角色設定',
+    hint: '只改 Harness 面板裡的名字和頭像，不會動到各家 CLI 的設定。改完立刻生效。',
+    name: '名字（也用來 @ 點名）',
+    aliases: '其他叫法',
+    addAlias: '新增叫法',
+    color: '代表色',
+    picture: '點擊換圖',
+    removePicture: '移除圖片',
+    reset: '還原預設',
+    advanced: '進階設定（VS Code 設定頁）',
+    pictures: '圖片',
+    close: '關閉',
+    problems: {
+      chars: '只能用文字、數字、- 和 _，不然 @ 點不到',
+      long: (max) => `最多 ${max} 個字`,
+      taken: (who) => `@ 這個名字已經會叫到 ${who}`,
+    },
   },
 
   empty: {
