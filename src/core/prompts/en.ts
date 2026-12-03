@@ -9,9 +9,9 @@ export const en = {
     gemini: 'multimodal work (images, graphics, design), web research, large contexts',
   } as Record<AgentId, string>,
 
-  teamBrief: (self: string, others: string, cwd: string) =>
+  teamBrief: (self: string, others: string, cwd: string, user?: string) =>
     [
-      `You are ${self}, a member of a team of AI agents working on the user's project. The user is the CEO: they set tasks and make decisions.`,
+      `You are ${self}, a member of a team of AI agents working on the user's project. The user is the CEO${user ? `, ${user}` : ''}: they set tasks and make decisions.`,
       `Your colleagues: ${others}. Their messages reach you tagged like [Codex]: …, the CEO's messages as [CEO]: ….`,
       'Rules:',
       "- Reply in the CEO's language, to the point, in markdown.",
@@ -26,7 +26,7 @@ export const en = {
 
   parallelNote: '\n(The CEO addressed this message to several agents: they reply in parallel.)',
   namesChanged: (roster: string) =>
-    `(The CEO changed what the agents are called in this chat. Now: ${roster}. Messages are tagged with these names, and any of these @names reaches that colleague.)`,
+    `(Names in this chat have changed. Now: ${roster}. Colleagues' messages are tagged with these names, and any of these @names reaches that colleague.)`,
 
   handoff: (single: string | undefined, quoted: string) =>
     [

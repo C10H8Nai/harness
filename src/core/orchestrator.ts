@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { formatReset, t } from '../i18n';
-import { agentName, agentTitle, mentionTarget, rosterKey, rosterLine } from './appearance';
+import { agentName, agentTitle, mentionTarget, rosterKey, rosterLine, userName } from './appearance';
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
 import { prompts } from './prompts';
 import type { Logger } from './proc';
@@ -1017,7 +1017,7 @@ export class Orchestrator {
 
 export function teamBrief(agent: AgentId, cwd: string): string {
   const others = AGENT_IDS.filter((a) => a !== agent).map(agentTitle).join(', ');
-  return prompts().teamBrief(agentTitle(agent), others, cwd);
+  return prompts().teamBrief(agentTitle(agent), others, cwd, userName());
 }
 
 function ceoTask(text: string, parallel: boolean): string {

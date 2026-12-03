@@ -474,6 +474,18 @@ test('team look: the CEO renames an agent and gives it a picture; the chat and @
     s = await until(() => (last()?.agents.find((a) => a.id === 'codex')?.label === 'Codex' ? last() : undefined), 'reset');
     assert.deepEqual({ ...s.looks?.codex }, {});
 
+    // The user has a card too: a name agents can't take, and a picture of their own.
+    webview.send({ type: 'look', agent: 'user', change: { name: '萘伊', addAlias: 'Nai' } });
+    s = await until(() => (last()?.looks?.user?.name ? last() : undefined), 'user named');
+    assert.deepEqual({ ...s.looks?.user }, { name: '萘伊' });
+    webview.send({ type: 'pickAvatar', agent: 'user' });
+    s = await until(() => (last()?.looks?.user?.avatar ? last() : undefined), 'user picture');
+    assert.match(String(s.looks?.user?.avatar), /avatars[\\/]user-\d+\.png$/);
+    webview.send({ type: 'look', agent: 'codex', change: { name: '萘伊' } });
+    webview.send({ type: 'look', agent: 'codex', change: { color: '#e06c75' } });
+    s = await until(() => (last()?.looks?.codex?.color ? last() : undefined), 'codex colored');
+    assert.equal(s.looks?.codex?.name, undefined, "an agent can't take the user's name");
+
     // Every window shares one file: when another window writes it, this one follows.
     writeFileSync(join(root, 'global', 'looks.json'), JSON.stringify({ gemini: { name: 'Nova' } }));
     s = await until(() => (last()?.agents.find((a) => a.id === 'gemini')?.label === 'Nova' ? last() : undefined), 'another window');

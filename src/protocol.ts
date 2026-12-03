@@ -1,4 +1,4 @@
-import type { LookChange } from './core/appearance';
+import type { LookChange, LookOwner } from './core/appearance';
 import type { AgentId, Prefs, ViewState } from './core/types';
 
 /** Webview → extension host. */
@@ -22,10 +22,10 @@ export type ToHost =
   | { type: 'openLink'; url: string }
   | { type: 'copy'; text: string }
   /** A change to an agent's name, other names or color; the picture comes from pickAvatar. */
-  | { type: 'look'; agent: AgentId; change: LookChange }
-  | { type: 'pickAvatar'; agent: AgentId }
+  | { type: 'look'; agent: LookOwner; change: LookChange }
+  | { type: 'pickAvatar'; agent: LookOwner }
   /** Back to the CLI's name and look, or only drop the picture. */
-  | { type: 'resetLook'; agent: AgentId; part?: 'avatar' }
+  | { type: 'resetLook'; agent: LookOwner; part?: 'avatar' }
   | { type: 'command'; command: 'settings' | 'refresh' | 'limits' | 'log' | 'trust' | 'telegram' };
 
 /** Extension host → webview. */

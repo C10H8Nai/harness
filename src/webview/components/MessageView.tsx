@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { stripPlanBlock } from '../../core/plan';
-import { agentName } from '../../core/appearance';
+import { agentName, lookOf } from '../../core/appearance';
 import {
   type AgentId,
   type ChatMessage,
@@ -56,11 +56,21 @@ export function MessageView({ message, busy, canReview, outOfQuota }: Props) {
 }
 
 function UserMessage({ message }: { message: ChatMessage }) {
+  // Once the CEO gives themselves a name or a picture, their messages wear it like the agents' do.
+  const { name, avatar } = lookOf('user');
   return (
-    <div className="msg user">
-      <div className="bubble">
-        <Markdown text={messageText(message)} />
+    <div className="msg user agent-user">
+      <div className="msg-body user-body">
+        {name && <div className="msg-head user-head">{name}</div>}
+        <div className="bubble">
+          <Markdown text={messageText(message)} />
+        </div>
       </div>
+      {(name || avatar) && (
+        <div className="avatar">
+          <AvatarFace agent="user" />
+        </div>
+      )}
     </div>
   );
 }
