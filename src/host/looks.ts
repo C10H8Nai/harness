@@ -1,7 +1,6 @@
 import { type FSWatcher, mkdirSync, readFileSync, renameSync, rmSync, statSync, watch, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { setLooks, type AgentLook, type Looks } from '../core/appearance';
-import type { AgentId } from '../core/types';
+import { setLooks, type AgentLook, type LookOwner, type Looks } from '../core/appearance';
 
 const FILE = 'looks.json';
 /** A lock this old was left by a window that died while saving. */
@@ -50,7 +49,7 @@ export class LookStore {
   }
 
   /** Changes one agent's look on top of the latest file; `fn` also gets every look, to check names against. */
-  update(agent: AgentId, fn: (look: AgentLook, all: Looks) => AgentLook): Promise<AgentLook> {
+  update(agent: LookOwner, fn: (look: AgentLook, all: Looks) => AgentLook): Promise<AgentLook> {
     return this.locked(async () => {
       this.read();
       const next = fn(this.looks[agent] ?? {}, this.looks);

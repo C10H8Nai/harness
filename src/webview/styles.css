@@ -2,6 +2,7 @@
   --c-claude: #d97757;
   --c-codex: #10a37f;
   --c-gemini: #4c8df6;
+  --c-user: var(--vscode-button-background);
   --fg: var(--vscode-foreground);
   --muted: var(--vscode-descriptionForeground);
   --border: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.25)));
@@ -89,6 +90,9 @@ textarea:focus-visible {
 }
 .agent-gemini {
   --agent: var(--c-gemini);
+}
+.agent-user {
+  --agent: var(--c-user);
 }
 
 .avatar {
@@ -427,8 +431,18 @@ textarea:focus-visible {
   max-width: 88%;
   padding: 8px 12px;
   border-radius: 12px 12px 4px 12px;
-  background: color-mix(in srgb, var(--vscode-button-background) 22%, transparent);
-  border: 1px solid color-mix(in srgb, var(--vscode-button-background) 35%, transparent);
+  background: color-mix(in srgb, var(--agent) 22%, transparent);
+  border: 1px solid color-mix(in srgb, var(--agent) 35%, transparent);
+}
+
+.msg.user .user-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.msg.user .user-head {
+  font-weight: 600;
 }
 
 .msg.user .markdown > :first-child {

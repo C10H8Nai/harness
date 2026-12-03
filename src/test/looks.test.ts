@@ -22,6 +22,25 @@ test('looks: CEO is the user’s tag in the chat, no agent can take it', () => {
   assert.deepEqual(cleanLook('codex', { name: 'CEO', aliases: ['Ceo', '栞'] }, {}), { aliases: ['栞'] });
 });
 
+test('looks: the user gets a name too; agents learn it and can’t take it', () => {
+  const looks = { user: { name: '萘伊' }, codex: { name: '栞' } };
+  assert.deepEqual(nameProblem('codex', '萘伊', looks), { kind: 'yours' });
+  assert.deepEqual(nameProblem('user', '栞', looks), { kind: 'taken', by: 'codex' });
+  assert.deepEqual(nameProblem('user', 'claude', looks), { kind: 'taken', by: 'claude' });
+  assert.equal(nameProblem('user', 'Nai', looks), undefined);
+  // No other names for the user, and CEO is what they are called anyway.
+  assert.deepEqual(cleanLook('user', { name: '萘伊', aliases: ['Nai'], color: '#E06C75' }, looks), { name: '萘伊', color: '#e06c75' });
+  assert.deepEqual(cleanLook('user', { name: 'ceo' }, looks), {});
+  setLooks(looks);
+  try {
+    assert.match(teamBrief('claude', '/tmp/p'), /The user is the CEO, 萘伊:/);
+    assert.deepEqual(parseMentions('@萘伊'), { agents: [], all: false });
+  } finally {
+    setLooks({});
+  }
+  assert.match(teamBrief('claude', '/tmp/p'), /The user is the CEO:/);
+});
+
 test('looks: one change at a time, on top of the latest look', () => {
   const look = { name: '栞', aliases: ['Shiori'], avatar: 'codex-1.png' };
   // A color picked right after a rename keeps the new name: only the color travels.
@@ -71,9 +90,13 @@ test('looks: a conversation that began under the old names hears the new ones on
     await orch.send('@codex again', prefs);
     await orch.send('@codex once more', prefs);
     const [first, renamed, later] = prompts.codex ?? [];
-    assert.doesNotMatch(first, /changed what the agents are called/);
-    assert.match(renamed, /changed what the agents are called.*栞 \(Codex\): @栞 @Shiori @codex/);
-    assert.doesNotMatch(later, /changed what the agents are called/);
+    assert.doesNotMatch(first, /Names in this chat have changed/);
+    assert.match(renamed, /Names in this chat have changed.*栞 \(Codex\): @栞 @Shiori @codex/);
+    assert.doesNotMatch(later, /Names in this chat have changed/);
+    // The user naming themselves is news too.
+    setLooks({ user: { name: '萘伊' }, codex: { name: '栞', aliases: ['Shiori'] } });
+    await orch.send('@codex hello', prefs);
+    assert.match(prompts.codex!.at(-1)!, /Names in this chat have changed.*CEO = 萘伊/);
   } finally {
     setLooks({});
   }

@@ -6,7 +6,7 @@ import * as vscode from 'vscode';
 import { imagePreview, onAgentsHost, promptPath, saveAttachment } from '../core/attach';
 import { IMAGE_FILE } from '../core/paths';
 import { ClaudeAdapter } from '../core/agents/claude';
-import { agentName, applyLookChange, type LookChange, type Looks } from '../core/appearance';
+import { agentName, applyLookChange, type LookChange, type LookOwner, type Looks } from '../core/appearance';
 import { CodexAdapter } from '../core/agents/codex';
 import { GeminiAdapter } from '../core/agents/gemini';
 import { Orchestrator, newConversation } from '../core/orchestrator';
@@ -37,6 +37,8 @@ const RUNS_AGENTS = new Set<ToHost['type']>(['send', 'review', 'fix', 'rerun', '
 /** Quotas go stale when the CLIs are also used outside Harness, so they are re-read now and then (no model calls). */
 const LIMITS_POLL_MS = 5 * 60_000;
 const LIMITS_MIN_GAP_MS = 60_000;
+/** Whose look a webview message may change: an agent or the user. */
+const isLookOwner = (x: unknown): x is LookOwner => x === 'user' || AGENT_IDS.includes(x as AgentId);
 /** Pictures an agent's avatar can be. */
 const AVATAR_TYPES = ['png', 'jpg', 'jpeg', 'gif', 'webp'];
 
@@ -371,15 +373,15 @@ export class Controller implements vscode.Disposable {
   }
 
   /** One change to a name, other names or color, applied to the latest look; what isn't a usable @name is dropped. */
-  private async setLook(agent: AgentId, change: LookChange): Promise<void> {
-    if (!AGENT_IDS.includes(agent)) return;
+  private async setLook(agent: LookOwner, change: LookChange): Promise<void> {
+    if (!isLookOwner(agent)) return;
     await this.looks.update(agent, (look, all) => applyLookChange(agent, look, change ?? {}, all));
     this.emit();
   }
 
   /** The CEO picks a picture; Harness keeps its own copy, so moving or deleting the original changes nothing. */
-  private async pickAvatar(agent: AgentId): Promise<void> {
-    if (!AGENT_IDS.includes(agent)) return;
+  private async pickAvatar(agent: LookOwner): Promise<void> {
+    if (!isLookOwner(agent)) return;
     const [file] = (await vscode.window.showOpenDialog({ canSelectMany: false, filters: { [t().looks.pictures]: AVATAR_TYPES } })) ?? [];
     const ext = file ? extname(file.fsPath).toLowerCase() : '';
     if (!file || !AVATAR_TYPES.includes(ext.slice(1))) return;
@@ -396,8 +398,8 @@ export class Controller implements vscode.Disposable {
   }
 
   /** Back to the CLI's name and look, or only drop the picture. */
-  private async resetLook(agent: AgentId, part?: 'avatar'): Promise<void> {
-    if (!AGENT_IDS.includes(agent)) return;
+  private async resetLook(agent: LookOwner, part?: 'avatar'): Promise<void> {
+    if (!isLookOwner(agent)) return;
     let old: string | undefined;
     await this.looks.update(agent, ({ avatar, ...rest }) => {
       old = avatar;
