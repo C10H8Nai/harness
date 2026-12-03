@@ -457,7 +457,7 @@ test('team look: the CEO renames an agent and gives it a picture; the chat and @
     s = await until(() => (last()?.looks?.codex?.avatar ? last() : undefined), 'picture set');
     // The webview gets a URI it may load (the mock's is file://).
     const kept = String(s.looks?.codex?.avatar).replace(/^file:\/\//, '');
-    assert.match(kept, /avatars[\/]codex-\d+\.png$/);
+    assert.match(kept, /avatars[\\/]codex-\d+\.png$/);
     assert.ok(existsSync(kept));
     assert.equal(s.looks?.codex?.name, '栞', 'the picture keeps the name');
 
