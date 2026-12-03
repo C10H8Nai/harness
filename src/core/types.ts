@@ -268,6 +268,8 @@ export interface ViewState {
   /** UI language, resolved by the host. */
   locale: Locale;
   telegram: TelegramView;
+  /** This panel came back after a reload, but its chat no longer exists: the draft in it was written for that chat. */
+  chatMissing?: boolean;
 }
 
 export function messageText(m: ChatMessage): string {

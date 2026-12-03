@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
+import { chatMissingNote } from '../../core/restore';
 import type { AgentView, Autonomy, Mode, Prefs, Profile } from '../../core/types';
 import { t } from '../../i18n';
 import { AGENT_SHORT, cx } from '../util';
@@ -14,6 +15,8 @@ interface Props {
   agents: AgentView[];
   running: boolean;
   queue: string[];
+  /** Restored after a reload without its chat: the draft was written for a chat that is gone. */
+  chatMissing?: boolean;
 }
 
 interface MentionOption {
@@ -31,8 +34,11 @@ const MODES: { id: Mode; icon: string }[] = [
 const PROFILES: Profile[] = ['eco', 'balanced', 'max'];
 const AUTONOMY: Autonomy[] = ['readonly', 'auto', 'full'];
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue, chatMissing }, ref) {
   const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
+  // The missing-chat note travels with the draft in the view's state (read before the first render, like the draft).
+  const [keptNote, setKeptNote] = useState(() => loadUiState<{ chatMissingNote: boolean }>().chatMissingNote === true);
+  const note = chatMissingNote(keptNote, chatMissing, text);
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
   const [active, setActive] = useState(0);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -48,7 +54,15 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     },
   }));
 
-  useEffect(() => saveUiState({ draft: text }), [text]);
+  useEffect(() => {
+    if (note !== keptNote) setKeptNote(note);
+    saveUiState({ draft: text, chatMissingNote: note });
+  }, [text, note]);
+
+  // From here on the view keeps the note itself: the host's mark goes.
+  useEffect(() => {
+    if (chatMissing) post({ type: 'dropChatMissing' });
+  }, [chatMissing]);
 
   useEffect(() => {
     const el = area.current;
@@ -143,6 +157,13 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
               </button>
             </div>
           ))}
+        </div>
+      )}
+
+      {note && (
+        <div className="composer-note">
+          <i className="codicon codicon-info" />
+          <span>{c.chatMissing}</span>
         </div>
       )}
 

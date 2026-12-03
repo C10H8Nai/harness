@@ -52,6 +52,8 @@ export const mock = {
   workspaceDir: '',
   trusted: true,
   viewProviders: new Map<string, any>(),
+  /** Webview panel serializers by view type: a test plays VS Code restoring a panel after a reload. */
+  panelSerializers: new Map<string, any>(),
   commands: new Map<string, (...a: any[]) => any>(),
   opened: [] as { path: string; selection?: Range }[],
   warnings: [] as string[],
@@ -62,6 +64,8 @@ export const mock = {
   infoButton: undefined as string | undefined,
   infos: [] as string[],
   external: [] as string[],
+  /** Called before each file read and write: a promise it returns holds that read or write until the test lets it go. */
+  fsGate: undefined as ((op: 'read' | 'write', path: string) => Promise<void> | undefined) | undefined,
 };
 
 const defaults: Record<string, unknown> = Object.fromEntries(
@@ -91,8 +95,12 @@ export const workspace = {
   onDidChangeConfiguration: () => new Disposable(() => {}),
   onDidGrantWorkspaceTrust: () => new Disposable(() => {}),
   fs: {
-    readFile: async (u: Uri) => new Uint8Array(await readFile(u.fsPath)),
+    readFile: async (u: Uri) => {
+      await mock.fsGate?.('read', u.fsPath);
+      return new Uint8Array(await readFile(u.fsPath));
+    },
     writeFile: async (u: Uri, data: Uint8Array) => {
+      await mock.fsGate?.('write', u.fsPath);
       await mkdir(dirname(u.fsPath), { recursive: true });
       await writeFile(u.fsPath, data);
     },
@@ -111,6 +119,10 @@ export const window = {
   registerWebviewViewProvider(id: string, provider: any) {
     mock.viewProviders.set(id, provider);
     return new Disposable(() => mock.viewProviders.delete(id));
+  },
+  registerWebviewPanelSerializer(viewType: string, serializer: any) {
+    mock.panelSerializers.set(viewType, serializer);
+    return new Disposable(() => mock.panelSerializers.delete(viewType));
   },
   createWebviewPanel: () => {
     throw new Error('not mocked');
@@ -193,4 +205,26 @@ export function fakeWebview() {
     send: (m: any) => handler(m),
     posted,
   };
+}
+
+/** A fake editor panel around a fake webview, as VS Code hands one to a panel serializer. */
+export function fakePanel() {
+  const listeners: (() => void)[] = [];
+  const panel = {
+    webview: fakeWebview(),
+    iconPath: undefined as unknown,
+    active: false,
+    disposed: false,
+    reveal: () => {},
+    onDidDispose: (fn: () => void) => {
+      listeners.push(fn);
+      return new Disposable(() => {});
+    },
+    dispose() {
+      if (panel.disposed) return;
+      panel.disposed = true;
+      for (const fn of listeners) fn();
+    },
+  };
+  return panel;
 }

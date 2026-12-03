@@ -6,6 +6,7 @@ import { ClaudeAdapter } from '../core/agents/claude';
 import { CodexAdapter } from '../core/agents/codex';
 import { GeminiAdapter } from '../core/agents/gemini';
 import { Orchestrator, newConversation } from '../core/orchestrator';
+import { readPanelMemory } from '../core/restore';
 import type { Logger } from '../core/proc';
 import { Router, type RouterConfig } from '../core/router';
 import {
@@ -52,6 +53,13 @@ export class Controller implements vscode.Disposable {
   readonly telegram: TelegramService;
   private emitTimer?: NodeJS.Timeout;
   private saveTimer?: NodeJS.Timeout;
+  /** The settled chat waiting for `saveTimer`. */
+  private pendingSave?: Conversation;
+  /** Loading the chat the window was last on; a restored panel waits for it before picking its own. */
+  private lastLoaded?: Promise<void>;
+  private closing?: Promise<void>;
+  /** Webviews restored with a chat that no longer exists: their draft was written for it. */
+  private readonly chatMissing = new Set<vscode.Webview>();
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -89,6 +97,7 @@ export class Controller implements vscode.Disposable {
       },
       onChange: () => this.scheduleEmit(),
       onSettled: (conv) => this.onSettled(conv),
+      onRunStart: () => void this.store.save(this.orch.conversation).then(() => this.scheduleEmit()),
       maxIterations: () => vscode.workspace.getConfiguration('harness').get<number>('team.maxIterations', 5),
       maxHandoffs: () => vscode.workspace.getConfiguration('harness').get<number>('team.maxHandoffs', 6),
       hasQueued: () => this.queue.length > 0,
@@ -122,9 +131,7 @@ export class Controller implements vscode.Disposable {
   }
 
   async init(): Promise<void> {
-    const lastId = this.store.lastId();
-    const last = lastId ? await this.store.load(lastId) : undefined;
-    if (last) this.orch.load(last);
+    await this.loadLast();
     await this.refreshAgents();
     void this.refreshLimits();
     void this.telegram.start();
@@ -148,6 +155,15 @@ export class Controller implements vscode.Disposable {
         }),
     );
     this.scheduleEmit();
+  }
+
+  /** Loads the chat the window was last on, once; whoever comes first (init or a restored panel) starts it. */
+  private loadLast(): Promise<void> {
+    return (this.lastLoaded ??= (async () => {
+      const lastId = this.store.lastId();
+      const last = lastId ? await this.store.load(lastId) : undefined;
+      if (last) this.orch.load(last);
+    })());
   }
 
   /** Models the CEO can pin: the CLI's list plus whatever the tier table names. */
@@ -176,27 +192,83 @@ export class Controller implements vscode.Disposable {
 
   // ---------- Webviews ----------
 
-  attach(webview: vscode.Webview): vscode.Disposable {
+  attach(webview: vscode.Webview, chatMissing = false): vscode.Disposable {
     webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist')] };
     webview.html = renderHtml(webview, this.context.extensionUri, locale());
     this.webviews.add(webview);
-    const sub = webview.onDidReceiveMessage((m: ToHost) => this.handle(m).catch((e) => this.log.error(`handler: ${String(e)}`)));
+    if (chatMissing) this.chatMissing.add(webview);
+    const sub = webview.onDidReceiveMessage((m: ToHost) =>
+      // The note belongs to the draft in this view: only this view drops it.
+      (m.type === 'dropChatMissing' ? this.dropChatMissing(webview) : this.handle(m)).catch((e) => this.log.error(`handler: ${String(e)}`)),
+    );
     return new vscode.Disposable(() => {
       sub.dispose();
       this.webviews.delete(webview);
+      this.chatMissing.delete(webview);
     });
+  }
+
+  private async dropChatMissing(webview: vscode.Webview): Promise<void> {
+    if (this.chatMissing.delete(webview)) this.scheduleEmit();
   }
 
   openInEditor(): void {
     if (this.panel) return this.panel.reveal();
-    const panel = vscode.window.createWebviewPanel('harness.panel', 'AI Team', vscode.ViewColumn.Beside, { retainContextWhenHidden: true });
-    panel.iconPath = vscode.Uri.joinPath(this.context.extensionUri, 'media', 'icon.svg');
-    const detach = this.attach(panel.webview);
-    panel.onDidDispose(() => {
-      detach.dispose();
-      this.panel = undefined;
-    });
+    this.adoptPanel(vscode.window.createWebviewPanel('harness.panel', 'AI Team', vscode.ViewColumn.Beside, { retainContextWhenHidden: true }))();
+  }
+
+  /**
+   * VS Code reopens the editor panel after a window reload, in its old place, with the state its webview saved.
+   * The panel gets its webview only once it is on the right chat, so the first thing it shows is that chat.
+   */
+  async restorePanel(panel: vscode.WebviewPanel, state: unknown): Promise<void> {
+    // One panel for now: a second one (two restored at once) closes.
+    if (this.panel) return panel.dispose();
+    const connect = this.adoptPanel(panel);
+    const memory = readPanelMemory(state);
+    await this.loadLast();
+    let missing = false;
+    // A run started meanwhile (from the sidebar, Telegram) keeps its chat.
+    const id = memory.conversationId;
+    if (!this.orch.running && id !== this.orch.conversation.id) {
+      // A chat that looked empty may have been saved already: its first run started just before the reload.
+      const conv = id ? await this.store.load(id) : undefined;
+      // Closed while waiting (for the last chat or this one): the chat on screen (the sidebar's) stays as it is.
+      if (this.panel !== panel) return;
+      if (conv) {
+        if (!this.orch.running) {
+          this.queue = [];
+          this.orch.load(conv);
+          await this.store.setLast(conv.id);
+        }
+      } else if (memory.newChat) {
+        // Never saved: an unsent new chat comes back empty, with its draft.
+        if (!this.orch.running && this.orch.conversation.messages.length) {
+          this.queue = [];
+          this.orch.load(newConversation());
+          await this.store.setLast(undefined);
+        }
+      } else if (id) {
+        missing = true;
+      }
+    }
+    connect(missing);
+  }
+
+  /** Takes `panel` as the editor panel; the returned function gives it its webview (unless it was closed by then). */
+  private adoptPanel(panel: vscode.WebviewPanel): (chatMissing?: boolean) => void {
     this.panel = panel;
+    panel.iconPath = vscode.Uri.joinPath(this.context.extensionUri, 'media', 'icon.svg');
+    let detach: vscode.Disposable | undefined;
+    let closed = false;
+    panel.onDidDispose(() => {
+      closed = true;
+      detach?.dispose();
+      if (this.panel === panel) this.panel = undefined;
+    });
+    return (chatMissing = false) => {
+      if (!closed) detach = this.attach(panel.webview, chatMissing);
+    };
   }
 
   newChat(): void {
@@ -229,6 +301,8 @@ export class Controller implements vscode.Disposable {
       case 'newChat':
         return this.newChat();
       case 'openChat': {
+        // Already on screen: reloading its saved copy would stop the run and drop what streamed since.
+        if (m.id === this.orch.conversation.id) return;
         const conv = await this.store.load(m.id);
         if (!conv) return void vscode.window.showWarningMessage(t().host.chatNotFound);
         this.queue = [];
@@ -283,14 +357,15 @@ export class Controller implements vscode.Disposable {
   }
 
   private emit(): void {
-    const msg: ToWebview = { type: 'state', state: this.viewState() };
-    for (const w of this.webviews) void w.postMessage(msg);
+    for (const w of this.webviews) void w.postMessage({ type: 'state', state: this.viewState(w) } satisfies ToWebview);
     this.telegram.notify();
   }
 
-  private viewState(): ViewState {
+  /** The state for `webview` (a panel may carry a note of its own), or the shared one (Telegram). */
+  private viewState(webview?: vscode.Webview): ViewState {
     const busy = this.orch.busyAgents();
     return {
+      ...(webview && this.chatMissing.has(webview) ? { chatMissing: true } : {}),
       conversation: this.orch.conversation,
       history: this.store.list(),
       agents: AGENT_IDS.map((id) => ({
@@ -317,12 +392,23 @@ export class Controller implements vscode.Disposable {
   // ---------- State ----------
 
   private onSettled(conv: Conversation): void {
+    // Runs stopped by shutdown() settle afterwards: it has written them already, and nothing new may start.
+    if (this.closing) return;
     clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => void this.store.save(conv).then(() => this.scheduleEmit()), 300);
+    this.pendingSave = conv;
+    this.saveTimer = setTimeout(() => void this.flushSave().then(() => this.scheduleEmit()), 300);
     if (!this.orch.running && this.queue.length) {
       const next = this.queue.shift()!;
       void this.orch.send(next.text, next.prefs);
     }
+  }
+
+  /** Writes the settled chat now. It is the one the window reopens with only if the CEO is still on it. */
+  private flushSave(): Promise<void> {
+    clearTimeout(this.saveTimer);
+    const conv = this.pendingSave;
+    this.pendingSave = undefined;
+    return conv ? this.store.save(conv, conv === this.orch.conversation) : Promise.resolve();
   }
 
   private setPrefs(p: Prefs): void {
@@ -397,12 +483,27 @@ export class Controller implements vscode.Disposable {
     });
   }
 
+  /**
+   * Stops the agents and writes what is unsaved, once: `deactivate()` waits for it, and disposing (VS Code disposes
+   * the subscriptions after `deactivate()`) gets the same promise instead of writing again.
+   */
+  shutdown(): Promise<void> {
+    return (this.closing ??= (async () => {
+      this.queue = [];
+      this.orch.stop();
+      clearTimeout(this.saveTimer);
+      const pending = this.pendingSave;
+      this.pendingSave = undefined;
+      // A chat left a moment ago still waits for its write; the one on screen is written last and reopens next time.
+      if (pending && pending !== this.orch.conversation) await this.store.save(pending, false);
+      await this.store.save(this.orch.conversation);
+    })());
+  }
+
   dispose(): void {
-    this.orch.stop();
+    void this.shutdown();
     clearTimeout(this.emitTimer);
-    clearTimeout(this.saveTimer);
     clearInterval(this.pollTimer);
-    void this.store.save(this.orch.conversation);
     for (const d of this.disposables) d.dispose();
   }
 }

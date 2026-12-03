@@ -108,6 +108,7 @@ export const en = {
     mentionAll: 'All',
     mentionAllHint: 'brainstorm with the whole team',
     unqueue: 'Remove from the queue',
+    chatMissing: 'The chat this draft was written in no longer exists. Sending it posts it in the chat shown here.',
     placeholders: {
       auto: 'A task for the team. @claude, @codex, @gemini to address one directly',
       team: 'A task for the whole team: the lead will split the work…',

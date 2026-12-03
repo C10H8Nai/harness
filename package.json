@@ -40,7 +40,9 @@
     "Chat"
   ],
   "main": "./dist/extension.js",
-  "activationEvents": [],
+  "activationEvents": [
+    "onWebviewPanel:harness.panel"
+  ],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",

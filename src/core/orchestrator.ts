@@ -45,6 +45,11 @@ export interface OrchestratorDeps {
   onChange: () => void;
   /** A run finished: persist. */
   onSettled: (conv: Conversation) => void;
+  /**
+   * A message started running (its bubble is in the conversation already): persist now, so a window reload before
+   * the first token, during routing or mid-relay doesn't lose it or the replies before it.
+   */
+  onRunStart?: () => void;
   /** Autopilot: how many plan → tasks → check iterations one team run may take. */
   maxIterations: () => number;
   /** The CEO queued a message: autopilot yields to it at the next iteration boundary. */
@@ -150,6 +155,8 @@ export class Orchestrator {
     // Runs interrupted by a reload can't be resumed: mark them stopped.
     for (const m of conv.messages) {
       if (m.status === 'streaming' || m.status === 'routing') m.status = 'stopped';
+      // Tools end the way they do when a run ends: only a finished reply counts them as done.
+      for (const p of m.parts) if (p.type === 'tool' && p.status === 'running') p.status = m.status === 'done' ? 'ok' : 'error';
       for (const t of m.plan ?? []) if (t.status === 'running' || t.status === 'pending') t.status = 'stopped';
     }
     this.conversation = conv;
@@ -1006,6 +1013,8 @@ export class Orchestrator {
   private track(messageId?: string): AbortController {
     const ac = new AbortController();
     this.controllers.set(ac, messageId);
+    // Every message that starts running, not only the first: a relay keeps one tracker open between its rounds.
+    if (messageId) this.deps.onRunStart?.();
     return ac;
   }
 
