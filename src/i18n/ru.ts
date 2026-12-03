@@ -132,8 +132,8 @@ export const ru: Strings = {
     mentionAllHint: 'брейншторм всей командой',
     unqueue: 'Убрать из очереди',
     detach: 'Убрать вложение',
+    autoPlaceholder: (mentions) => `Задача для команды. ${mentions.join(', ')} — обратиться напрямую`,
     placeholders: {
-      auto: 'Задача для команды. @claude, @codex, @gemini — обратиться напрямую',
       team: 'Задача для всей команды — лид распределит работу…',
       brainstorm: 'Тема для брейншторма — ответят все агенты…',
     },
