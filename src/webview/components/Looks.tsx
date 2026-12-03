@@ -120,11 +120,12 @@ function LookCard({
   const s = t().looks;
   const look = lookOf(owner);
   const isUser = owner === "user";
-  const [name, setName] = useState(look.name ?? "");
+  const savedName = look.name ?? (isUser ? "" : defaultName(owner));
+  const [name, setName] = useState(savedName);
   // undefined: not adding a name right now
   const [alias, setAlias] = useState<string>();
   // The host's copy wins once it changes (a reset, or the other view).
-  useEffect(() => setName(look.name ?? ""), [look.name]);
+  useEffect(() => setName(savedName), [savedName]);
 
   const nameError = name.trim()
     ? problemText(nameProblem(owner, name.trim()))
@@ -138,7 +139,9 @@ function LookCard({
 
   const saveName = () => {
     const next = name.trim();
-    if (!nameError && next !== (look.name ?? "")) send({ name: next || null });
+    if (nameError) return;
+    setName(next || (isUser ? "" : defaultName(owner)));
+    if (next !== savedName && (next || look.name)) send({ name: next || null });
   };
   const addAlias = () => {
     const next = alias?.trim();

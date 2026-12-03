@@ -1,7 +1,7 @@
 // The CEO's names, colors and pictures for the agents: @mentions, name checks, prompts.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { agentName, agentTitle, applyLookChange, cleanLook, initials, mentionLabel, nameProblem, setLooks } from '../core/appearance';
+import { agentName, agentTitle, applyLookChange, cleanLook, initials, mentionLabel, nameProblem, rosterLine, setLooks } from '../core/appearance';
 import { Orchestrator, handoffMentions, parseMentions, teamBrief } from '../core/orchestrator';
 import { prompts } from '../core/prompts';
 import { Router } from '../core/router';
@@ -48,8 +48,12 @@ test('looks: the user gets a name too; agents learn it and can’t take it', () 
 test('looks: the composer hint shows the names agents answer to now', () => {
   setLooks({ claude: { aliases: ['小克'] }, codex: { name: '栞Shiori', aliases: ['栞'] } });
   try {
-    assert.deepEqual(['claude', 'codex', 'gemini'].map((a) => mentionLabel(a as AgentId)), ['小克', '栞Shiori', 'gemini']);
-    assert.equal(t().composer.autoPlaceholder(['@小克', '@栞Shiori', '@gemini']), 'A task for the team. @小克, @栞Shiori, @gemini to address one directly');
+    const labels = (['claude', 'codex', 'gemini'] as const).map((a) => mentionLabel(a));
+    assert.deepEqual(labels, ['Claude', '栞Shiori', 'Gemini']);
+    assert.equal(t().composer.autoPlaceholder(labels.map((n) => '@' + n)), 'A task for the team. @Claude, @栞Shiori, @Gemini to address one directly');
+    assert.equal(mentionLabel('claude', '小克'), '小克');
+    assert.deepEqual(parseMentions('@小克 好'), { agents: ['claude'], all: false });
+    assert.match(rosterLine(), /Claude: @Claude @小克;/);
   } finally {
     setLooks({});
   }
@@ -153,8 +157,23 @@ test('looks: what the webview sends is cleaned before it is kept', () => {
     cleanLook('codex', { name: ' 栞 ', aliases: ['Shiori', 'shiori', '玲奈', 'two words', '栞', ' Sh '], color: '#10A37F', avatar: '../../x' }, others),
     { name: '栞', aliases: ['Shiori', 'Sh'], color: '#10a37f' },
   );
-  // The CLI's own name isn't a rename; a bad color is dropped.
-  assert.deepEqual(cleanLook('codex', { name: 'Codex', color: 'red' }, others), {});
+  assert.deepEqual(cleanLook('codex', { name: 'Codex', color: 'red' }, others), { name: 'Codex' });
+});
+
+test('looks: saving the default agent name retains it and keeps nicknames optional', () => {
+  const renamed = { name: '編修官', aliases: ['小克'] };
+  const saved = applyLookChange('claude', renamed, { name: 'Claude' }, { claude: renamed });
+  assert.deepEqual(saved, { name: 'Claude', aliases: ['小克'] });
+  setLooks(JSON.parse(JSON.stringify({ claude: saved, gemini: { name: 'Gemini' } })));
+  try {
+    assert.equal(agentName('claude'), 'Claude');
+    assert.equal(mentionLabel('claude'), 'Claude');
+    assert.equal(initials('gemini', 'Gm'), 'Gm');
+    assert.deepEqual(handoffMentions('@小克 幫忙'), { agents: ['claude'], all: false });
+    assert.deepEqual(parseMentions('@Claude'), { agents: ['claude'], all: false });
+  } finally {
+    setLooks({});
+  }
 });
 
 test('looks: the chat and the prompts use the new name, and say who is behind it', () => {

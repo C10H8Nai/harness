@@ -176,7 +176,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
       label: a.label,
       hint: a.installed && a.enabled ? s.agents.taglines[a.id] : a.installed ? s.agents.disabled : s.agents.notInstalled,
       disabled: !a.installed || !a.enabled,
-      mention: mentionLabel(a.id),
+      mention: mentionLabel(a.id, mention?.query),
       aliases: lookOf(a.id).aliases,
     })),
     { id: 'all', label: c.mentionAll, hint: c.mentionAllHint, mention: 'all' } as MentionOption,
