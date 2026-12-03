@@ -1,11 +1,83 @@
 // The CEO's names, colors and pictures for the agents: @mentions, name checks, prompts.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { agentName, agentTitle, cleanLook, initials, nameProblem, setLooks } from '../core/appearance';
-import { handoffMentions, parseMentions, teamBrief } from '../core/orchestrator';
+import { agentName, agentTitle, applyLookChange, cleanLook, initials, nameProblem, setLooks } from '../core/appearance';
+import { Orchestrator, handoffMentions, parseMentions, teamBrief } from '../core/orchestrator';
+import { Router } from '../core/router';
+import type { AgentAdapter, AgentId, RunRequest } from '../core/types';
 import { setLocale } from '../i18n';
 
 setLocale('en');
+
+test('looks: an address is not a call, even right after Chinese text', () => {
+  assert.deepEqual(parseMentions('寄到客服@team.example 就好'), { agents: [], all: false });
+  assert.deepEqual(parseMentions('客服@codex.dev'), { agents: [], all: false });
+  // A full stop after a name still calls.
+  assert.deepEqual(parseMentions('交給 @codex. 謝謝'), { agents: ['codex'], all: false });
+});
+
+test('looks: CEO is the user’s tag in the chat, no agent can take it', () => {
+  assert.deepEqual(nameProblem('codex', 'CEO', {}), { kind: 'reserved' });
+  assert.deepEqual(nameProblem('codex', 'ceo', {}), { kind: 'reserved' });
+  assert.deepEqual(cleanLook('codex', { name: 'CEO', aliases: ['Ceo', '栞'] }, {}), { aliases: ['栞'] });
+});
+
+test('looks: one change at a time, on top of the latest look', () => {
+  const look = { name: '栞', aliases: ['Shiori'], avatar: 'codex-1.png' };
+  // A color picked right after a rename keeps the new name: only the color travels.
+  assert.deepEqual(applyLookChange('codex', look, { color: '#C586C0' }, {}), { ...look, color: '#c586c0' });
+  assert.deepEqual(applyLookChange('codex', look, { addAlias: 'Sh' }, {}).aliases, ['Shiori', 'Sh']);
+  assert.deepEqual(applyLookChange('codex', look, { removeAlias: 'Shiori' }, {}), { name: '栞', avatar: 'codex-1.png' });
+  assert.deepEqual(applyLookChange('codex', { ...look, color: '#c586c0' }, { name: null, color: null }, {}), { aliases: ['Shiori'], avatar: 'codex-1.png' });
+});
+
+test('looks: a conversation that began under the old names hears the new ones once', async () => {
+  const prompts: Partial<Record<AgentId, string[]>> = {};
+  const fake = (id: AgentId): AgentAdapter => ({
+    id,
+    detect: async () => ({ id, installed: true }),
+    run: async (req: RunRequest) => {
+      (prompts[id] ??= []).push(req.prompt);
+      return { ok: true, text: 'ok', sessionId: `${id}-session` };
+    },
+  });
+  const adapters = { claude: fake('claude'), codex: fake('codex'), gemini: fake('gemini') };
+  const defaults = require('../../package.json').contributes.configuration.properties;
+  const router = new Router(
+    () => ({ classifier: 'heuristic', affinity: defaults['harness.routing.affinity'].default, models: defaults['harness.models'].default, strengths: {} }),
+    adapters,
+    () => process.cwd(),
+  );
+  const orch = new Orchestrator({
+    adapters,
+    router,
+    log: { info: () => {}, error: () => {} },
+    cwd: () => process.cwd(),
+    available: () => ['claude', 'codex', 'gemini'],
+    limits: () => ({}),
+    onLimits: () => {},
+    onExhausted: () => {},
+    onRunEnd: () => {},
+    onChange: () => {},
+    onSettled: () => {},
+    maxIterations: () => 1,
+    hasQueued: () => false,
+    maxHandoffs: () => 0,
+  });
+  const prefs = { mode: 'auto', profile: 'eco', autonomy: 'readonly', autopilot: false } as const;
+  try {
+    await orch.send('@codex hi', prefs);
+    setLooks({ codex: { name: '栞', aliases: ['Shiori'] } });
+    await orch.send('@codex again', prefs);
+    await orch.send('@codex once more', prefs);
+    const [first, renamed, later] = prompts.codex ?? [];
+    assert.doesNotMatch(first, /changed what the agents are called/);
+    assert.match(renamed, /changed what the agents are called.*栞 \(Codex\): @栞 @Shiori @codex/);
+    assert.doesNotMatch(later, /changed what the agents are called/);
+  } finally {
+    setLooks({});
+  }
+});
 
 test('looks: a renamed agent is called by its new names; the built-in ones keep working', () => {
   setLooks({ codex: { name: '栞', aliases: ['Shiori'] } });

@@ -1,7 +1,7 @@
 import { geminiVariant } from './geminiModels';
 import { randomUUID } from 'node:crypto';
 import { formatReset, t } from '../i18n';
-import { agentName, agentTitle, mentionTarget } from './appearance';
+import { agentName, agentTitle, mentionTarget, rosterKey, rosterLine } from './appearance';
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
 import { prompts } from './prompts';
 import type { Logger } from './proc';
@@ -96,6 +96,8 @@ export function parseMentions(text: string): { agents: AgentId[]; all: boolean }
   let all = false;
   // Not after a Latin or Cyrillic letter or a digit (admin@example.local); CJK writes `請@栞` without a space.
   for (const m of text.matchAll(/(?<![\p{Lu}\p{Ll}\p{Lt}\p{N}])@([\p{L}\p{N}_-]+)/gu)) {
+    // A domain goes on with a dot: `客服@team.example` is an address, not a call to the team.
+    if (/^\.[A-Za-z0-9]/.test(text.slice(m.index + m[0].length))) continue;
     const target = mentionTarget(m[1]);
     if (target === 'all') all = true;
     else if (target) agents.add(target);
@@ -796,7 +798,11 @@ export class Orchestrator {
       let session = o.ephemeral ? undefined : conv.sessions[route.agent];
       for (let attempt = 0; attempt < 2; attempt++) {
         const context = o.ephemeral ? '' : this.contextFor(route.agent, session?.seen ?? -1, o.contextUntil, o.excludeIds ?? []);
-        const prompt = context ? `${context}\n\n---\n\n${o.task}` : o.task;
+        // The brief only reaches new sessions: one that began under other names hears the new ones once.
+        const names = rosterKey();
+        const renamed = session && (session.names ?? rosterKey({})) !== names ? prompts().namesChanged(rosterLine()) : '';
+        const head = [renamed, context].filter(Boolean).join('\n\n');
+        const prompt = head ? `${head}\n\n---\n\n${o.task}` : o.task;
         const outcome = await this.deps.adapters[route.agent].run(
           {
             prompt,
@@ -821,7 +827,7 @@ export class Orchestrator {
         }
 
         if (outcome.sessionId && !o.ephemeral) {
-          conv.sessions[route.agent] = { id: outcome.sessionId, seen: Math.max(session?.seen ?? -1, o.seenAfter) };
+          conv.sessions[route.agent] = { id: outcome.sessionId, seen: Math.max(session?.seen ?? -1, o.seenAfter), names };
         }
         if (outcome.usage) msg.usage = outcome.usage;
         if (!msg.parts.some((p) => p.type === 'text') && outcome.text) msg.parts.push({ type: 'text', text: outcome.text });

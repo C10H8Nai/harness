@@ -25,6 +25,8 @@ export const en = {
     ].join('\n'),
 
   parallelNote: '\n(The CEO addressed this message to several agents: they reply in parallel.)',
+  namesChanged: (roster: string) =>
+    `(The CEO changed what the agents are called in this chat. Now: ${roster}. Messages are tagged with these names, and any of these @names reaches that colleague.)`,
 
   handoff: (single: string | undefined, quoted: string) =>
     [

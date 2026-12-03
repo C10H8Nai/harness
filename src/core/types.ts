@@ -220,6 +220,8 @@ export interface AgentSession {
   id: string;
   /** Index of the last conversation message this agent has been shown. */
   seen: number;
+  /** The agents' names this session last heard of (`rosterKey`); a rename is announced on its next turn. */
+  names?: string;
 }
 
 export interface Conversation {

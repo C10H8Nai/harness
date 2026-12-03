@@ -1,4 +1,4 @@
-import type { AgentLook } from './core/appearance';
+import type { LookChange } from './core/appearance';
 import type { AgentId, Autonomy, Prefs, ViewState } from './core/types';
 
 /** Webview → extension host. */
@@ -27,8 +27,8 @@ export type ToHost =
   | { type: 'attach'; uris: string[]; files: { name: string; data: string }[] }
   /** Pictures for image paths: attachments above the input, images a message names. */
   | { type: 'preview'; paths: string[] }
-  /** The CEO's name, other names and color for an agent; the picture comes from pickAvatar. */
-  | { type: 'look'; agent: AgentId; look: AgentLook }
+  /** A change to an agent's name, other names or color; the picture comes from pickAvatar. */
+  | { type: 'look'; agent: AgentId; change: LookChange }
   | { type: 'pickAvatar'; agent: AgentId }
   /** Back to the CLI's name and look, or only drop the picture. */
   | { type: 'resetLook'; agent: AgentId; part?: 'avatar' }

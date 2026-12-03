@@ -85,7 +85,7 @@ export function Header({ state, prefs, onPrefs }: Props) {
         })}
       </div>
 
-      {looksOpen && <LooksDialog agents={state.agents} onClose={closeLooks} />}
+      {looksOpen && <LooksDialog agents={state.agents} prefs={prefs} onClose={closeLooks} />}
 
       {historyOpen && (
         <HistoryMenu

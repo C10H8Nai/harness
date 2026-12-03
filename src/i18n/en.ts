@@ -83,7 +83,9 @@ export const en = {
       chars: 'Letters, digits, - and _ only, or @ won’t reach it',
       long: (max: number) => `At most ${max} characters`,
       taken: (who: string) => `@ with this name already calls ${who}`,
+      reserved: 'The chat calls you CEO: an agent can’t take that name',
     },
+    autoModel: 'auto',
   },
 
   empty: {
