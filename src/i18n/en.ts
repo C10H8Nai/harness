@@ -138,6 +138,7 @@ export const en = {
     detach: 'Remove the attachment',
     /** The agents' current @names, so the hint follows their names. */
     autoPlaceholder: (mentions: string[]) => `A task for the team. ${mentions.join(', ')} to address one directly`,
+    chatMissing: 'The chat this draft was written in no longer exists. Sending it posts it in the chat shown here.',
     placeholders: {
       team: 'A task for the whole team: the lead will split the work…',
       brainstorm: 'A topic to brainstorm: every agent will answer…',

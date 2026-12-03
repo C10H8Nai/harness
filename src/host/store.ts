@@ -11,9 +11,23 @@ const INDEX_KEY = 'harness.conversations';
 const LAST_KEY = 'harness.lastConversation';
 const MAX_HISTORY = 100;
 
-/** Conversations as JSON files in the workspace storage; the index lives in workspaceState. */
+/**
+ * Conversations as JSON files in the workspace storage; the index lives in workspaceState.
+ * Writes go one at a time, in call order: saves started a moment apart (a run starting, a run settling, the window
+ * closing) must not finish out of order and leave an older copy on disk, or drop each other's index entries.
+ */
 export class ConversationStore {
+  private writes: Promise<void> = Promise.resolve();
+  /** Chats deleted in this window: a save still on its way (a run settling, a delayed write) must not bring one back. */
+  private readonly removed = new Set<string>();
+
   constructor(private readonly context: vscode.ExtensionContext) {}
+
+  private queued(write: () => Promise<void>): Promise<void> {
+    const run = this.writes.then(write);
+    this.writes = run.catch(() => {});
+    return run;
+  }
 
   private get dir(): vscode.Uri {
     return vscode.Uri.joinPath(this.context.storageUri ?? this.context.globalStorageUri, 'conversations');
@@ -36,30 +50,46 @@ export class ConversationStore {
     }
   }
 
-  async save(conv: Conversation): Promise<void> {
-    if (!conv.messages.length) return;
-    await vscode.workspace.fs.createDirectory(this.dir);
-    await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(this.dir, `${conv.id}.json`), Buffer.from(JSON.stringify(conv)));
-    const entries = this.list().filter((e) => e.id !== conv.id);
-    entries.unshift({ id: conv.id, title: conv.title, updatedAt: conv.updatedAt });
-    entries.sort((a, b) => b.updatedAt - a.updatedAt);
-    const dropped = entries.splice(MAX_HISTORY);
-    await this.context.workspaceState.update(INDEX_KEY, entries);
-    await this.context.workspaceState.update(LAST_KEY, conv.id);
-    for (const e of dropped) await this.remove(e.id, false);
+  /**
+   * Saves the conversation as it is now (later changes don't leak into a write still waiting its turn).
+   * `last`: also make it the chat the window reopens with; off for a chat the CEO has already left.
+   */
+  save(conv: Conversation, last = true): Promise<void> {
+    if (!conv.messages.length || this.removed.has(conv.id)) return this.writes;
+    const json = JSON.stringify(conv);
+    const entry: IndexEntry = { id: conv.id, title: conv.title, updatedAt: conv.updatedAt };
+    return this.queued(async () => {
+      await vscode.workspace.fs.createDirectory(this.dir);
+      await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(this.dir, `${entry.id}.json`), Buffer.from(json));
+      const entries = this.list().filter((e) => e.id !== entry.id);
+      entries.unshift(entry);
+      entries.sort((a, b) => b.updatedAt - a.updatedAt);
+      const dropped = entries.splice(MAX_HISTORY);
+      await this.context.workspaceState.update(INDEX_KEY, entries);
+      if (last) await this.context.workspaceState.update(LAST_KEY, entry.id);
+      for (const e of dropped) await this.delete(e.id);
+    });
   }
 
-  async setLast(id: string | undefined): Promise<void> {
-    await this.context.workspaceState.update(LAST_KEY, id);
+  /** In line with the saves: one still waiting can't set its chat as the last one after this. */
+  setLast(id: string | undefined): Promise<void> {
+    return this.queued(async () => {
+      await this.context.workspaceState.update(LAST_KEY, id);
+    });
   }
 
-  async remove(id: string, updateIndex = true): Promise<void> {
-    await vscode.workspace.fs.delete(vscode.Uri.joinPath(this.dir, `${id}.json`)).then(undefined, () => {});
-    if (updateIndex) {
+  remove(id: string): Promise<void> {
+    this.removed.add(id);
+    return this.queued(async () => {
+      await this.delete(id);
       await this.context.workspaceState.update(
         INDEX_KEY,
         this.list().filter((e) => e.id !== id),
       );
-    }
+    });
+  }
+
+  private async delete(id: string): Promise<void> {
+    await vscode.workspace.fs.delete(vscode.Uri.joinPath(this.dir, `${id}.json`)).then(undefined, () => {});
   }
 }

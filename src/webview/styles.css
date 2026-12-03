@@ -1239,6 +1239,18 @@ kbd {
   font-size: 12px;
 }
 
+.composer-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .queue-item span {
   flex: 1;
   min-width: 0;

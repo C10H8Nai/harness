@@ -285,6 +285,8 @@ export interface ViewState {
   discussionAutonomy?: Autonomy;
   /** The CEO's names, colors and pictures for the agents (pictures as URIs the webview can load). */
   looks?: Looks;
+  /** This panel came back after a reload, but its chat no longer exists: the draft in it was written for that chat. */
+  chatMissing?: boolean;
 }
 
 export function messageText(m: ChatMessage): string {

@@ -21,6 +21,10 @@ export function activate(context: vscode.ExtensionContext): void {
       },
       { webviewOptions: { retainContextWhenHidden: true } },
     ),
+    // Brings the editor panel back after a window reload (activation event `onWebviewPanel:harness.panel`).
+    vscode.window.registerWebviewPanelSerializer('harness.panel', {
+      deserializeWebviewPanel: (panel, state) => c.restorePanel(panel, state),
+    }),
     vscode.commands.registerCommand('harness.newChat', () => c.newChat()),
     vscode.commands.registerCommand('harness.openInEditor', () => c.openInEditor()),
     // The same, as the button in the editor's title bar: it carries the extension's icon instead of "open in a tab".
@@ -34,7 +38,10 @@ export function activate(context: vscode.ExtensionContext): void {
   void c.init();
 }
 
-// The controller is in context.subscriptions, so VS Code disposes it (and stops running agents).
-export function deactivate(): void {
+// VS Code waits for the promise (briefly): the chat on screen is written before the window goes. The controller is
+// also in context.subscriptions; disposing it afterwards reuses the same shutdown.
+export function deactivate(): Promise<void> | undefined {
+  const c = controller;
   controller = undefined;
+  return c?.shutdown();
 }

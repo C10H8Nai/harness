@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { exhaustedUntil } from '../core/quota';
 import { agentName, setLooks } from '../core/appearance';
+import { panelMemory } from '../core/restore';
 import { type Mode, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
@@ -10,7 +11,7 @@ import { Header } from './components/Header';
 import { LookStyles } from './components/Looks';
 import { MessageView, RoundHeader } from './components/MessageView';
 import { TrustNotice } from './components/TrustNotice';
-import { post } from './vscode';
+import { post, saveUiState } from './vscode';
 
 export function App() {
   const [state, setState] = useState<ViewState>();
@@ -25,6 +26,7 @@ export function App() {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const conversationId = state?.conversation.id;
+  const hasMessages = !!state?.conversation.messages.length;
 
   useEffect(() => {
     const onMessage = (e: MessageEvent<ToWebview>) => {
@@ -45,6 +47,11 @@ export function App() {
     stick.current = true;
     setAtBottom(true);
   }, [conversationId]);
+
+  // Which chat this view shows, for VS Code to hand back if it restores the panel after a reload.
+  useEffect(() => {
+    if (conversationId) saveUiState({ ...panelMemory(conversationId, hasMessages) });
+  }, [conversationId, hasMessages]);
 
   // Content also grows without a state change (fonts, expanding tool lists): keep following it.
   useEffect(() => {
@@ -134,6 +141,7 @@ export function App() {
           running={state.running}
           queue={state.queue}
           discussionAutonomy={state.discussionAutonomy}
+          chatMissing={state.chatMissing}
         />
       ) : (
         <TrustNotice workspace={state.workspace} />

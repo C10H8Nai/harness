@@ -18,6 +18,8 @@ export type ToHost =
   | { type: 'unqueue'; index: number }
   /** Brainstorm mode's access picker writes the `harness.brainstorm.autonomy` setting. */
   | { type: 'discussionAutonomy'; autonomy: Autonomy }
+  /** The draft a restored panel's note was about is gone (sent or cleared): drop the note for this view. */
+  | { type: 'dropChatMissing' }
   /** The CEO says the agent has quota again (renewed or upgraded plan). */
   | { type: 'resetQuota'; agent: AgentId }
   | { type: 'openFile'; path: string }

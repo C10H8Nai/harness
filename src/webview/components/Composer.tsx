@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
 import { lookOf, mentionLabel } from '../../core/appearance';
+import { chatMissingNote } from '../../core/restore';
 import type { AgentId, AgentView, Autonomy, Mode, Prefs, Profile } from '../../core/types';
 import { t } from '../../i18n';
 import { IMAGE_FILE } from '../../core/paths';
@@ -21,6 +22,8 @@ interface Props {
   queue: string[];
   /** Brainstorms run with their own permissions (a setting), not the panel's. */
   discussionAutonomy?: Autonomy;
+  /** Restored after a reload without its chat: the draft was written for a chat that is gone. */
+  chatMissing?: boolean;
 }
 
 interface MentionOption {
@@ -90,8 +93,11 @@ function attach(data: DataTransfer): boolean {
   return true;
 }
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue, discussionAutonomy }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue, discussionAutonomy, chatMissing }, ref) {
   const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
+  // The missing-chat note travels with the draft in the view's state (read before the first render, like the draft).
+  const [keptNote, setKeptNote] = useState(() => loadUiState<{ chatMissingNote: boolean }>().chatMissingNote === true);
+  const note = chatMissingNote(keptNote, chatMissing, text);
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
   const [active, setActive] = useState(0);
   const [dragging, setDragging] = useState(false);
@@ -112,7 +118,15 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     },
   }));
 
-  useEffect(() => saveUiState({ draft: text, attachments }), [text, attachments]);
+  useEffect(() => {
+    if (note !== keptNote) setKeptNote(note);
+    saveUiState({ draft: text, attachments, chatMissingNote: note });
+  }, [text, attachments, note]);
+
+  // From here on the view keeps the note itself: the host's mark goes.
+  useEffect(() => {
+    if (chatMissing) post({ type: 'dropChatMissing' });
+  }, [chatMissing]);
 
   useEffect(() => {
     const el = area.current;
@@ -252,6 +266,13 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
               </button>
             </div>
           ))}
+        </div>
+      )}
+
+      {note && (
+        <div className="composer-note">
+          <i className="codicon codicon-info" />
+          <span>{c.chatMissing}</span>
         </div>
       )}
 
