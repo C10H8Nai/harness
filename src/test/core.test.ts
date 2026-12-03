@@ -411,7 +411,10 @@ test('gemini (agy) adapter: --effort only for model slugs that do not carry one'
   const runs: string[] = [];
   const log = { info: (m: string) => m.startsWith('$ ') && runs.push(m), error: () => {} };
   const gemini = new GeminiAdapter(() => fakeCli('gemini-stream.jsonl'), log);
-  for (const model of ['gemini-4-argon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-max', 'gemini-4-argon'])
-    await gemini.run({ prompt: 'x', cwd: '/data/harness', autonomy: 'auto', model, effort: 'low' }, () => {}, new AbortController().signal);
+  const cwd = mkdtempSync(join(tmpdir(), 'harness-ws-'));
+  for (const model of ['gemini-4-argon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-max', 'gemini-4-argon']) {
+    const out = await gemini.run({ prompt: 'x', cwd, autonomy: 'auto', model, effort: 'low' }, () => {}, new AbortController().signal);
+    assert.ok(out.ok, out.error);
+  }
   assert.deepEqual(runs.map((r) => r.includes('--effort low')), [false, false, false, true]);
 });
