@@ -69,6 +69,11 @@ export function agentName(agent: AgentId): string {
   return looks[agent]?.name || AGENT_LABELS[agent];
 }
 
+/** The @name to show and insert for an agent: the CEO's name for it, else its first other name, else its id. */
+export function mentionLabel(agent: AgentId): string {
+  return looks[agent]?.name || looks[agent]?.aliases?.[0] || agent;
+}
+
 /** The user's own name, if they gave one. */
 export function userName(): string | undefined {
   return looks.user?.name;

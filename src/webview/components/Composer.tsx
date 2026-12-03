@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
-import { lookOf } from '../../core/appearance';
+import { lookOf, mentionLabel } from '../../core/appearance';
 import type { AgentId, AgentView, Autonomy, Mode, Prefs, Profile } from '../../core/types';
 import { t } from '../../i18n';
 import { cx } from '../util';
@@ -78,7 +78,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
       label: a.label,
       hint: a.installed && a.enabled ? s.agents.taglines[a.id] : a.installed ? s.agents.disabled : s.agents.notInstalled,
       disabled: !a.installed || !a.enabled,
-      mention: lookOf(a.id).name ?? a.id,
+      mention: mentionLabel(a.id),
       aliases: lookOf(a.id).aliases,
     })),
     { id: 'all', label: c.mentionAll, hint: c.mentionAllHint, mention: 'all' } as MentionOption,
@@ -186,7 +186,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
           ref={area}
           value={text}
           rows={1}
-          placeholder={c.placeholders[prefs.mode]}
+          placeholder={
+            prefs.mode === 'auto'
+              ? c.autoPlaceholder(agents.filter((a) => a.installed && a.enabled).map((a) => `@${mentionLabel(a.id)}`))
+              : c.placeholders[prefs.mode]
+          }
           onChange={(e) => {
             setText(e.target.value);
             updateMention(e.target.value, e.target.selectionStart);

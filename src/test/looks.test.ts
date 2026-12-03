@@ -1,12 +1,12 @@
 // The CEO's names, colors and pictures for the agents: @mentions, name checks, prompts.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { agentName, agentTitle, applyLookChange, cleanLook, initials, nameProblem, setLooks } from '../core/appearance';
+import { agentName, agentTitle, applyLookChange, cleanLook, initials, mentionLabel, nameProblem, setLooks } from '../core/appearance';
 import { Orchestrator, handoffMentions, parseMentions, teamBrief } from '../core/orchestrator';
 import { prompts } from '../core/prompts';
 import { Router } from '../core/router';
 import type { AgentAdapter, AgentId, RunRequest } from '../core/types';
-import { setLocale } from '../i18n';
+import { setLocale, t } from '../i18n';
 
 setLocale('en');
 
@@ -43,6 +43,16 @@ test('looks: the user gets a name too; agents learn it and can’t take it', () 
   // The moderator's questions go to the user by name.
   assert.match(prompts().synthesis('q', 'a', '萘伊'), /Questions for 萘伊/);
   assert.match(prompts().synthesis('q', 'a'), /Questions for the CEO/);
+});
+
+test('looks: the composer hint shows the names agents answer to now', () => {
+  setLooks({ claude: { aliases: ['小克'] }, codex: { name: '栞Shiori', aliases: ['栞'] } });
+  try {
+    assert.deepEqual(['claude', 'codex', 'gemini'].map((a) => mentionLabel(a as AgentId)), ['小克', '栞Shiori', 'gemini']);
+    assert.equal(t().composer.autoPlaceholder(['@小克', '@栞Shiori', '@gemini']), 'A task for the team. @小克, @栞Shiori, @gemini to address one directly');
+  } finally {
+    setLooks({});
+  }
 });
 
 test('looks: one change at a time, on top of the latest look', () => {
