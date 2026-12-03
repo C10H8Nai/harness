@@ -371,9 +371,9 @@ export class Controller implements vscode.Disposable {
   }
 
   /** One change to a name, other names or color, applied to the latest look; what isn't a usable @name is dropped. */
-  private setLook(agent: AgentId, change: LookChange): void {
+  private async setLook(agent: AgentId, change: LookChange): Promise<void> {
     if (!AGENT_IDS.includes(agent)) return;
-    this.looks.update(agent, (look, all) => applyLookChange(agent, look, change ?? {}, all));
+    await this.looks.update(agent, (look, all) => applyLookChange(agent, look, change ?? {}, all));
     this.emit();
   }
 
@@ -387,7 +387,7 @@ export class Controller implements vscode.Disposable {
     await vscode.workspace.fs.createDirectory(this.avatarDir);
     await vscode.workspace.fs.copy(file, vscode.Uri.joinPath(this.avatarDir, name), { overwrite: true });
     let old: string | undefined;
-    this.looks.update(agent, (look) => {
+    await this.looks.update(agent, (look) => {
       old = look.avatar;
       return { ...look, avatar: name };
     });
@@ -399,7 +399,7 @@ export class Controller implements vscode.Disposable {
   private async resetLook(agent: AgentId, part?: 'avatar'): Promise<void> {
     if (!AGENT_IDS.includes(agent)) return;
     let old: string | undefined;
-    this.looks.update(agent, ({ avatar, ...rest }) => {
+    await this.looks.update(agent, ({ avatar, ...rest }) => {
       old = avatar;
       return part === 'avatar' ? rest : {};
     });
