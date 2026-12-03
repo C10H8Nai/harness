@@ -258,8 +258,7 @@ export class Controller implements vscode.Disposable {
       case 'openFile':
         return this.openFile(m.path);
       case 'openLink':
-        if (/^https?:\/\//.test(m.url)) await vscode.env.openExternal(vscode.Uri.parse(m.url));
-        return;
+        return this.openLink(m.url);
       case 'copy':
         return vscode.env.clipboard.writeText(m.text);
       case 'command':
@@ -377,8 +376,26 @@ export class Controller implements vscode.Disposable {
     this.statusItem.tooltip = busy.length ? t().host.statusBusy : t().host.statusIdle;
   }
 
+  /** A web address opens in the browser; a markdown link to a file (`[plan](docs/plan.md#L12)`) opens in the editor. */
+  private async openLink(url: string): Promise<void> {
+    if (/^https?:\/\//i.test(url)) return void (await vscode.env.openExternal(vscode.Uri.parse(url)));
+    // Other schemes (mailto:, command:, …) open nothing; `C:/…` is a Windows path, not a scheme.
+    if (/^[a-z][a-z0-9+.-]*:/i.test(url) && !/^[a-z]:[\\/]/i.test(url)) return;
+    const [path, anchor = ''] = url.split('#');
+    if (!path) return; // a heading in the same message
+    let file = path;
+    try {
+      file = decodeURIComponent(path); // markdown-it percent-encodes spaces and non-ASCII names
+    } catch {
+      // a stray % stays as written
+    }
+    const line = /^L(\d+)/.exec(anchor)?.[1];
+    return this.openFile(line ? `${file}:${line}` : file);
+  }
+
   private async openFile(ref: string): Promise<void> {
-    const m = /^(.*?)(?::(\d+))?(?::(\d+))?$/.exec(ref.trim());
+    // path, path:line, path:line:col, path:line-line (a range opens at its first line)
+    const m = /^(.*?)(?::(\d+)(?:-\d+)?(?::(\d+))?)?$/.exec(ref.trim());
     const file = m?.[1] ?? ref;
     const line = m?.[2] ? Math.max(0, Number(m[2]) - 1) : undefined;
     const root = vscode.workspace.workspaceFolders?.[0]?.uri;

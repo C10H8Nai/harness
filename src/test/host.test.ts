@@ -1,7 +1,7 @@
 // Extension host end-to-end: activation → webview → chat flows, with `vscode` mocked and
 // fake CLIs replaying recorded streams (no quota spent).
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -136,6 +136,39 @@ test('extension host: chat, mentions, brainstorm, review, persistence', async ()
   await until(() => (last()?.conversation.messages.length === 0 ? last() : undefined), 'new chat');
   webview.send({ type: 'openChat', id: conv.id });
   await until(() => (last()?.conversation.id === conv.id ? last() : undefined), 'reopened chat');
+
+  dispose();
+});
+
+test('links in replies: a markdown link or reference to a project file opens it, Chinese names and line ranges included', async () => {
+  const { webview, dispose } = startHost();
+  const file = join(vscode.mock.workspaceDir, 'docs', '角色 設定.md');
+  mkdirSync(join(vscode.mock.workspaceDir, 'docs'));
+  writeFileSync(file, 'a\nb\nc\n');
+  const opens = async (msg: { type: 'openLink'; url: string } | { type: 'openFile'; path: string }) => {
+    vscode.mock.opened.length = 0;
+    webview.send(msg);
+    return until(() => vscode.mock.opened[0], `opened: ${JSON.stringify(msg)}`);
+  };
+
+  // markdown-it hands the link over percent-encoded; a #L anchor picks the line.
+  let opened = await opens({ type: 'openLink', url: encodeURI('docs/角色 設定.md') + '#L3' });
+  assert.equal(opened.path, file);
+  assert.equal(opened.selection?.startLine, 2);
+
+  // A reference to a range opens at its first line.
+  opened = await opens({ type: 'openFile', path: 'docs/角色 設定.md:2-3' });
+  assert.equal(opened.path, file);
+  assert.equal(opened.selection?.startLine, 1);
+
+  // Web addresses still go to the browser; other schemes open nothing.
+  vscode.mock.external.length = 0;
+  vscode.mock.opened.length = 0;
+  webview.send({ type: 'openLink', url: 'mailto:someone@example.com' });
+  webview.send({ type: 'openLink', url: 'https://example.com/a' });
+  await until(() => vscode.mock.external.length > 0, 'web link opened');
+  assert.deepEqual(vscode.mock.external, ['https://example.com/a']);
+  assert.equal(vscode.mock.opened.length, 0);
 
   dispose();
 });
