@@ -431,6 +431,25 @@ textarea:focus-visible {
   border: 1px solid color-mix(in srgb, var(--vscode-button-background) 35%, transparent);
 }
 
+.msg.user .user-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.msg.user .user-head {
+  min-height: 18px;
+}
+
+.msg-time {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: normal;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .msg.user .markdown > :first-child {
   margin-top: 0;
 }

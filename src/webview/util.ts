@@ -19,6 +19,16 @@ export function relativeTime(ts: number, now = Date.now()): string {
   return d.toLocaleDateString(dateLocale, { day: 'numeric', month: 'short' });
 }
 
+/** When a message was written, for its corner: the time today, with the date before that; `full` for the tooltip. */
+export function messageTime(ts: number, now = Date.now()): { short: string; full: string } {
+  const { dateLocale } = t();
+  const d = new Date(ts);
+  const time = d.toLocaleTimeString(dateLocale, { hour: '2-digit', minute: '2-digit' });
+  const today = d.toDateString() === new Date(now).toDateString();
+  const short = today ? time : `${d.toLocaleDateString(dateLocale, { month: 'numeric', day: 'numeric' })} ${time}`;
+  return { short, full: d.toLocaleString(dateLocale) };
+}
+
 /** A window whose reset time has passed is effectively empty again. */
 export function liveWindow(w?: LimitWindow | null): LimitWindow | undefined {
   if (!w) return undefined;

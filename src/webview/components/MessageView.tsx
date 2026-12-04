@@ -14,7 +14,7 @@ import {
   messageText,
 } from '../../core/types';
 import { t } from '../../i18n';
-import { AGENT_SHORT, cx, formatDuration, formatTokens, isFileTool, toolIcon } from '../util';
+import { AGENT_SHORT, cx, formatDuration, formatTokens, isFileTool, messageTime, toolIcon } from '../util';
 import { post } from '../vscode';
 import { Markdown } from './Markdown';
 
@@ -57,10 +57,25 @@ export function MessageView({ message, busy, canReview, outOfQuota }: Props) {
 function UserMessage({ message }: { message: ChatMessage }) {
   return (
     <div className="msg user">
-      <div className="bubble">
-        <Markdown text={messageText(message)} />
+      <div className="msg-body user-body">
+        <div className="msg-head user-head">
+          <MessageTime ts={message.createdAt} />
+        </div>
+        <div className="bubble">
+          <Markdown text={messageText(message)} />
+        </div>
       </div>
     </div>
+  );
+}
+
+/** The message's own time in its top right corner; the date and seconds in the tooltip. */
+function MessageTime({ ts }: { ts: number }) {
+  const { short, full } = messageTime(ts);
+  return (
+    <time className="msg-time" dateTime={new Date(ts).toISOString()} title={full}>
+      {short}
+    </time>
   );
 }
 
@@ -87,6 +102,7 @@ function AgentMessage({ message: m, busy, canReview, outOfQuota }: Props) {
           <span className="msg-name">{agent ? AGENT_LABELS[agent] : s.router}</span>
           {kindLabel && <span className="kind-badge">{kindLabel}</span>}
           {m.route && <RouteChip route={m.route} />}
+          <MessageTime ts={m.createdAt} />
         </div>
         {m.subtitle && <div className="msg-subtitle">{m.subtitle}</div>}
 
