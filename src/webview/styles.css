@@ -442,7 +442,17 @@ textarea:focus-visible {
 }
 
 .msg.user .user-head {
+  min-height: 18px;
   font-weight: 600;
+}
+
+.msg-time {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: normal;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .msg.user .markdown > :first-child {
