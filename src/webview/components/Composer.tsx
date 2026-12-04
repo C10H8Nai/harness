@@ -419,6 +419,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
                     role="menuitemradio"
                     aria-checked={(k === 'priority') === ahead}
                     className={cx('picker-option', (k === 'priority') === ahead && 'selected')}
+                    // While attachments are still coming in, nothing can be sent: the mode isn't picked either.
+                    disabled={attaching > 0}
                     onClick={() => pick(k === 'priority')}
                   >
                     <i className={cx('codicon', (k === 'priority') === ahead ? 'codicon-check' : 'codicon-blank')} />

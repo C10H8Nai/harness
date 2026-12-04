@@ -145,9 +145,11 @@ export const zhTW: Strings = {
     send: '送出（Enter）',
     sendMenu: '送出方式',
     sendModes: {
-      normal: { label: '送出', title: '有人在忙就排到本頁隊尾', key: 'Enter' },
-      priority: { label: '插隊送出', title: '點名的人空閒：立刻唯讀回答；在忙：排到本頁隊首', key: 'Alt+Enter' },
+      normal: { label: '送出', title: '有人在忙就排到本頁隊尾' },
+      priority: { label: '插隊送出', title: '點名的人空閒：立刻唯讀回答；在忙：排到本頁隊首' },
     },
+    sendAheadNow: '插隊送出（Enter）；Alt+Enter 一般送出',
+    queuedAhead: '改成插隊送出',
     ahead: '插隊',
     aheadNext: '本輪結束後接著跑',
     aheadRouting: '正在決定由誰回答…',
