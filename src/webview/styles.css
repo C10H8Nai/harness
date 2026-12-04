@@ -1497,8 +1497,13 @@ kbd {
   align-items: center;
 }
 
-.send-split .send-menu .picker-option:disabled {
-  opacity: 0.55;
+/* Send ahead is the mode (P01S04 D4): the button says so. */
+.send-button.ahead:not(:disabled) {
+  background: var(--accent);
+}
+
+.send-button.ahead:disabled {
+  color: var(--accent);
 }
 
 .send-key {

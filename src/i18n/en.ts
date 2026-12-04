@@ -149,9 +149,11 @@ export const en = {
     send: 'Send (Enter)',
     sendMenu: 'Send options',
     sendModes: {
-      normal: { label: 'Send', title: 'If someone is busy, it waits at the end of this chat’s queue', key: 'Enter' },
-      priority: { label: 'Send ahead', title: 'An idle recipient answers now, read-only; a busy one gets it first, right after this turn', key: 'Alt+Enter' },
+      normal: { label: 'Send', title: 'If someone is busy, it waits at the end of this chat’s queue' },
+      priority: { label: 'Send ahead', title: 'An idle recipient answers now, read-only; a busy one gets it first, right after this turn' },
     },
+    sendAheadNow: 'Send ahead (Enter). Alt+Enter sends the usual way',
+    queuedAhead: 'Send this one ahead',
     ahead: 'Ahead',
     aheadNext: 'runs right after this turn',
     aheadRouting: 'choosing who answers…',

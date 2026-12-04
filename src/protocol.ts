@@ -22,6 +22,8 @@ export type ToHost =
   | { type: 'unqueue'; index: number }
   /** Brainstorm mode's access picker writes the `harness.brainstorm.autonomy` setting. */
   | { type: 'discussionAutonomy'; autonomy: Autonomy }
+  /** A queued message sent ahead after all (P01S04 D5): same rules as "Send ahead". */
+  | { type: 'sendQueued'; id: string }
   /** The draft a restored panel's note was about is gone (sent or cleared): drop the note for this view. */
   | { type: 'dropChatMissing' }
   /** The CEO says the agent has quota again (renewed or upgraded plan). */

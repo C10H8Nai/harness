@@ -434,3 +434,84 @@ test('priority (review 5): other runs still see finished replies only', async ()
   release();
   await until(() => !a.orch.running, 'done');
 });
+
+// ---------- A queued message sent ahead after all (P01S04 D5) ----------
+
+test('priority (D5): a queued message sent ahead follows the same rules; the others keep their order', async () => {
+  const t = team();
+  const a = t.chat({ ...PREFS, agents: ['claude', 'codex'] });
+  const release = t.hold('claude');
+  void send(a, '@claude long work');
+  await until(() => t.worked().includes('claude'), 'Claude at work');
+  await send(a, '@codex X');
+  await send(a, '@claude Y');
+  await send(a, 'Z: debug the failing test');
+  await send(a, '@claude V');
+  await send(a, '@codex W', true); // idle Codex: answered aside, never queued
+  assert.deepEqual(texts(a), ['@codex X', '@claude Y', 'Z: debug the failing test', '@claude V']);
+  const ahead = (text: string) => a.run({ type: 'sendQueued', id: a.queue.find((q) => q.text === text)!.id });
+
+  await ahead('@codex X');
+  assert.deepEqual(texts(a), ['@claude Y', 'Z: debug the failing test', '@claude V'], 'X left the queue');
+  const x = t.runs.filter((r) => r.agent === 'codex').at(-1)!;
+  assert.match(x.prompt, /@codex X/);
+  assert.equal(x.autonomy, 'readonly', 'Codex is idle: answered aside');
+
+  await ahead('@claude Y');
+  assert.deepEqual(
+    a.queue.map((q) => [q.text, q.priority ?? false, q.to]),
+    [
+      ['@claude Y', true, ['claude']],
+      ['Z: debug the failing test', false, undefined],
+      ['@claude V', false, undefined],
+    ],
+    'Claude is busy: Y first in line',
+  );
+  await ahead('@claude Y');
+  assert.deepEqual(texts(a), ['@claude Y', 'Z: debug the failing test', '@claude V'], 'already ahead: nothing changes');
+
+  // No mention: the router picks (code work: Codex, idle), who answers it once, aside.
+  const codex = t.runs.filter((r) => r.agent === 'codex').length;
+  await ahead('Z: debug the failing test');
+  const z = t.runs.filter((r) => r.agent === 'codex');
+  assert.equal(z.length, codex + 1);
+  assert.match(z.at(-1)!.prompt, /Z: debug the failing test/);
+  assert.equal(z.at(-1)!.autonomy, 'readonly');
+  assert.deepEqual(texts(a), ['@claude Y', '@claude V'], 'the others keep their order');
+
+  const before = t.worked().length;
+  release();
+  await until(() => !a.orch.running && !a.queue.length, 'the queue ran');
+  assert.deepEqual(t.worked().slice(before), ['claude', 'claude'], 'Y right after the turn, then V');
+  assert.ok(!t.runs.slice(-2).some((r) => /Z: debug/.test(r.prompt.split('---').at(-1)!)), 'Z only once');
+});
+
+test('priority (D5): the arrow acts on the message it sits on, even if the queue moved meanwhile', async () => {
+  const t = team();
+  const a = t.chat({ ...PREFS, agents: ['claude', 'codex'] });
+  const release = t.hold('claude');
+  void send(a, '@claude long work');
+  await until(() => t.worked().includes('claude'), 'Claude at work');
+  await send(a, '@codex A');
+  await send(a, '@codex B');
+  await send(a, '@codex C');
+  const [, b] = a.queue; // what the view shows: A, B, C
+  const holdCodex = t.hold('codex');
+  release();
+  await until(() => t.worked().filter((x) => x === 'codex').length === 1, 'A left the queue and runs');
+  assert.deepEqual(texts(a), ['@codex B', '@codex C']);
+  await a.run({ type: 'sendQueued', id: b.id }); // the click on B's arrow, rendered before A left
+  assert.deepEqual(
+    a.queue.map((q) => [q.text, q.priority ?? false]),
+    [
+      ['@codex B', true],
+      ['@codex C', false],
+    ],
+    'B, the one clicked, goes first (Codex is busy with A)',
+  );
+  const gone = a.queue[1].id;
+  holdCodex();
+  await until(() => !a.orch.running && !a.queue.length, 'the queue ran');
+  await a.run({ type: 'sendQueued', id: gone });
+  assert.equal(t.worked().length, 4, 'a message no longer queued is left alone');
+});
