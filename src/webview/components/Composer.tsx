@@ -377,7 +377,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
           rows={1}
           placeholder={
             prefs.mode === 'auto'
-              ? c.autoPlaceholder(agents.filter((a) => a.installed && a.enabled).map((a) => `@${mentionLabel(a.id)}`))
+              ? c.autoPlaceholder(agents.filter(usable).map((a) => `@${mentionLabel(a.id)}`))
               : c.placeholders[prefs.mode]
           }
           onChange={(e) => {
