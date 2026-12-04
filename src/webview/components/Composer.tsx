@@ -438,21 +438,13 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
       </div>
 
       <div className="toolbar">
-        <div className="segmented" role="radiogroup" aria-label={c.mode}>
-          {MODES.map((m) => (
-            <button
-              key={m.id}
-              role="radio"
-              aria-checked={prefs.mode === m.id}
-              className={cx(prefs.mode === m.id && 'selected')}
-              title={c.modes[m.id].title}
-              onClick={() => onPrefs({ ...prefs, mode: m.id })}
-            >
-              <i className={`codicon codicon-${m.icon}`} />
-              {c.modes[m.id].label}
-            </button>
-          ))}
-        </div>
+        <Picker
+          icon={(MODES.find((m) => m.id === prefs.mode) ?? MODES[0]).icon}
+          value={prefs.mode}
+          options={MODES.map((m) => ({ id: m.id, ...c.modes[m.id] }))}
+          onChange={(mode) => onPrefs({ ...prefs, mode })}
+          label={c.mode}
+        />
         {prefs.mode !== 'brainstorm' && (
           <button
             className={cx('picker-button', 'toggle', prefs.autopilot && 'on')}
