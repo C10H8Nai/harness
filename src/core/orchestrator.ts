@@ -83,6 +83,11 @@ interface DispatchOpts {
   prompt?: string;
   /** If the agent runs out of quota, a colleague (not one of `exclude`) takes the run over. */
   failover?: { prefs: Prefs; exclude?: AgentId[] };
+  /**
+   * A side question (P01S04): a CLI session of its own, neither resumed nor kept, so it can't clash with the agent's
+   * session in this chat. It is shown the chat so far, the agent's own replies included.
+   */
+  side?: boolean;
 }
 
 /** Kinds of work that change the project: whoever takes over checks what the first agent already did. */
@@ -139,6 +144,8 @@ export function newConversation(): Conversation {
 export class Orchestrator {
   conversation: Conversation = newConversation();
   private controllers = new Map<AbortController, string | undefined>();
+  /** Side questions being answered (P01S04), by agent: a handoff to one of them waits for the answer. */
+  private sideRuns = new Map<AgentId, Promise<ChatMessage>>();
 
   constructor(private readonly deps: OrchestratorDeps) {}
 
@@ -146,9 +153,10 @@ export class Orchestrator {
     return this.controllers.size > 0;
   }
 
-  busyAgents(): Set<AgentId> {
+  /** Agents with a run in progress. `sides`: false leaves out those only answering a side question (P01S04). */
+  busyAgents(sides = true): Set<AgentId> {
     const busy = new Set<AgentId>();
-    for (const m of this.conversation.messages) if (m.agent && (m.status === 'streaming' || m.status === 'routing')) busy.add(m.agent);
+    for (const m of this.conversation.messages) if (m.agent && (m.status === 'streaming' || m.status === 'routing') && (sides || !m.side)) busy.add(m.agent);
     return busy;
   }
 
@@ -173,7 +181,8 @@ export class Orchestrator {
 
   // ---------- Entry points ----------
 
-  async send(text: string, prefs: Prefs): Promise<void> {
+  /** `to`: a message sent ahead (P01S04) goes to these agents, those of them still in the chat, and to no one else. */
+  async send(text: string, prefs: Prefs, to?: AgentId[]): Promise<void> {
     const conv = this.conversation;
     const user = this.add({ role: 'user', parts: [{ type: 'text', text }], status: 'done' });
     if (conv.messages.filter((m) => m.role === 'user').length === 1) conv.title = truncate(text.replace(/\s+/g, ' ').trim(), 60);
@@ -186,24 +195,22 @@ export class Orchestrator {
     }
 
     const mentions = parseMentions(text);
-    const mentioned = mentions.agents.filter((a) => available.includes(a));
-    const leftOut = this.deps.excluded?.() ?? [];
-    const outsiders = mentions.agents.filter((a) => leftOut.includes(a));
-    const missing = mentions.agents.filter((a) => !available.includes(a) && !leftOut.includes(a));
-    if (outsiders.length) this.notice(t().notices.notMember(labels(outsiders)), user.id);
-    if (missing.length) this.notice(t().notices.unavailable(labels(missing)), user.id);
+    const mentioned = (to ?? mentions.agents).filter((a) => available.includes(a));
+    // Recipients chosen when the message was sent ahead may have left since: they are named like the mentions.
+    const outsiders = this.mentionNotices(to ? AGENT_IDS.filter((a) => to.includes(a) || mentions.agents.includes(a)) : mentions.agents, user.id);
     // Calling an agent the chat left out doesn't hand the message to someone else.
-    if (outsiders.length && !mentioned.length && !mentions.all) return this.settle();
+    if ((outsiders && !mentioned.length && !mentions.all) || (to && !mentioned.length)) return this.settle();
 
     const ctx = this.routeContext(prefs, userIdx);
     const base = { contextUntil: userIdx - 1, seenAfter: userIdx, replyTo: user.id };
 
     try {
-      if (prefs.mode === 'brainstorm' || mentions.all) {
+      // A message sent ahead keeps to its recipients: left with one of them, it is that one's question.
+      if ((prefs.mode === 'brainstorm' || mentions.all) && (!to || mentioned.length >= 2)) {
         const team = mentioned.length >= 2 ? mentioned : this.healthy(available, user.id);
-        await this.brainstorm(text, user, team, prefs);
+        await this.brainstorm(text, user, team, prefs, to && team);
       } else if (prefs.mode === 'team' && mentioned.length !== 1 && available.length >= 2) {
-        await this.teamwork(text, user, mentioned.length >= 2 ? mentioned : this.healthy(available, user.id), prefs);
+        await this.teamwork(text, user, mentioned.length >= 2 ? mentioned : this.healthy(available, user.id), prefs, undefined, !!to);
       } else if (mentioned.length) {
         const answers = await Promise.all(
           mentioned.map((agent) =>
@@ -236,6 +243,53 @@ export class Orchestrator {
         if (team) await this.teamwork(text, user, this.healthy(this.deps.available()), prefs, { placeholder, route });
         else await this.relay([await this.dispatch({ ...base, route, task: ceoTask(text, false), kind: 'answer', message: placeholder, failover: { prefs } })], prefs);
       }
+    } finally {
+      this.settle();
+    }
+  }
+
+  /**
+   * Whom a message sent ahead goes to (P01S04): the members it names, or the one the router picks; never a team plan.
+   * `one`: it is for a single agent, who may answer it aside. One, several or everyone is read from the message as
+   * written, before those outside the chat drop out. Undefined when nobody: it names only agents this chat can't use
+   * (the message is posted with the reason, nobody starts), or the chat was stopped or replaced while routing.
+   */
+  async recipients(text: string, prefs: Prefs): Promise<{ to: AgentId[]; one: boolean } | undefined> {
+    const conv = this.conversation;
+    const available = this.deps.available();
+    const mentions = parseMentions(text);
+    const named = mentions.all ? available : mentions.agents.filter((a) => available.includes(a));
+    if (named.length) return { to: named, one: !mentions.all && mentions.agents.length === 1 };
+    const refuse = (why: (anchor: string) => void) => {
+      why(this.add({ role: 'user', parts: [{ type: 'text', text }], status: 'done' }).id);
+      return undefined;
+    };
+    if (!available.length) return refuse((anchor) => this.notice(t().notices.noAgents, anchor));
+    if (mentions.agents.length) return refuse((anchor) => this.mentionNotices(mentions.agents, anchor));
+    const ac = this.track();
+    try {
+      const ctx = this.routeContext(prefs, conv.messages.length);
+      const { route } = await this.deps.router.route(text, ctx, ac.signal, () => ({ ...ctx, available: this.deps.available() }));
+      return ac.signal.aborted || this.conversation !== conv ? undefined : { to: [route.agent], one: true };
+    } catch (e) {
+      return ac.signal.aborted || this.conversation !== conv ? undefined : refuse((anchor) => this.notice(errorText(e), anchor));
+    } finally {
+      this.controllers.delete(ac);
+    }
+  }
+
+  /**
+   * A side question (P01S04): an idle member answers now, next to the work going on in this chat. Read-only whatever
+   * the chat allows, in a CLI session of its own, and nobody its answer mentions takes the turn.
+   */
+  async ask(text: string, prefs: Prefs, agent: AgentId): Promise<void> {
+    const user = this.add({ role: 'user', parts: [{ type: 'text', text }], status: 'done' });
+    const userIdx = this.conversation.messages.indexOf(user);
+    this.mentionNotices(parseMentions(text).agents, user.id);
+    const route = this.deps.router.forAgent(agent, text, { ...this.routeContext(prefs, userIdx), autonomy: 'readonly' });
+    route.reason = t().reasons.side;
+    try {
+      await this.side(agent, this.dispatch({ route, task: ceoTask(text, false), kind: 'answer', replyTo: user.id, contextUntil: userIdx - 1, seenAfter: userIdx, side: true }));
     } finally {
       this.settle();
     }
@@ -348,6 +402,7 @@ export class Orchestrator {
     if (target.route && (target.kind === 'brainstorm' || target.kind === 'debate' || target.kind === 'review' || target.kind === 'report')) {
       route.autonomy = target.route.autonomy;
     }
+    if (target.side) route.autonomy = 'readonly';
     const last = this.conversation.messages.length - 1;
     const instruction = from && WORK_KINDS.has(target.kind) ? prompts().takeover(AGENT_LABELS[from]) : stronger ? prompts().stronger : prompts().retry;
     const brief = target.prompt ?? (question ? prompts().taskQuote(messageText(question)) : '');
@@ -358,7 +413,7 @@ export class Orchestrator {
       else if (planTask.model && !prefs.models?.[agent]) route.model = planTask.model;
     }
     try {
-      const msg = await this.dispatch({
+      const run = this.dispatch({
         route,
         kind: target.kind ?? 'answer',
         replyTo: target.replyTo,
@@ -371,13 +426,15 @@ export class Orchestrator {
         contextUntil: last,
         seenAfter: last,
         task: [instruction, brief].join('\n'),
+        side: target.side,
       });
+      const msg = await (target.side ? this.side(agent, run) : run);
       if (planTask) {
         planTask.messageId = msg.id;
         planTask.status = taskStatus(msg);
       }
       if (msg.kind === 'report') this.takePlan(msg, { ...ctx, available: this.deps.available() });
-      else await this.relay([msg], prefs);
+      else if (!msg.side) await this.relay([msg], prefs);
     } finally {
       this.settle();
     }
@@ -420,7 +477,8 @@ export class Orchestrator {
 
   // ---------- Modes ----------
 
-  private async brainstorm(text: string, user: ChatMessage, team: AgentId[], prefs: Prefs): Promise<void> {
+  /** `scope`: a message sent ahead (P01S04) — the summary stays with its recipients. */
+  private async brainstorm(text: string, user: ChatMessage, team: AgentId[], prefs: Prefs, scope?: AgentId[]): Promise<void> {
     const round = randomUUID();
     const userIdx = this.conversation.messages.indexOf(user);
     const ctx = this.routeContext(prefs, userIdx);
@@ -440,14 +498,16 @@ export class Orchestrator {
         }),
       ),
     );
-    await this.synthesize(round, user, answers, prefs);
+    await this.synthesize(round, user, answers, prefs, scope);
   }
 
-  private async synthesize(round: string, question: ChatMessage, answers: ChatMessage[], prefs: Prefs): Promise<void> {
+  /** `scope`: the moderator, and whoever takes over from them, come from these agents (still in the chat). */
+  private async synthesize(round: string, question: ChatMessage, answers: ChatMessage[], prefs: Prefs, scope?: AgentId[]): Promise<void> {
     const ok = answers.filter((m) => m.status === 'done' && messageText(m));
     if (ok.length < 2) return;
     const ctx = this.routeContext(prefs, this.conversation.messages.length);
-    const moderator = this.deps.router.pickAgent({ domain: 'planning' }, { ...ctx, busy: new Set() });
+    const pool = scope ? ctx.available.filter((a) => scope.includes(a)) : ctx.available;
+    const moderator = this.deps.router.pickAgent({ domain: 'planning' }, { ...ctx, available: pool, busy: new Set() });
     if (!moderator) return;
     const tier = discussionTier(messageText(question), prefs.profile);
     const last = this.conversation.messages.length - 1;
@@ -459,7 +519,7 @@ export class Orchestrator {
       contextUntil: last,
       seenAfter: last,
       ephemeral: true,
-      failover: { prefs },
+      failover: { prefs, ...(scope && { exclude: AGENT_IDS.filter((a) => !scope.includes(a)) }) },
       task: prompts().synthesis(
         messageText(question),
         ok.map((m) => `\n### ${AGENT_LABELS[m.agent!]}\n${truncate(messageText(m), 6000)}`).join('\n'),
@@ -478,6 +538,8 @@ export class Orchestrator {
     team: AgentId[],
     prefs: Prefs,
     routed?: { placeholder: ChatMessage; route: RouteInfo },
+    /** A message sent ahead (P01S04): whoever takes the plan over comes from `team` too. */
+    scoped = false,
   ): Promise<void> {
     const userIdx = this.conversation.messages.indexOf(user);
     const ctx = { ...this.routeContext(prefs, userIdx), available: team };
@@ -501,7 +563,7 @@ export class Orchestrator {
       seenAfter: userIdx,
       task: prompts().lead(text, this.deps.router.roster(ctx)),
       message: routed?.placeholder,
-      failover: { prefs },
+      failover: { prefs, ...(scoped && { exclude: AGENT_IDS.filter((a) => !team.includes(a)) }) },
     });
     const tasks = this.takePlan(plan, this.stillIn(ctx));
     // A colleague may have taken the plan over from a lead out of quota.
@@ -731,6 +793,9 @@ export class Orchestrator {
         const waiting = [...asks].map(([agent, from]) => notices.calledBy(AGENT_LABELS[agent], senders(from))).join(', ');
         const anchor = replies[replies.length - 1].id;
         if (round >= max) return this.notice(notices.handoffLimit(max, waiting), anchor);
+        // Called while answering a side question: the turn passes to them once that answer is done.
+        await Promise.all([...asks.keys()].map((agent) => this.sideRuns.get(agent)));
+        if (ac.signal.aborted) return;
         if (this.deps.hasQueued()) return this.notice(notices.handoffDeferred(waiting), anchor);
         replies = await Promise.all([...asks].map(([agent, from]) => this.handoff(agent, from, prefs)));
       }
@@ -744,7 +809,7 @@ export class Orchestrator {
     const msgs = this.conversation.messages;
     const available = this.deps.available();
     const leftOut = this.deps.excluded?.() ?? [];
-    const busy = this.busyAgents();
+    const busy = this.busyAgents(false);
     const asks = new Map<AgentId, ChatMessage[]>();
     const skipped = new Set<AgentId>();
     for (const m of replies) {
@@ -810,6 +875,7 @@ export class Orchestrator {
       goal: o.goal,
       iteration: o.iteration,
       prompt: o.prompt,
+      side: o.side,
       status: 'streaming' as const,
       createdAt: Date.now(),
     });
@@ -817,9 +883,9 @@ export class Orchestrator {
 
     const ac = this.track(msg.id);
     try {
-      let session = o.ephemeral ? undefined : conv.sessions[route.agent];
+      let session = o.ephemeral || o.side ? undefined : conv.sessions[route.agent];
       for (let attempt = 0; attempt < 2; attempt++) {
-        const context = o.ephemeral ? '' : this.contextFor(route.agent, session?.seen ?? -1, o.contextUntil, o.excludeIds ?? []);
+        const context = o.ephemeral ? '' : this.contextFor(route.agent, session?.seen ?? -1, o.contextUntil, o.excludeIds ?? [], o.side);
         const prompt = context ? `${context}\n\n---\n\n${o.task}` : o.task;
         const outcome = await this.deps.adapters[route.agent].run(
           {
@@ -844,7 +910,7 @@ export class Orchestrator {
           continue;
         }
 
-        if (outcome.sessionId && !o.ephemeral) {
+        if (outcome.sessionId && !o.ephemeral && !o.side) {
           conv.sessions[route.agent] = { id: outcome.sessionId, seen: Math.max(session?.seen ?? -1, o.seenAfter) };
         }
         if (outcome.usage) msg.usage = outcome.usage;
@@ -978,17 +1044,21 @@ export class Orchestrator {
     this.deps.onChange();
   }
 
-  /** Chat messages this agent hasn't seen yet, as a compact transcript. */
-  private contextFor(agent: AgentId, seen: number, until: number, exclude: string[]): string {
+  /**
+   * Chat messages this agent hasn't seen yet, as a compact transcript. `side`: for a side question's session of its
+   * own — the agent's replies too, and what the replies still running have shown so far.
+   */
+  private contextFor(agent: AgentId, seen: number, until: number, exclude: string[], side = false): string {
     const msgs = this.conversation.messages;
     const lines: string[] = [];
     let budget = CONTEXT_CHAR_BUDGET;
     for (let i = Math.min(until, msgs.length - 1); i > seen && budget > 0; i--) {
       const m = msgs[i];
-      if (exclude.includes(m.id) || m.role === 'system' || m.status !== 'done') continue;
-      // The agent's own replies already live in its native session (synthesis runs are ephemeral, so keep those).
-      if (m.agent === agent && m.kind !== 'synthesis') continue;
-      const entry = formatForContext(m);
+      const live = side && m.status === 'streaming';
+      if (exclude.includes(m.id) || m.role === 'system' || (m.status !== 'done' && !live)) continue;
+      // The agent's own replies already live in its native session (synthesis runs and side questions don't, so keep those).
+      if (m.agent === agent && m.kind !== 'synthesis' && !m.side && !side) continue;
+      const entry = formatForContext(m, live);
       if (!entry) continue;
       budget -= entry.length;
       lines.unshift(entry);
@@ -1037,6 +1107,26 @@ export class Orchestrator {
 
   private notice(text: string, replyTo?: string): void {
     this.add({ role: 'system', kind: 'notice', parts: [{ type: 'text', text }], status: 'done', replyTo });
+  }
+
+  /** Keeps track of a side question's run until it ends, so a handoff to its agent can wait for it. */
+  private side(agent: AgentId, run: Promise<ChatMessage>): Promise<ChatMessage> {
+    const tracked: Promise<ChatMessage> = run.finally(() => {
+      if (this.sideRuns.get(agent) === tracked) this.sideRuns.delete(agent);
+    });
+    this.sideRuns.set(agent, tracked);
+    return tracked;
+  }
+
+  /** Notices under `anchor` about the named agents this chat can't use. True when some of them are left out of it. */
+  private mentionNotices(named: AgentId[], anchor: string): boolean {
+    const available = this.deps.available();
+    const leftOut = this.deps.excluded?.() ?? [];
+    const outsiders = named.filter((a) => leftOut.includes(a));
+    const missing = named.filter((a) => !available.includes(a) && !leftOut.includes(a));
+    if (outsiders.length) this.notice(t().notices.notMember(labels(outsiders)), anchor);
+    if (missing.length) this.notice(t().notices.unavailable(labels(missing)), anchor);
+    return outsiders.length > 0;
   }
 
   /** Why the agent asked for can't run in this chat: left out of its members, or unavailable altogether. */
@@ -1148,7 +1238,8 @@ function clampTier(tier: Tier, min: Tier, max: Tier): Tier {
   return order[i];
 }
 
-function formatForContext(m: ChatMessage): string {
+/** `live`: still running — what it has shown so far. */
+function formatForContext(m: ChatMessage, live = false): string {
   const c = prompts().context;
   const label = AGENT_LABELS[m.agent!];
   const who =
@@ -1167,7 +1258,7 @@ function formatForContext(m: ChatMessage): string {
   const actions = edits.length ? c.edited([...new Set(edits)].slice(0, 12).join(', ')) : '';
   if (!text && !actions) return '';
   const body = text.length > PER_MESSAGE_CHARS ? `${text.slice(0, PER_MESSAGE_CHARS)}${c.truncated}` : text;
-  return `[${who}]: ${body}${actions}\n`;
+  return `[${who}${live ? c.live : ''}]: ${body}${actions}\n`;
 }
 
 function planForContext(m: ChatMessage): string {

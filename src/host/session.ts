@@ -1,16 +1,19 @@
 import type * as vscode from 'vscode';
 import { chatMembers, withValidMembers } from '../core/members';
 import { newConversation, Orchestrator, type OrchestratorDeps } from '../core/orchestrator';
-import type { Conversation, Prefs } from '../core/types';
+import type { AgentId, Conversation, Prefs } from '../core/types';
 import type { ToHost } from '../protocol';
 import type { ConversationStore } from './store';
 
 type RunRequest = Extract<ToHost, { type: 'send' | 'stop' | 'review' | 'fix' | 'rerun' | 'debate' | 'continueTeam' | 'unqueue' }>;
 export type SharedDeps = Omit<OrchestratorDeps, 'onChange' | 'onRunStart' | 'onSettled' | 'hasQueued'>;
+type SendRequest = Extract<RunRequest, { type: 'send' }>;
+/** A queued message. One sent ahead (P01S04) keeps the recipients chosen for it (none yet while the router chooses). */
+type Queued = SendRequest & { to?: AgentId[] };
 
 export class ChatSession {
   readonly orch: Orchestrator;
-  readonly queue: Extract<RunRequest, { type: 'send' }>[] = [];
+  readonly queue: Queued[] = [];
   panel?: vscode.WebviewPanel;
   webview?: vscode.Webview;
   chatMissing = false;
@@ -56,6 +59,7 @@ export class ChatSession {
       case 'send':
         this.setPrefs(m.prefs);
         if (!m.text.trim()) return;
+        if (this.orch.running && m.priority) return this.sendAhead(m);
         if (this.orch.running) {
           this.queue.push(m);
           return this.changed();
@@ -88,11 +92,42 @@ export class ChatSession {
     clearTimeout(this.saveTimer);
     this.pendingSave = conv;
     this.saveTimer = setTimeout(() => void this.flush().then(this.historyChanged), 300);
-    if (!this.orch.running && this.queue.length) {
-      const next = this.queue.shift()!;
-      void this.orch.send(next.text, next.prefs);
-    }
+    this.next();
     this.changed();
+  }
+
+  /**
+   * "Send ahead" while this chat is busy (P01S04): a single idle recipient answers at once, read-only, next to the
+   * running work; a busy one, or several, get the message first once the current turn ends. Other chats are untouched.
+   */
+  private async sendAhead(m: SendRequest): Promise<void> {
+    const item: Queued = { ...m };
+    // After the messages sent ahead before it, before the ordinary ones.
+    this.queue.splice(this.queue.filter((q) => q.priority).length, 0, item);
+    this.changed();
+    const r = await this.orch.recipients(m.text, m.prefs);
+    // Removed from the queue, stopped, or another chat loaded while the router was choosing: what waits behind it may go.
+    if (!this.queue.includes(item)) {
+      this.next();
+      return this.changed();
+    }
+    if (r?.one && this.orch.running && !this.orch.busyAgents().has(r.to[0])) {
+      this.queue.splice(this.queue.indexOf(item), 1);
+      this.changed();
+      return this.orch.ask(m.text, m.prefs, r.to[0]);
+    }
+    if (r) item.to = r.to;
+    else this.queue.splice(this.queue.indexOf(item), 1);
+    this.next();
+    this.changed();
+  }
+
+  /** Starts the next queued message once the chat is free; one sent ahead still waiting for the router holds the line. */
+  private next(): void {
+    const next = this.queue[0];
+    if (this.orch.running || !next || (next.priority && !next.to)) return;
+    this.queue.shift();
+    void this.orch.send(next.text, next.prefs, next.to);
   }
 
   flush(): Promise<void> {

@@ -118,6 +118,14 @@ export const en = {
     stopAll: 'Stop everyone (Esc)',
     queue: 'Add to the queue (Enter)',
     send: 'Send (Enter)',
+    sendMenu: 'Send options',
+    sendModes: {
+      normal: { label: 'Send', title: 'If someone is busy, it waits at the end of this chat’s queue', key: 'Enter' },
+      priority: { label: 'Send ahead', title: 'An idle recipient answers now, read-only; a busy one gets it first, right after this turn', key: 'Alt+Enter' },
+    },
+    ahead: 'Ahead',
+    aheadNext: 'runs right after this turn',
+    aheadRouting: 'choosing who answers…',
     mode: 'Mode',
     autopilot: 'Autopilot',
     autopilotOn:
@@ -266,6 +274,7 @@ export const en = {
     manual: 'chosen manually',
     continued: 'continuing the agent’s work',
     mention: 'by mention',
+    side: 'side question while the chat is busy: read-only',
     heuristic: 'text heuristics',
   },
 

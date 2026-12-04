@@ -477,7 +477,7 @@ export class Controller implements vscode.Disposable {
         models: this.modelChoices(id),
       })),
       running: session.orch.running,
-      queue: session.queue.map((q) => q.text),
+      queue: session.queue.map((q) => ({ text: q.text, ...(q.priority && { priority: true }), ...(q.to && { to: q.to }) })),
       prefs: session.prefs,
       workspace: vscode.workspace.workspaceFolders?.[0]?.name,
       trusted: vscode.workspace.isTrusted,

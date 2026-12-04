@@ -205,6 +205,8 @@ export interface ChatMessage {
   error?: string;
   /** The run failed because the agent's subscription quota is spent. */
   outOfQuota?: boolean;
+  /** A side question's answer (P01S04): read-only, in a CLI session of its own that is neither resumed nor kept. */
+  side?: boolean;
   createdAt: number;
   endedAt?: number;
 }
@@ -259,13 +261,22 @@ export interface TelegramView {
   window?: string;
 }
 
+/** A message waiting for its chat to be free. Those sent ahead (P01S04) come first and keep whom they are for. */
+export interface QueuedView {
+  text: string;
+  /** Sent ahead: it runs right after the current turn. */
+  priority?: boolean;
+  /** Whom it goes to; a message sent ahead without a mention has none while the router is choosing. */
+  to?: AgentId[];
+}
+
 export interface ViewState {
   conversation: Conversation;
   history: { id: string; title: string; updatedAt: number }[];
   agents: AgentView[];
   running: boolean;
-  /** Messages the CEO sent while the team was busy. */
-  queue: string[];
+  /** Messages the CEO sent while the team was busy, in the order they will run. */
+  queue: QueuedView[];
   prefs: Prefs;
   workspace?: string;
   /** False in VS Code's Restricted Mode: agents must not run until the folder is trusted. */

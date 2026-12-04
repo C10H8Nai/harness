@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
 import { usable } from '../../core/members';
 import { acceptDraft, chatMissingNote } from '../../core/restore';
-import type { AgentView, Autonomy, Mode, Prefs, Profile } from '../../core/types';
+import type { AgentView, Autonomy, Mode, Prefs, Profile, QueuedView } from '../../core/types';
 import { t } from '../../i18n';
 import { AGENT_SHORT, cx } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
@@ -17,7 +17,7 @@ interface Props {
   onPrefs: (p: Prefs) => void;
   agents: AgentView[];
   running: boolean;
-  queue: string[];
+  queue: QueuedView[];
   /** Restored after a reload without its chat: the draft was written for a chat that is gone. */
   chatMissing?: boolean;
   incomingDraft?: string;
@@ -45,6 +45,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   const note = chatMissingNote(keptNote, chatMissing, text);
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
   const [active, setActive] = useState(0);
+  const [sendMenu, setSendMenu] = useState(false);
+  const sendWrap = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
 
   useImperativeHandle(ref, () => ({
@@ -87,6 +89,18 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   }, [text]);
 
   useEffect(() => {
+    if (!sendMenu) return;
+    const onDown = (e: MouseEvent) => !sendWrap.current?.contains(e.target as Node) && setSendMenu(false);
+    const onKey = (e: globalThis.KeyboardEvent) => e.key === 'Escape' && setSendMenu(false);
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [sendMenu]);
+
+  useEffect(() => {
     const focus = () => area.current?.focus();
     window.addEventListener('focus', focus);
     focus();
@@ -125,12 +139,15 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     requestAnimationFrame(() => area.current?.setSelectionRange(pos, pos));
   };
 
-  const send = () => {
+  /** `priority`: "Send ahead" for this message only (P01S04): the composer keeps no such state. */
+  const send = (priority = false) => {
+    setSendMenu(false);
     if (!text.trim()) return;
-    post({ type: 'send', text: text.trim(), prefs });
+    post({ type: 'send', text: text.trim(), prefs, ...(priority && { priority: true }) });
     setText('');
     setMention(null);
   };
+  const nameOf = (id: string) => agents.find((a) => a.id === id)?.label ?? id;
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (mention && options.length) {
@@ -152,7 +169,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      send();
+      send(e.altKey);
     } else if (e.key === 'Escape' && running) {
       post({ type: 'stop' });
     }
@@ -164,9 +181,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
       {queue.length > 0 && (
         <div className="queue">
           {queue.map((q, i) => (
-            <div key={i} className="queue-item" title={q}>
-              <i className="codicon codicon-clock" />
-              <span>{q}</span>
+            <div key={i} className={cx('queue-item', q.priority && 'ahead')} title={q.text}>
+              {q.priority ? <b className="queue-badge">{c.ahead}</b> : <i className="codicon codicon-clock" />}
+              <span>{q.text}</span>
+              {q.priority && <em className="queue-when">{q.to ? `${q.to.map(nameOf).join(', ')} · ${c.aheadNext}` : c.aheadRouting}</em>}
               <button className="icon-button subtle" title={c.unqueue} onClick={() => post({ type: 'unqueue', index: i })}>
                 <i className="codicon codicon-close" />
               </button>
@@ -226,14 +244,32 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
               <i className="codicon codicon-debug-stop" />
             </button>
           )}
-          <button
-            className="send-button"
-            title={running ? c.queue : c.send}
-            disabled={!text.trim()}
-            onClick={send}
-          >
-            <i className={cx('codicon', running ? 'codicon-history' : 'codicon-send')} />
-          </button>
+          <div className={cx('send-split', sendMenu && 'open')} ref={sendWrap}>
+            <button
+              className="send-button"
+              title={running ? c.queue : c.send}
+              disabled={!text.trim()}
+              onClick={() => send()}
+            >
+              <i className={cx('codicon', running ? 'codicon-history' : 'codicon-send')} />
+            </button>
+            <button className="send-more" title={c.sendMenu} aria-haspopup="menu" aria-expanded={sendMenu} onClick={() => setSendMenu((v) => !v)}>
+              <i className="codicon codicon-chevron-down" />
+            </button>
+            {sendMenu && (
+              <div className="picker-menu send-menu" role="menu" aria-label={c.sendMenu}>
+                {(['normal', 'priority'] as const).map((k) => (
+                  <button key={k} role="menuitem" className="picker-option" disabled={!text.trim()} onClick={() => send(k === 'priority')}>
+                    <span>
+                      <span className="picker-option-label">{c.sendModes[k].label}</span>
+                      <span className="picker-option-desc">{c.sendModes[k].title}</span>
+                    </span>
+                    <kbd className="send-key">{c.sendModes[k].key}</kbd>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
