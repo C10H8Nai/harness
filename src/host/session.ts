@@ -1,5 +1,5 @@
 import type * as vscode from 'vscode';
-import { chatMembers, withValidMembers } from '../core/members';
+import { chatMembers, withValidMembers, withValidReviewer } from '../core/members';
 import { newConversation, Orchestrator, type OrchestratorDeps } from '../core/orchestrator';
 import type { ComposerDraft, Conversation, Prefs } from '../core/types';
 import type { ToHost } from '../protocol';
@@ -45,7 +45,7 @@ export class ChatSession {
   }
 
   setPrefs(value: Prefs): void {
-    const prefs = withValidMembers(value);
+    const prefs = withValidReviewer(withValidMembers(value));
     this.prefs = prefs;
     this.savePrefs(prefs);
     this.changed();
@@ -67,7 +67,7 @@ export class ChatSession {
       case 'unqueue':
         this.queue.splice(m.index, 1);
         return this.changed();
-      case 'review': return this.orch.review(m.id, this.prefs);
+      case 'review': return this.orch.review(m.id, this.prefs, m.reviewer);
       case 'fix': return this.orch.fix(m.id, this.prefs);
       case 'rerun': return this.orch.rerun(m.id, this.prefs, m.stronger);
       case 'debate': return this.orch.debate(m.round, this.prefs);

@@ -6,7 +6,7 @@ import { parsePlan, parseStatus, stripPlanBlock } from './plan';
 import { prompts } from './prompts';
 import type { Logger } from './proc';
 import { truncate } from './proc';
-import { exhaustedUntil, quotaError } from './quota';
+import { exhaustedUntil, quotaError, spentUntil } from './quota';
 import { type Router, bumpTier, effectiveUsage, heuristicAssessment, quotaPenalty, shiftTier, type RouteContext } from './router';
 import {
   AGENT_IDS,
@@ -87,6 +87,8 @@ interface DispatchOpts {
   prompt?: string;
   /** If the agent runs out of quota, a colleague (not one of `exclude`) takes the run over. */
   failover?: { prefs: Prefs; exclude?: AgentId[] };
+  /** A review by the reviewer the CEO picked: kept on the message so a retry stays with them. */
+  picked?: boolean;
 }
 
 /** Kinds of work that change the project: whoever takes over checks what the first agent already did. */
@@ -232,21 +234,27 @@ export class Orchestrator {
     }
   }
 
-  /** Another vendor's agent reviews an answer (read-only). */
-  async review(messageId: string, prefs: Prefs): Promise<void> {
+  /**
+   * An agent reviews an answer (read-only): the one the CEO picked, even the author, or else another vendor's agent.
+   * A picked reviewer that can't run now is reported on the answer, never swapped for someone else.
+   */
+  async review(messageId: string, prefs: Prefs, picked?: AgentId): Promise<void> {
     const target = this.find(messageId);
     if (!target?.agent) return;
     const ctx = this.routeContext(prefs, this.conversation.messages.length);
     const domain = target.route?.domain ?? 'code';
-    // Two members at least: a chat left with one doesn't review, even work by an author who has left it.
-    const reviewer = ctx.available.length >= 2 ? this.deps.router.pickAgent({ domain }, { ...ctx, busy: new Set() }, [target.agent]) : undefined;
+    if (picked && !this.reviewerReady(picked, ctx.available, target.id)) return this.settle();
+    // Automatic: two members at least, so a chat left with one doesn't review, even work by an author who has left it.
+    const reviewer = picked ?? (ctx.available.length >= 2 ? this.deps.router.pickAgent({ domain }, { ...ctx, busy: new Set() }, [target.agent]) : undefined);
     if (!reviewer) {
       this.notice(t().notices.reviewNeedsSecond, target.id);
       return this.settle();
     }
     const question = this.find(target.replyTo ?? '');
     const tier = clampTier(target.route?.tier ?? 'standard', discussionTier(question ? messageText(question) : '', prefs.profile), 'critical');
-    const route = this.deps.router.finish(reviewer, { ...heuristicAssessment(''), tier, domain, reason: t().reasons.review(agentName(target.agent)) }, { ...ctx, autonomy: 'readonly' }, 'system', true);
+    const own = reviewer === target.agent;
+    const reason = own ? t().reasons.reviewOwn : t().reasons.review(agentName(target.agent));
+    const route = this.deps.router.finish(reviewer, { ...heuristicAssessment(''), tier, domain, reason }, { ...ctx, autonomy: 'readonly' }, 'system', true);
     const last = this.conversation.messages.length - 1;
     try {
       const msg = await this.dispatch({
@@ -256,8 +264,8 @@ export class Orchestrator {
         contextUntil: last,
         seenAfter: last,
         excludeIds: [target.id],
-        task: reviewTask(target, question),
-        failover: { prefs, exclude: [target.agent] },
+        task: reviewTask(target, question, own),
+        ...(picked ? { picked: true } : { failover: { prefs, exclude: [target.agent] } }),
       });
       await this.relay([msg], prefs);
     } finally {
@@ -332,9 +340,11 @@ export class Orchestrator {
     const current = target.route?.tier ?? 'standard';
     const ctx = this.routeContext(prefs, this.conversation.messages.length);
     const domain = target.route?.domain ?? 'other';
+    if (target.picked && !this.reviewerReady(target.agent, ctx.available, target.id)) return this.settle();
     let agent = target.agent;
     let from: AgentId | undefined;
-    const personal = target.kind === 'brainstorm' || target.kind === 'debate' || target.kind === 'fix';
+    // A picked reviewer stays too: the CEO chose who reviews.
+    const personal = target.kind === 'brainstorm' || target.kind === 'debate' || target.kind === 'fix' || !!target.picked;
     if (!stronger && !personal && (this.exhausted(agent) || !ctx.available.includes(agent))) {
       // A review is never handed to the author of the work under review.
       const exclude = [agent, ...(target.kind === 'review' && question?.agent ? [question.agent] : [])];
@@ -356,7 +366,11 @@ export class Orchestrator {
     else if (target.route && (target.kind === 'review' || target.kind === 'report')) route.autonomy = target.route.autonomy;
     const last = this.conversation.messages.length - 1;
     const instruction = from && WORK_KINDS.has(target.kind) ? prompts().takeover(agentName(from)) : stronger ? prompts().stronger : prompts().retry;
-    const brief = target.prompt ?? (question ? prompts().taskQuote(messageText(question)) : '');
+    // A review is redone as a review: of the same answer, by whoever runs it now.
+    const reviewed = target.kind === 'review' && question?.agent ? question : undefined;
+    const brief = reviewed
+      ? reviewTask(reviewed, this.find(reviewed.replyTo ?? ''), agent === reviewed.agent)
+      : target.prompt ?? (question ? prompts().taskQuote(messageText(question)) : '');
     const planTask = target.taskId ? question?.plan?.find((t) => t.id === target.taskId) : undefined;
     if (planTask) {
       planTask.status = 'running';
@@ -374,6 +388,7 @@ export class Orchestrator {
         goal: target.goal,
         iteration: target.iteration,
         prompt: target.prompt,
+        picked: target.picked,
         contextUntil: last,
         seenAfter: last,
         task: [instruction, brief].join('\n'),
@@ -823,6 +838,7 @@ export class Orchestrator {
       goal: o.goal,
       iteration: o.iteration,
       prompt: o.prompt,
+      picked: o.picked,
       status: 'streaming' as const,
       createdAt: Date.now(),
     });
@@ -1065,6 +1081,18 @@ export class Orchestrator {
   }
 
   /** Why the agent asked for can't run in this chat: left out of its members, or unavailable altogether. */
+  /** Can the reviewer the CEO picked run now? If not, the reason goes on `anchor` and nobody else is asked. */
+  private reviewerReady(agent: AgentId, available: AgentId[], anchor: string): boolean {
+    if (!available.includes(agent)) {
+      this.cannotRun(agent, anchor);
+      return false;
+    }
+    const spent = spentUntil(this.deps.limits()[agent]);
+    if (spent === undefined) return true;
+    this.notice(t().notices.reviewerOutOfQuota(agentName(agent), formatReset(spent)), anchor);
+    return false;
+  }
+
   private cannotRun(agent: AgentId, anchor: string): void {
     const n = t().notices;
     this.notice((this.deps.excluded?.().includes(agent) ? n.notMember : n.unavailable)(agentName(agent)), anchor);
@@ -1131,17 +1159,14 @@ function addressedTo(text: string, agent: AgentId): string {
     .join('\n\n');
 }
 
-function reviewTask(target: ChatMessage, question?: ChatMessage): string {
+function reviewTask(target: ChatMessage, question: ChatMessage | undefined, own: boolean): string {
   const tools = target.parts
     .filter((p): p is ToolPart => p.type === 'tool')
     .slice(0, 30)
     .map((p) => `- ${p.name}${p.detail ? `: ${p.detail}` : ''}`);
-  return prompts().review(
-    agentName(target.agent!),
-    question ? truncate(messageText(question), 4000) : undefined,
-    truncate(messageText(target), 8000),
-    tools.join('\n'),
-  );
+  const task = question ? truncate(messageText(question), 4000) : undefined;
+  const answer = truncate(messageText(target), 8000);
+  return own ? prompts().reviewOwn(task, answer, tools.join('\n')) : prompts().review(agentName(target.agent!), task, answer, tools.join('\n'));
 }
 
 function reportTask(goal: string, tasks: PlanTask[], iteration: number, roster?: string): string {

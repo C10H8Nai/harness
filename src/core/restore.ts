@@ -1,4 +1,4 @@
-import { validMembers, withValidMembers } from './members';
+import { validMembers, withValidMembers, withValidReviewer } from './members';
 import { AGENT_IDS, type Prefs } from './types';
 
 /**
@@ -27,7 +27,7 @@ export function panelMemory(conversationId: string, hasMessages: boolean, prefs?
 export function readPanelMemory(state: unknown): PanelMemory {
   if (!state || typeof state !== 'object') return {};
   const { conversationId, newChat, prefs: saved } = state as Record<string, unknown>;
-  const prefs = saved && typeof saved === 'object' ? withValidMembers(saved as Partial<Prefs>) : saved;
+  const prefs = saved && typeof saved === 'object' ? withValidReviewer(withValidMembers(saved as Partial<Prefs>)) : saved;
   return {
     ...(typeof conversationId === 'string' && conversationId ? { conversationId } : {}),
     ...(validPrefs(prefs) && { prefs }),
@@ -44,7 +44,8 @@ function validPrefs(value: unknown): value is Prefs {
     && typeof p.autopilot === 'boolean'
     && (p.models === undefined || (p.models !== null && typeof p.models === 'object' && !Array.isArray(p.models)
       && Object.entries(p.models).every(([id, model]) => AGENT_IDS.some((agent) => agent === id) && typeof model === 'string')))
-    && (p.agents === undefined || validMembers(p.agents));
+    && (p.agents === undefined || validMembers(p.agents))
+    && (p.reviewer === undefined || AGENT_IDS.some((id) => id === p.reviewer));
 }
 
 export function acceptDraft(current: string, incoming?: string): string {

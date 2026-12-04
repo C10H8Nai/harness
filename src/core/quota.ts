@@ -72,6 +72,17 @@ export function localTime(now: Date, mon?: string, day?: string, hour?: string, 
   return Math.floor(d.getTime() / 1000);
 }
 
+/**
+ * When an agent with spent quota may work again (unix seconds): a run that hit the quota, or a window still at 100%.
+ * 0 when a full window doesn't say when it resets; undefined while there is quota left.
+ */
+export function spentUntil(l: AgentLimits | undefined, now = Date.now() / 1000): number | undefined {
+  const hit = exhaustedUntil(l, now);
+  if (hit) return hit;
+  const full = [l?.fiveHour, l?.weekly].filter((w) => w && w.usedPercent >= 100 && !(w.resetsAt && w.resetsAt < now));
+  return full.length ? Math.max(...full.map((w) => w!.resetsAt ?? 0)) : undefined;
+}
+
 /** When an agent whose run hit the quota may work again (unix seconds); undefined if it may now. */
 export function exhaustedUntil(l: AgentLimits | undefined, now = Date.now() / 1000): number | undefined {
   const until = l?.exhausted?.until;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { usable, withMembers } from '../core/members';
+import { pickReviewer, withMembers } from '../core/members';
 import { exhaustedUntil } from '../core/quota';
 import { agentName, setLooks } from '../core/appearance';
 import { panelMemory } from '../core/restore';
@@ -11,6 +11,7 @@ import { EmptyState } from './components/EmptyState';
 import { Header } from './components/Header';
 import { LookStyles } from './components/Looks';
 import { MessageView, RoundHeader } from './components/MessageView';
+import type { ReviewChoice } from './components/ReviewPicker';
 import { TrustNotice } from './components/TrustNotice';
 import { loadUiState, post, saveUiState } from './vscode';
 
@@ -115,7 +116,7 @@ export function App() {
   const { messages } = state.conversation;
   // The chat's members as picked here, before the host's next state confirms them.
   const agents = withMembers(state.agents, prefs);
-  const canReview = agents.filter(usable).length >= 2;
+  const review: ReviewChoice = { agents, reviewer: prefs.reviewer, pick: (reviewer) => updatePrefs(pickReviewer(prefs, reviewer)) };
   const outOfQuota = new Set(state.agents.filter((a) => exhaustedUntil(a.limits)).map((a) => a.id));
 
   return (
@@ -136,7 +137,7 @@ export function App() {
               return (
                 <div key={m.id} id={`msg-${m.id}`}>
                   {startsRound && <RoundHeader kind={m.kind!} agents={roundAgents} />}
-                  <MessageView message={m} busy={state.running || !state.trusted} canReview={canReview} outOfQuota={outOfQuota} />
+                  <MessageView message={m} busy={state.running || !state.trusted} review={review} outOfQuota={outOfQuota} />
                 </div>
               );
             })

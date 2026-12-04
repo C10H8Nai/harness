@@ -2068,6 +2068,46 @@ kbd {
   opacity: 0.6;
 }
 
+/* Review and its reviewer menu, among a message's actions. */
+.review-pick {
+  display: inline-flex;
+}
+
+.review-pick .review-run {
+  border-radius: 4px 0 0 4px;
+}
+
+.review-pick .review-who {
+  gap: 2px;
+  padding-left: 4px;
+  border-radius: 0 4px 4px 0;
+}
+
+.review-pick .review-who .codicon {
+  font-size: 11px;
+}
+
+.review-pick.open .review-who {
+  color: var(--fg);
+  background: var(--surface-2);
+}
+
+.review-who.stale {
+  color: var(--vscode-errorForeground, var(--muted));
+  text-decoration: line-through;
+}
+
+.review-menu.down {
+  top: calc(100% + 4px);
+  bottom: auto;
+}
+
+.review-mark {
+  flex: none;
+  width: 14px;
+  align-items: center;
+}
+
 .member-check {
   flex: none;
   display: grid;

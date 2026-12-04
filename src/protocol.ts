@@ -13,7 +13,7 @@ export type ToHost =
   | { type: 'newChat' }
   | { type: 'openChat'; id: string }
   | { type: 'deleteChat'; id: string }
-  | { type: 'review'; id: string }
+  | { type: 'review'; id: string; reviewer?: AgentId }
   | { type: 'fix'; id: string }
   | { type: 'rerun'; id: string; stronger: boolean }
   | { type: 'debate'; round: string }

@@ -1,5 +1,6 @@
 import { geminiVariant } from '../../core/geminiModels';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { usable } from '../../core/members';
 import { splitAttachments } from '../../core/paths';
 import { stripPlanBlock } from '../../core/plan';
 import { agentName, lookOf } from '../../core/appearance';
@@ -21,6 +22,7 @@ import { cx, formatDuration, formatTokens, isFileTool, messageTime, toolIcon } f
 import { post } from '../vscode';
 import { AvatarFace } from './Looks';
 import { Markdown } from './Markdown';
+import { ReviewButton, type ReviewChoice } from './ReviewPicker';
 
 const TEAM_STATUS_ICONS: Record<TeamStatus['status'], string> = {
   done: 'pass-filled',
@@ -41,12 +43,13 @@ interface Props {
   message: ChatMessage;
   /** Team or another message is running: actions that start work are disabled. */
   busy: boolean;
-  canReview: boolean;
+  /** The chat's agents and reviewer, for the review buttons. */
+  review: ReviewChoice;
   /** Agents whose last run hit the quota: retrying their failed work goes to a colleague. */
   outOfQuota: ReadonlySet<AgentId>;
 }
 
-export function MessageView({ message, busy, canReview, outOfQuota }: Props) {
+export function MessageView({ message, busy, review, outOfQuota }: Props) {
   if (message.role === 'user') return <UserMessage message={message} />;
   if (message.role === 'system') {
     return (
@@ -55,7 +58,7 @@ export function MessageView({ message, busy, canReview, outOfQuota }: Props) {
       </div>
     );
   }
-  return <AgentMessage message={message} busy={busy} canReview={canReview} outOfQuota={outOfQuota} />;
+  return <AgentMessage message={message} busy={busy} review={review} outOfQuota={outOfQuota} />;
 }
 
 function UserMessage({ message }: { message: ChatMessage }) {
@@ -109,7 +112,7 @@ function MessageTime({ ts }: { ts: number }) {
   );
 }
 
-function AgentMessage({ message: m, busy, canReview, outOfQuota }: Props) {
+function AgentMessage({ message: m, busy, review, outOfQuota }: Props) {
   const agent = m.agent;
   const live = m.status === 'streaming' || m.status === 'routing';
   const raw = messageText(m);
@@ -178,7 +181,7 @@ function AgentMessage({ message: m, busy, canReview, outOfQuota }: Props) {
         )}
         {m.status === 'stopped' && <div className="stopped">{s.stopped}</div>}
 
-        {!live && <Footer m={m} busy={busy} canReview={canReview} text={text} handOver={!!m.agent && outOfQuota.has(m.agent)} />}
+        {!live && <Footer m={m} busy={busy} review={review} text={text} handOver={!!m.agent && outOfQuota.has(m.agent)} />}
       </div>
     </div>
   );
@@ -329,8 +332,8 @@ function PlanCard({ tasks, title }: { tasks: PlanTask[]; title?: string }) {
   );
 }
 
-function Footer({ m, busy, canReview, text, handOver }: { m: ChatMessage; busy: boolean; canReview: boolean; text: string; handOver: boolean }) {
-  const actions: { icon: string; label: string; title: string; run: () => void; primary?: boolean }[] = [];
+function Footer({ m, busy, review, text, handOver }: { m: ChatMessage; busy: boolean; review: ReviewChoice; text: string; handOver: boolean }) {
+  const actions: ({ icon: string; label: string; title: string; run: () => void; primary?: boolean } | { label: string; node: ReactNode })[] = [];
   const s = t().message;
   const a = s.actions;
   // Plans, reviews and summaries are about other work; plan tasks and the report keep their own brief.
@@ -338,8 +341,8 @@ function Footer({ m, busy, canReview, text, handOver }: { m: ChatMessage; busy: 
   const redoable = work && m.kind !== 'task' && m.kind !== 'report';
 
   if (m.status === 'error' || m.status === 'stopped') {
-    // Mirrors the host: discussions stay with their author, other work goes to a colleague with quota left.
-    const elsewhere = handOver && m.kind !== 'brainstorm' && m.kind !== 'debate' && m.kind !== 'fix';
+    // Mirrors the host: discussions and picked reviews stay with their author, other work goes to a colleague with quota left.
+    const elsewhere = handOver && !m.picked && m.kind !== 'brainstorm' && m.kind !== 'debate' && m.kind !== 'fix';
     const retry = elsewhere ? a.retryElsewhere(agentName(m.agent!)) : a.retry;
     actions.push({ icon: elsewhere ? 'arrow-swap' : 'refresh', ...retry, run: () => post({ type: 'rerun', id: m.id, stronger: false }), primary: true });
   }
@@ -362,8 +365,8 @@ function Footer({ m, busy, canReview, text, handOver }: { m: ChatMessage; busy: 
       const round = m.round;
       actions.push({ icon: 'comment-discussion', ...a.debate, run: () => post({ type: 'debate', round }) });
     }
-    if (work && canReview) {
-      actions.push({ icon: 'eye', ...a.review, run: () => post({ type: 'review', id: m.id }) });
+    if (work && review.agents.some(usable)) {
+      actions.push({ label: 'review', node: <ReviewButton message={m} choice={review} busy={busy} /> });
     }
     if (redoable && m.route && m.route.tier !== 'critical') {
       actions.push({ icon: 'arrow-up', ...a.stronger, run: () => post({ type: 'rerun', id: m.id, stronger: true }) });
@@ -373,12 +376,16 @@ function Footer({ m, busy, canReview, text, handOver }: { m: ChatMessage; busy: 
   return (
     <div className="msg-footer">
       <div className="msg-actions">
-        {actions.map((a) => (
-          <button key={a.label} className={cx('action', a.primary && 'primary')} title={a.title} disabled={busy} onClick={a.run}>
-            <i className={`codicon codicon-${a.icon}`} />
-            {a.label}
-          </button>
-        ))}
+        {actions.map((a) =>
+          'node' in a ? (
+            <Fragment key={a.label}>{a.node}</Fragment>
+          ) : (
+            <button key={a.label} className={cx('action', a.primary && 'primary')} title={a.title} disabled={busy} onClick={a.run}>
+              <i className={`codicon codicon-${a.icon}`} />
+              {a.label}
+            </button>
+          ),
+        )}
         {text && <CopyButton text={text} />}
       </div>
       <div className="msg-stats">
