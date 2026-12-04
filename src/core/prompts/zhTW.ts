@@ -50,6 +50,18 @@ export const zhTW: Prompts = {
       .filter(Boolean)
       .join('\n\n'),
 
+  reviewOwn: (question, answer, tools) =>
+    [
+      'CEO 請你用批判的眼光，重新檢查你自己先前的回答。',
+      question ? `任務：\n"""\n${question}\n"""` : '',
+      `你的回答：\n"""\n${answer}\n"""`,
+      tools ? `你做過的動作：\n${tools}` : '',
+      '如果你改了檔案，去看改動的內容（git diff、讀檔）。這次不要修改任何東西。',
+      '第一行寫結論：✅ 通過／⚠️ 有問題／❌ 重做。接著以清單列出具體意見：檔案:行號、問題是什麼、怎麼修。不要寫空話。',
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+
   fix: (reviewer, review) =>
     [
       `${reviewer} 審查了你的工作，留下這些意見：`,

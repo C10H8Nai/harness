@@ -231,6 +231,7 @@ export const zhTW: Strings = {
       continueReady: '照組長的計畫執行下一次迭代',
       debate: { label: '再討論一回合', title: '每位參與者評論其他人的回答，然後重新彙整' },
       review: { label: '審查', title: '由另一家的 agent 檢查' },
+      reviewer: { title: '審查者（本頁記住）', auto: '自動', autoDesc: '作者以外的成員', author: '作者' },
       stronger: { label: '加強', title: '用同一個 agent 升一級重做（更強的模型／更多思考）' },
     },
     tokens: 'Token：輸入（含快取）／輸出',
@@ -251,6 +252,7 @@ export const zhTW: Strings = {
     unavailable: (agents) => `無法使用：${agents}，已略過。`,
     notMember: (agents) => `本頁未參與：${agents}。可在輸入框下方的「成員」選單加回。`,
     reviewNeedsSecond: '審查需要第二個可用的 agent。',
+    reviewerOutOfQuota: (agent, reset) => `${agent} 的訂閱額度已用完${reset ? `（${reset}）` : ''}，請改選其他審查者。`,
     planUnparsed: (isPlan) => `無法解析組長的計畫，沒有分派任何任務。${isPlan ? '請按計畫下方的「重試」。' : '請按「再迭代一次」。'}`,
     noTaskDone: '這次迭代沒有任何任務成功，團隊已停止。原因見上方訊息。',
     autopilotStopped: (why) => `Autopilot 已停止：${why}`,
@@ -273,6 +275,7 @@ export const zhTW: Strings = {
 
   reasons: {
     review: (author) => `審查 ${author} 的回答`,
+    reviewOwn: '重新檢查自己的回答',
     fix: (reviewer) => `依 ${reviewer} 的審查修正`,
     stronger: 'CEO 要求加強重做',
     retry: '發生錯誤後重試',

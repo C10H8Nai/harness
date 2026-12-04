@@ -207,7 +207,7 @@ test('review picker: tabs keep their own reviewer, a new tab reviews automatical
 
   const opening = mock.commands.get('harness.openInEditor')!();
   await until(() => sidebar.posted.at(-1)?.type === 'takeDraft' || undefined, 'draft requested');
-  await sidebar.send({ type: 'sidebarDraft', draft: '' });
+  await sidebar.send({ type: 'sidebarDraft', draft: { text: '', attachments: [] } });
   await opening;
   const a = mock.panels.at(-1)!;
   await a.webview.send({ type: 'prefs', prefs: { ...PREFS, profile: 'max', reviewer: 'codex' } });

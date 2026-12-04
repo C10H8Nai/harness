@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { reviewBlocked, usable } from '../../core/members';
 import type { AgentId, AgentView, ChatMessage } from '../../core/types';
 import { t } from '../../i18n';
-import { AGENT_SHORT, cx } from '../util';
+import { cx } from '../util';
 import { post } from '../vscode';
+import { AvatarFace } from './Looks';
 
 /** What the review buttons need: the chat's agents (its members applied) and the reviewer it remembers. */
 export interface ReviewChoice {
@@ -81,7 +82,9 @@ export function ReviewButton({ message, choice, busy }: { message: ChatMessage; 
           {members.map((x) => (
             <button key={x.id} role="menuitemradio" aria-checked={choice.reviewer === x.id} className="picker-option" onClick={() => choose(x.id)}>
               <span className="review-mark">{choice.reviewer === x.id && <i className="codicon codicon-check" />}</span>
-              <span className={cx('avatar', 'small', `agent-${x.id}`)}>{AGENT_SHORT[x.id]}</span>
+              <span className={cx('avatar', 'small', `agent-${x.id}`)}>
+                <AvatarFace agent={x.id} />
+              </span>
               <span>
                 <span className="picker-option-label">{x.label}</span>
                 {x.id === message.agent && <span className="picker-option-desc">{r.author}</span>}
