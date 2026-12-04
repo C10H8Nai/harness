@@ -51,6 +51,7 @@ export const ru: Strings = {
     disabledInSettings: 'выключен в настройках',
     installAgy: 'установите Antigravity CLI (agy)',
     cliNotFound: 'CLI не найден',
+    notInChat: 'не в этом чате',
   },
 
   header: {
@@ -120,6 +121,15 @@ export const ru: Strings = {
     autopilotOff: 'Автопилот выключен: после проверки лид ждёт вашего решения',
     profile: 'Расход лимитов',
     access: 'Что агентам можно делать в проекте',
+    members: {
+      button: (n, total) => `Участники ${n}/${total}`,
+      title: 'Агенты в этом чате',
+      keepOne: 'хотя бы 1 остаётся',
+      left: 'не участвует (без маршрутизации и @упоминаний)',
+      last: 'Последний участник остаётся',
+      only: 'Только этот чат',
+      all: 'Выбрать всех',
+    },
   },
 
   message: {
@@ -209,6 +219,7 @@ export const ru: Strings = {
     noAgents: 'Нет доступных агентов. Проверьте, что CLI установлены и включены в настройках Harness.',
     routerNoAgents: 'Нет доступных агентов: проверьте установку CLI и настройки Harness.',
     unavailable: (agents) => `Недоступны: ${agents} — пропускаю.`,
+    notMember: (agents) => `Не участвуют в этом чате: ${agents}. Добавьте их в меню «Участники» под полем ввода.`,
     reviewNeedsSecond: 'Для ревью нужен второй доступный агент.',
     planUnparsed: (isPlan) =>
       `Не удалось разобрать план лида — задачи не розданы. ${isPlan ? 'Нажмите «Повторить» под планом.' : 'Нажмите «Ещё итерация».'}`,
@@ -223,6 +234,7 @@ export const ru: Strings = {
     handoffDeferred: (waiting) => `Передача хода отложена: у CEO новое сообщение. Ждут ответа: ${waiting}.`,
     calledBy: (agent, from) => `${agent} (зовёт ${from})`,
     busy: ' (занят)',
+    leftOut: ' (не участвует в этом чате)',
     noHandoff: (agents) => `Не передаю ход: ${agents} — недоступны сейчас.`,
     outOfQuota: (reset) => ` (лимит исчерпан, ${reset})`,
     takeover: (from, reset, to) => `У ${from} кончился лимит подписки (${reset}). Задачу берёт ${to}.`,

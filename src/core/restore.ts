@@ -1,3 +1,4 @@
+import { validMembers, withValidMembers } from './members';
 import { AGENT_IDS, type Prefs } from './types';
 
 /**
@@ -19,10 +20,14 @@ export function panelMemory(conversationId: string, hasMessages: boolean, prefs?
   return { conversationId, newChat: !hasMessages, ...(prefs && { prefs }) };
 }
 
-/** The memory VS Code passed back: anything else in the state (the draft…) is ignored, malformed values too. */
+/**
+ * The memory VS Code passed back: anything else in the state (the draft…) is ignored, malformed values too. A malformed
+ * pick of agents only drops that pick: the chat keeps its other prefs and works with everyone.
+ */
 export function readPanelMemory(state: unknown): PanelMemory {
   if (!state || typeof state !== 'object') return {};
-  const { conversationId, newChat, prefs } = state as Record<string, unknown>;
+  const { conversationId, newChat, prefs: saved } = state as Record<string, unknown>;
+  const prefs = saved && typeof saved === 'object' ? withValidMembers(saved as Partial<Prefs>) : saved;
   return {
     ...(typeof conversationId === 'string' && conversationId ? { conversationId } : {}),
     ...(validPrefs(prefs) && { prefs }),
@@ -38,7 +43,8 @@ function validPrefs(value: unknown): value is Prefs {
     && (p.autonomy === 'readonly' || p.autonomy === 'auto' || p.autonomy === 'full')
     && typeof p.autopilot === 'boolean'
     && (p.models === undefined || (p.models !== null && typeof p.models === 'object' && !Array.isArray(p.models)
-      && Object.entries(p.models).every(([id, model]) => AGENT_IDS.some((agent) => agent === id) && typeof model === 'string')));
+      && Object.entries(p.models).every(([id, model]) => AGENT_IDS.some((agent) => agent === id) && typeof model === 'string')))
+    && (p.agents === undefined || validMembers(p.agents));
 }
 
 export function acceptDraft(current: string, incoming?: string): string {

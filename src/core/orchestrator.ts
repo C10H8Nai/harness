@@ -35,6 +35,8 @@ export interface OrchestratorDeps {
   cwd: () => string;
   /** Installed and enabled agents. */
   available: () => AgentId[];
+  /** Agents usable elsewhere that this chat leaves out (its members): told apart from unavailable ones. */
+  excluded?: () => AgentId[];
   limits: () => Partial<Record<AgentId, AgentLimits>>;
   onLimits: (agent: AgentId, limits: AgentLimits) => void;
   /** A run hit the agent's quota (or, with `null`, a run succeeded after that). */
@@ -185,8 +187,13 @@ export class Orchestrator {
 
     const mentions = parseMentions(text);
     const mentioned = mentions.agents.filter((a) => available.includes(a));
-    const missing = mentions.agents.filter((a) => !available.includes(a));
-    if (missing.length) this.notice(t().notices.unavailable(missing.map((a) => AGENT_LABELS[a]).join(', ')), user.id);
+    const leftOut = this.deps.excluded?.() ?? [];
+    const outsiders = mentions.agents.filter((a) => leftOut.includes(a));
+    const missing = mentions.agents.filter((a) => !available.includes(a) && !leftOut.includes(a));
+    if (outsiders.length) this.notice(t().notices.notMember(labels(outsiders)), user.id);
+    if (missing.length) this.notice(t().notices.unavailable(labels(missing)), user.id);
+    // Calling an agent the chat left out doesn't hand the message to someone else.
+    if (outsiders.length && !mentioned.length && !mentions.all) return this.settle();
 
     const ctx = this.routeContext(prefs, userIdx);
     const base = { contextUntil: userIdx - 1, seenAfter: userIdx, replyTo: user.id };
@@ -215,7 +222,8 @@ export class Orchestrator {
         let route: RouteInfo;
         let team = false;
         try {
-          ({ route, team } = await this.deps.router.route(text, ctx, ac.signal));
+          // The members may change while the classifier runs: the assignee comes from those in the chat by then.
+          ({ route, team } = await this.deps.router.route(text, ctx, ac.signal, () => ({ ...ctx, available: this.deps.available() })));
         } catch (e) {
           if (ac.signal.aborted) return;
           placeholder.status = 'error';
@@ -225,7 +233,7 @@ export class Orchestrator {
           this.controllers.delete(ac);
         }
         if (placeholder.status === 'stopped') return;
-        if (team) await this.teamwork(text, user, this.healthy(available), prefs, { placeholder, route });
+        if (team) await this.teamwork(text, user, this.healthy(this.deps.available()), prefs, { placeholder, route });
         else await this.relay([await this.dispatch({ ...base, route, task: ceoTask(text, false), kind: 'answer', message: placeholder, failover: { prefs } })], prefs);
       }
     } finally {
@@ -239,7 +247,8 @@ export class Orchestrator {
     if (!target?.agent) return;
     const ctx = this.routeContext(prefs, this.conversation.messages.length);
     const domain = target.route?.domain ?? 'code';
-    const reviewer = this.deps.router.pickAgent({ domain }, { ...ctx, busy: new Set() }, [target.agent]);
+    // Two members at least: a chat left with one doesn't review, even work by an author who has left it.
+    const reviewer = ctx.available.length >= 2 ? this.deps.router.pickAgent({ domain }, { ...ctx, busy: new Set() }, [target.agent]) : undefined;
     if (!reviewer) {
       this.notice(t().notices.reviewNeedsSecond, target.id);
       return this.settle();
@@ -271,6 +280,10 @@ export class Orchestrator {
     const target = this.find(review?.replyTo ?? '');
     if (!review?.agent || !target?.agent) return;
     const ctx = this.routeContext(prefs, this.conversation.messages.length);
+    if (!ctx.available.includes(target.agent)) {
+      this.cannotRun(target.agent, review.id);
+      return this.settle();
+    }
     const route = this.deps.router.forAgent(target.agent, '', ctx, target.route?.tier ?? 'standard');
     route.reason = t().reasons.fix(AGENT_LABELS[review.agent]);
     route.domain = target.route?.domain ?? route.domain;
@@ -322,7 +335,13 @@ export class Orchestrator {
       const other = this.fallbackAgent(domain, exclude, ctx);
       if (other) [from, agent] = [agent, other];
     }
-    if (!ctx.available.includes(agent)) return;
+    if (!ctx.available.includes(agent)) {
+      if (this.deps.excluded?.().includes(agent)) {
+        this.cannotRun(agent, target.id);
+        this.settle();
+      }
+      return;
+    }
     const route = this.deps.router.forAgent(agent, '', ctx, stronger ? bumpTier(current) : current);
     route.reason = from ? t().reasons.takeover(AGENT_LABELS[from]) : stronger ? t().reasons.stronger : t().reasons.retry;
     route.domain = domain;
@@ -484,7 +503,7 @@ export class Orchestrator {
       message: routed?.placeholder,
       failover: { prefs },
     });
-    const tasks = this.takePlan(plan, ctx);
+    const tasks = this.takePlan(plan, this.stillIn(ctx));
     // A colleague may have taken the plan over from a lead out of quota.
     if (tasks?.length) await this.teamLoop(plan, tasks, user, plan.agent ?? lead, prefs, 1);
   }
@@ -501,6 +520,13 @@ export class Orchestrator {
     const iteration = (report.iteration ?? 1) + 1;
     try {
       if (report.plan?.length && report.plan.every((t) => t.status === 'pending')) {
+        // The chat's members may have changed since the lead planned: tasks of agents left out go to the members.
+        const available = this.deps.available();
+        for (const task of report.plan) {
+          if (available.includes(task.agent)) continue;
+          const agent = this.fallbackAgent(task.domain, [task.agent], ctx);
+          if (agent) Object.assign(task, { agent, model: undefined });
+        }
         return await this.teamLoop(report, report.plan, goal, lead, prefs, iteration);
       }
       const last = this.conversation.messages.length - 1;
@@ -520,7 +546,7 @@ export class Orchestrator {
         task: prompts().nextPlan(truncate(messageText(goal), 4000), iteration, this.deps.router.roster(ctx)),
         failover: { prefs },
       });
-      const tasks = this.takePlan(plan, ctx);
+      const tasks = this.takePlan(plan, this.stillIn(ctx));
       if (tasks?.length) await this.teamLoop(plan, tasks, goal, plan.agent ?? lead, prefs, iteration);
     } finally {
       this.settle();
@@ -588,7 +614,7 @@ export class Orchestrator {
           failover: { prefs },
         });
         if (report.status !== 'done' || ac.signal.aborted) return;
-        const next = this.takePlan(report, ctx);
+        const next = this.takePlan(report, this.stillIn(ctx));
         if (report.teamStatus?.status !== 'continue' || !prefs.autopilot) return;
 
         const stop = (why: string) => this.notice(notices.autopilotStopped(why), report.id);
@@ -717,6 +743,7 @@ export class Orchestrator {
   private handoffs(replies: ChatMessage[]): Map<AgentId, ChatMessage[]> {
     const msgs = this.conversation.messages;
     const available = this.deps.available();
+    const leftOut = this.deps.excluded?.() ?? [];
     const busy = this.busyAgents();
     const asks = new Map<AgentId, ChatMessage[]>();
     const skipped = new Set<AgentId>();
@@ -736,7 +763,7 @@ export class Orchestrator {
     if (skipped.size) {
       const notices = t().notices;
       const list = [...skipped]
-        .map((a) => `${AGENT_LABELS[a]}${busy.has(a) ? notices.busy : this.exhausted(a) ? notices.outOfQuota(formatReset(this.exhausted(a))) : ''}`)
+        .map((a) => `${AGENT_LABELS[a]}${leftOut.includes(a) ? notices.leftOut : busy.has(a) ? notices.busy : this.exhausted(a) ? notices.outOfQuota(formatReset(this.exhausted(a))) : ''}`)
         .join(', ');
       this.notice(notices.noHandoff(list), replies[replies.length - 1].id);
     }
@@ -887,6 +914,12 @@ export class Orchestrator {
     this.notice(t().notices.reassigned(task.title, AGENT_LABELS[from], formatReset(this.exhausted(from)), AGENT_LABELS[agent]), failed?.id);
   }
 
+  /** `ctx` without the agents that left the chat while the lead was writing: its new tasks go to members only. */
+  private stillIn(ctx: RouteContext): RouteContext {
+    const now = this.deps.available();
+    return { ...ctx, available: ctx.available.filter((a) => now.includes(a)) };
+  }
+
   /** The best colleague for `domain` that still has quota, `exclude` aside. */
   private fallbackAgent(domain: Domain, exclude: AgentId[], ctx: RouteContext): AgentId | undefined {
     const available = ctx.available.filter((a) => !exclude.includes(a) && !this.exhausted(a));
@@ -1006,6 +1039,12 @@ export class Orchestrator {
     this.add({ role: 'system', kind: 'notice', parts: [{ type: 'text', text }], status: 'done', replyTo });
   }
 
+  /** Why the agent asked for can't run in this chat: left out of its members, or unavailable altogether. */
+  private cannotRun(agent: AgentId, anchor: string): void {
+    const n = t().notices;
+    this.notice((this.deps.excluded?.().includes(agent) ? n.notMember : n.unavailable)(AGENT_LABELS[agent]), anchor);
+  }
+
   private find(id: string): ChatMessage | undefined {
     return this.conversation.messages.find((m) => m.id === id);
   }
@@ -1046,6 +1085,10 @@ function handoffTask(from: ChatMessage[]): string {
   const one = from.length === 1;
   const quoted = from.map((m) => `${one ? '' : `### ${AGENT_LABELS[m.agent!]}\n`}"""\n${truncate(messageText(m), 8000)}\n"""`).join('\n\n');
   return prompts().handoff(one ? AGENT_LABELS[from[0].agent!] : undefined, quoted);
+}
+
+function labels(agents: AgentId[]): string {
+  return agents.map((a) => AGENT_LABELS[a]).join(', ');
 }
 
 function senders(from: ChatMessage[]): string {

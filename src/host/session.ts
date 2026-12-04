@@ -1,4 +1,5 @@
 import type * as vscode from 'vscode';
+import { chatMembers, withValidMembers } from '../core/members';
 import { newConversation, Orchestrator, type OrchestratorDeps } from '../core/orchestrator';
 import type { Conversation, Prefs } from '../core/types';
 import type { ToHost } from '../protocol';
@@ -29,6 +30,13 @@ export class ChatSession {
   ) {
     this.orch = new Orchestrator({
       ...deps,
+      // Read at each dispatch: a pick changed mid-run applies to the work that starts after it.
+      available: () => chatMembers(deps.available(), this.prefs),
+      excluded: () => {
+        const all = deps.available();
+        const members = chatMembers(all, this.prefs);
+        return all.filter((id) => !members.includes(id));
+      },
       onChange: changed,
       onRunStart: () => void store.save(this.orch.conversation, this.kind === 'sidebar').then(historyChanged),
       onSettled: (conv) => this.settled(conv),
@@ -36,7 +44,8 @@ export class ChatSession {
     });
   }
 
-  setPrefs(prefs: Prefs): void {
+  setPrefs(value: Prefs): void {
+    const prefs = withValidMembers(value);
     this.prefs = prefs;
     this.savePrefs(prefs);
     this.changed();

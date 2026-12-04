@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { usable, withMembers } from '../core/members';
 import { exhaustedUntil } from '../core/quota';
 import { panelMemory } from '../core/restore';
 import { AGENT_LABELS, type Mode, type Prefs, type ViewState } from '../core/types';
@@ -106,16 +107,18 @@ export function App() {
   // Module-level strings read the locale at render time, so set it before anything renders.
   setLocale(state.locale);
   const { messages } = state.conversation;
-  const canReview = state.agents.filter((a) => a.installed && a.enabled).length >= 2;
+  // The chat's members as picked here, before the host's next state confirms them.
+  const agents = withMembers(state.agents, prefs);
+  const canReview = agents.filter(usable).length >= 2;
   const outOfQuota = new Set(state.agents.filter((a) => exhaustedUntil(a.limits)).map((a) => a.id));
 
   return (
     <div className="app">
-      <Header state={state} prefs={prefs} onPrefs={updatePrefs} />
+      <Header state={{ ...state, agents }} prefs={prefs} onPrefs={updatePrefs} />
       <div className="messages" ref={scroller} onScroll={onScroll}>
         <div className="messages-inner">
           {messages.length === 0 ? (
-            <EmptyState agents={state.agents} workspace={state.workspace} trusted={state.trusted} onPick={pick} />
+            <EmptyState agents={agents} workspace={state.workspace} trusted={state.trusted} onPick={pick} />
           ) : (
             messages.map((m, i) => {
               const startsRound =
@@ -143,7 +146,7 @@ export function App() {
           ref={composer}
           prefs={prefs}
           onPrefs={updatePrefs}
-          agents={state.agents}
+          agents={agents}
           running={state.running}
           queue={state.queue}
           chatMissing={state.chatMissing}

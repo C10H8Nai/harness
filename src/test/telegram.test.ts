@@ -324,6 +324,39 @@ test('telegram tabs: closing the only editor keeps its phone chat running and re
   await until(() => next.states(next.sidebar).at(-1)?.conversation.id === id, 'restart picks up the phone chat');
 });
 
+test('telegram members: the phone shows and uses the target chat\'s members only', async (testContext) => {
+  const { tg, host, a, state } = await pairedHost();
+  testContext.after(async () => { host.dispose(); await tg.close(); });
+  const keys = (c: { body: any }): string[] => (c.body.reply_markup?.inline_keyboard.flat() ?? []).map((b: any) => String(b.callback_data));
+  await a.webview.send({ type: 'prefs', prefs: { ...state(a).prefs, agents: ['codex'] } });
+
+  tg.say('/status');
+  const status = String((await until(() => tg.sent().find((c) => String(c.body.text).startsWith('🧭')), 'status')).body.text);
+  assert.match(status, /<b>Claude<\/b> — off/);
+  assert.match(status, /<b>Gemini<\/b> — off/);
+  assert.doesNotMatch(status, /<b>Codex<\/b> — off/);
+  tg.say('/model');
+  const models = await until(() => tg.sent().find((c) => String(c.body.text).startsWith(strings().telegram.models)), 'model menu');
+  assert.deepEqual(keys(models), ['M:codex']);
+  assert.deepEqual(String(models.body.text).split('\n').slice(1), [strings().telegram.unpinned('Codex')], 'the list names the members only');
+  const leftOut = 'Not taking part in this chat: Gemini. Add them in the Members menu under the input.';
+  tg.say('/model gemini');
+  await until(() => tg.sent().some((c) => c.body.text === leftOut), '/model for an agent left out');
+  tg.tap('pin:gemini:-');
+  await until(() => tg.calls.some((c) => c.method === 'answerCallbackQuery' && c.body.text === leftOut), 'an old pin button');
+
+  tg.say('@gemini draw the board');
+  await until(() => tg.sent().some((c) => String(c.body.text).startsWith('ℹ️ Not taking part in this chat: Gemini')), 'notice on the phone');
+  assert.ok(!state(a).conversation.messages.some((m) => m.agent === 'gemini'));
+  tg.say('@codex fix the parser');
+  const answer = await until(() => state(a).conversation.messages.find((m) => m.agent === 'codex' && m.status === 'done'), 'Codex answered');
+  await until(() => tg.sent().some((c) => keys(c).includes('s:' + answer.id)), 'answer with its buttons');
+  assert.ok(!tg.calls.some((c) => keys(c).includes('v:' + answer.id)), 'one member: no review button');
+  tg.tap('v:' + answer.id);
+  await until(() => tg.sent().some((c) => c.body.text === 'ℹ️ A review needs a second available agent.'), 'an old review button');
+  assert.ok(!state(a).conversation.messages.some((m) => m.kind === 'review'));
+});
+
 test('telegram bridge: the "who is working" message comes and goes, the plan card follows the tasks, bad markup falls back to text', async () => {
   setLocale('ru');
   const { TelegramBridge } = await import('../host/telegram/bridge');

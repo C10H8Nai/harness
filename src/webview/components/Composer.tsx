@@ -1,9 +1,11 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
+import { usable } from '../../core/members';
 import { acceptDraft, chatMissingNote } from '../../core/restore';
 import type { AgentView, Autonomy, Mode, Prefs, Profile } from '../../core/types';
 import { t } from '../../i18n';
 import { AGENT_SHORT, cx } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
+import { MembersPicker } from './MembersPicker';
 
 export interface ComposerHandle {
   takeDraft(): string;
@@ -97,8 +99,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     ...agents.map((a) => ({
       id: a.id,
       label: a.label,
-      hint: a.installed && a.enabled ? s.agents.taglines[a.id] : a.installed ? s.agents.disabled : s.agents.notInstalled,
-      disabled: !a.installed || !a.enabled,
+      hint: usable(a) ? s.agents.taglines[a.id] : !a.installed ? s.agents.notInstalled : !a.enabled ? s.agents.disabled : s.agents.notInChat,
+      disabled: !usable(a),
     })),
     { id: 'all', label: c.mentionAll, hint: c.mentionAllHint },
   ].filter((o) => !mention || o.id.startsWith(mention.query.toLowerCase()) || o.label.toLowerCase().startsWith(mention.query.toLowerCase()));
@@ -278,6 +280,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
           label={c.access}
           danger={prefs.autonomy === 'full'}
         />
+        <MembersPicker agents={agents} prefs={prefs} onPrefs={onPrefs} />
       </div>
       </div>
     </div>
