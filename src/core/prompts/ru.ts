@@ -194,6 +194,7 @@ export const ru: Prompts = {
     truncated: '\n…[обрезано]',
     tasks: 'Задачи:',
     scope: (scope) => ` (зона: ${scope})`,
+    live: ' (ещё работает: что написано к этому моменту)',
   },
 
   classifier: (team, recent, task) =>

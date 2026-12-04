@@ -196,6 +196,7 @@ export const en = {
     truncated: '\n…[truncated]',
     tasks: 'Tasks:',
     scope: (scope: string) => ` (scope: ${scope})`,
+    live: ' (still working: what it has written so far)',
   },
 
   classifier: (team: string, recent: string, task: string) =>

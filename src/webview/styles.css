@@ -1367,6 +1367,36 @@ kbd {
   border-color: var(--accent);
 }
 
+/* Sent ahead (P01S04): first in the queue, with whom it is for. */
+.queue-item.ahead {
+  color: var(--fg);
+}
+
+.queue-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  color: var(--vscode-button-foreground);
+  background: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* In a narrow sidebar both give way: the text keeps a third of the row at least. */
+.queue-item.ahead > span {
+  min-width: 33%;
+}
+
+.queue-when {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-style: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .input-wrap {
   position: relative;
   display: flex;
@@ -1430,6 +1460,53 @@ kbd {
 .send-button:disabled {
   color: var(--muted);
   background: transparent;
+}
+
+/* The send button and its menu: "Send" or "Send ahead" for this message (P01S04). */
+.send-split {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.send-more {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 26px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+
+.send-more .codicon {
+  font-size: 11px;
+}
+
+.send-more:hover,
+.send-split.open .send-more {
+  color: var(--fg);
+  background: var(--surface);
+}
+
+.send-split .send-menu {
+  right: 0;
+  left: auto;
+}
+
+.send-split .send-menu .picker-option {
+  align-items: center;
+}
+
+.send-split .send-menu .picker-option:disabled {
+  opacity: 0.55;
+}
+
+.send-key {
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 11px;
 }
 
 .icon-button.stop {

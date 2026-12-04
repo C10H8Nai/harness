@@ -7,7 +7,8 @@ export type ToHost =
   | { type: 'focus' }
   | { type: 'sidebarDraft'; draft: ComposerDraft }
   | { type: 'draftReceived' }
-  | { type: 'send'; text: string; prefs: Prefs }
+  /** `priority`: "Send ahead" (P01S04), only for a busy chat; without it (older views, Telegram) — a plain send. */
+  | { type: 'send'; text: string; prefs: Prefs; priority?: boolean }
   | { type: 'stop' }
   | { type: 'prefs'; prefs: Prefs }
   | { type: 'newChat' }

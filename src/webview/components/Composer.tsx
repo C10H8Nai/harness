@@ -2,7 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type Keyb
 import { lookOf, mentionLabel } from '../../core/appearance';
 import { usable } from '../../core/members';
 import { acceptDraft, chatMissingNote } from '../../core/restore';
-import type { AgentId, AgentView, Autonomy, ComposerDraft, Mode, Prefs, Profile } from '../../core/types';
+import type { AgentId, AgentView, Autonomy, ComposerDraft, Mode, Prefs, Profile, QueuedView } from '../../core/types';
 import { t } from '../../i18n';
 import { IMAGE_FILE } from '../../core/paths';
 import type { ToWebview } from '../../protocol';
@@ -22,7 +22,7 @@ interface Props {
   onPrefs: (p: Prefs) => void;
   agents: AgentView[];
   running: boolean;
-  queue: string[];
+  queue: QueuedView[];
   /** Brainstorms run with their own permissions (a setting), not the panel's. */
   discussionAutonomy?: Autonomy;
   /** Restored after a reload without its chat: the draft was written for a chat that is gone. */
@@ -110,6 +110,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   const [attachments, setAttachments] = useState<string[]>(() => (loadUiState<{ attachments: string[] }>().attachments as string[]) ?? []);
   // The draft the missing-chat note is about includes its attachments.
   const note = chatMissingNote(keptNote, chatMissing, [text, ...attachments].join(' '));
+  const [sendMenu, setSendMenu] = useState(false);
+  const sendWrap = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
 
   const [handoffRequested, setHandoffRequested] = useState(false);
@@ -161,6 +163,18 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
   }, [text]);
+
+  useEffect(() => {
+    if (!sendMenu) return;
+    const onDown = (e: MouseEvent) => !sendWrap.current?.contains(e.target as Node) && setSendMenu(false);
+    const onKey = (e: globalThis.KeyboardEvent) => e.key === 'Escape' && setSendMenu(false);
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [sendMenu]);
 
   useEffect(() => {
     const focus = () => area.current?.focus();
@@ -243,15 +257,18 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     requestAnimationFrame(() => area.current?.setSelectionRange(pos, pos));
   };
 
-  const send = () => {
+  /** `priority`: "Send ahead" for this message only (P01S04): the composer keeps no such state. */
+  const send = (priority = false) => {
+    setSendMenu(false);
     // Attachments go at the end of the message, one path in backticks per line: the chat shows the images among them as pictures.
     const body = [text.trim(), attachments.map((p) => `\`${p}\``).join('\n')].filter(Boolean).join('\n\n');
     if (!body || attaching) return;
-    post({ type: 'send', text: body, prefs });
+    post({ type: 'send', text: body, prefs, ...(priority && { priority: true }) });
     setText('');
     setAttachments([]);
     setMention(null);
   };
+  const nameOf = (id: string) => agents.find((a) => a.id === id)?.label ?? id;
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (mention && options.length) {
@@ -273,7 +290,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      send();
+      send(e.altKey);
     } else if (e.key === 'Escape' && running) {
       post({ type: 'stop' });
     }
@@ -285,9 +302,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
       {queue.length > 0 && (
         <div className="queue">
           {queue.map((q, i) => (
-            <div key={i} className="queue-item" title={q}>
-              <i className="codicon codicon-clock" />
-              <span>{q}</span>
+            <div key={i} className={cx('queue-item', q.priority && 'ahead')} title={q.text}>
+              {q.priority ? <b className="queue-badge">{c.ahead}</b> : <i className="codicon codicon-clock" />}
+              <span>{q.text}</span>
+              {q.priority && <em className="queue-when">{q.to ? `${q.to.map(nameOf).join(', ')} · ${c.aheadNext}` : c.aheadRouting}</em>}
               <button className="icon-button subtle" title={c.unqueue} onClick={() => post({ type: 'unqueue', index: i })}>
                 <i className="codicon codicon-close" />
               </button>
@@ -367,14 +385,32 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
               <i className="codicon codicon-debug-stop" />
             </button>
           )}
-          <button
-            className="send-button"
-            title={running ? c.queue : c.send}
-            disabled={(!text.trim() && !attachments.length) || attaching > 0}
-            onClick={send}
-          >
-            <i className={cx('codicon', running ? 'codicon-history' : 'codicon-send')} />
-          </button>
+          <div className={cx('send-split', sendMenu && 'open')} ref={sendWrap}>
+            <button
+              className="send-button"
+              title={running ? c.queue : c.send}
+              disabled={(!text.trim() && !attachments.length) || attaching > 0}
+              onClick={() => send()}
+            >
+              <i className={cx('codicon', running ? 'codicon-history' : 'codicon-send')} />
+            </button>
+            <button className="send-more" title={c.sendMenu} aria-haspopup="menu" aria-expanded={sendMenu} onClick={() => setSendMenu((v) => !v)}>
+              <i className="codicon codicon-chevron-down" />
+            </button>
+            {sendMenu && (
+              <div className="picker-menu send-menu" role="menu" aria-label={c.sendMenu}>
+                {(['normal', 'priority'] as const).map((k) => (
+                  <button key={k} role="menuitem" className="picker-option" disabled={(!text.trim() && !attachments.length) || attaching > 0} onClick={() => send(k === 'priority')}>
+                    <span>
+                      <span className="picker-option-label">{c.sendModes[k].label}</span>
+                      <span className="picker-option-desc">{c.sendModes[k].title}</span>
+                    </span>
+                    <kbd className="send-key">{c.sendModes[k].key}</kbd>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

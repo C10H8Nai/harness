@@ -264,7 +264,7 @@ test('telegram tabs: a phone can interrupt its own run, and each button keeps it
   await until(() => state(a).running, 'phone started A');
   const aStop = await until(() => button('x:' + state(a).conversation.id), 'A stop button');
   tg.say('queue A');
-  await until(() => state(a).queue.includes('queue A') && tg.sent().some((c) => c.body.text === words.queued(1)), 'queued while running');
+  await until(() => state(a).queue.some((q) => q.text === 'queue A') && tg.sent().some((c) => c.body.text === words.queued(1)), 'queued while running');
   tg.say('/access full');
   const aConfirm = await until(() => button('P:access:full!:' + state(a).conversation.id), 'A confirmation');
 
