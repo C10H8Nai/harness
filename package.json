@@ -93,6 +93,15 @@
         "icon": "$(link-external)"
       },
       {
+        "command": "harness.newTab",
+        "title": "%command.newTab%",
+        "category": "Harness",
+        "icon": {
+          "light": "media/icon-light.svg",
+          "dark": "media/icon-dark.svg"
+        }
+      },
+      {
         "command": "harness.open",
         "title": "%command.open%",
         "category": "Harness",
@@ -158,12 +167,21 @@
           "command": "harness.open",
           "when": "activeWebviewPanelId != 'harness.panel'",
           "group": "navigation"
+        },
+        {
+          "command": "harness.newTab",
+          "when": "activeWebviewPanelId == 'harness.panel'",
+          "group": "navigation"
         }
       ],
       "commandPalette": [
         { "command": "harness.sidebar.newChat", "when": "false" },
         {
           "command": "harness.open",
+          "when": "false"
+        },
+        {
+          "command": "harness.newTab",
           "when": "false"
         }
       ]

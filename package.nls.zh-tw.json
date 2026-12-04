@@ -4,6 +4,7 @@
   "command.sidebarNewChat": "側邊欄新增對話",
   "command.newChat": "新對話",
   "command.openInEditor": "在編輯器分頁開啟對話",
+  "command.newTab": "在新分頁開新對話",
   "command.open": "開啟 AI 團隊對話",
   "command.refreshAgents": "檢查 agent",
   "command.showLog": "顯示記錄",

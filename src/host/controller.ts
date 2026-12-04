@@ -320,6 +320,12 @@ export class Controller implements vscode.Disposable {
     this.focused(session);
   }
 
+  /** The title button of a team tab: a new chat in a tab of that tab's group. */
+  newTab(): void {
+    const here = [...this.sessions].find((s) => s.panel?.active) ?? this.panelsByFocus[0];
+    this.showPanel(this.createSession('panel'), here?.panel?.viewColumn);
+  }
+
   async revealEditor(): Promise<void> {
     const session = this.panelsByFocus[0] ?? [...this.sessions].find((s) => s.panel);
     if (!session?.panel) return this.openInEditor();

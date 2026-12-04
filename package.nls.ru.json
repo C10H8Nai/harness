@@ -4,6 +4,7 @@
   "command.sidebarNewChat": "Новый чат в боковой панели",
   "command.newChat": "Новый чат",
   "command.openInEditor": "Открыть чат во вкладке редактора",
+  "command.newTab": "Новый чат во вкладке",
   "command.open": "Открыть чат команды ИИ",
   "command.refreshAgents": "Проверить агентов",
   "command.showLog": "Показать лог",

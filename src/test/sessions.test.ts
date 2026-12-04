@@ -179,3 +179,21 @@ test('tabs: restore each preference, give up only untouched startup history and 
     assert.equal(acceptDraft('', 'incoming'), 'incoming');
   } finally { await deactivate(); host.dispose(); }
 });
+
+test('tabs: the title button of a team tab opens a new chat tab in its group, even after the sidebar had the focus', async (t) => {
+  const { sidebar, dispose } = startHost();
+  t.after(dispose);
+  await snapshot(sidebar);
+  const a = await moveSidebar(sidebar);
+  await snapshot(a.webview);
+  a.setActive(true);
+  await sidebar.send({ type: 'focus' });
+  const sidebarId = (await snapshot(sidebar)).conversation.id;
+  const count = mock.panels.length;
+  await mock.commands.get('harness.newTab')!();
+  assert.equal(mock.panels.length, count + 1);
+  const b = mock.panels.at(-1)!;
+  assert.equal(b.viewColumn, a.viewColumn);
+  assert.notEqual((await snapshot(b.webview)).conversation.id, latest(a.webview).conversation.id);
+  assert.equal((await snapshot(sidebar)).conversation.id, sidebarId, 'the sidebar keeps its chat');
+});

@@ -4,6 +4,7 @@
   "command.sidebarNewChat": "New sidebar chat",
   "command.newChat": "New chat",
   "command.openInEditor": "Open chat in an editor tab",
+  "command.newTab": "New chat in a tab",
   "command.open": "Open the AI team chat",
   "command.refreshAgents": "Check agents",
   "command.showLog": "Show log",
