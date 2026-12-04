@@ -11,7 +11,7 @@ import { Header } from './components/Header';
 import { LookStyles } from './components/Looks';
 import { MessageView, RoundHeader } from './components/MessageView';
 import { TrustNotice } from './components/TrustNotice';
-import { post, saveUiState } from './vscode';
+import { loadUiState, post, saveUiState } from './vscode';
 
 export function App() {
   const [state, setState] = useState<ViewState>();
@@ -31,10 +31,20 @@ export function App() {
   useEffect(() => {
     const onMessage = (e: MessageEvent<ToWebview>) => {
       if (e.data?.type === 'state') setState(e.data.state);
+      if (e.data?.type === 'takeDraft') {
+        const draft = composer.current?.takeDraft() ?? loadUiState<{ draft: string }>().draft ?? '';
+        saveUiState({ draft: '', chatMissingNote: false });
+        post({ type: 'sidebarDraft', draft });
+      }
     };
     window.addEventListener('message', onMessage);
+    const onFocus = () => post({ type: 'focus' });
+    window.addEventListener('focus', onFocus);
     post({ type: 'ready' });
-    return () => window.removeEventListener('message', onMessage);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      window.removeEventListener('focus', onFocus);
+    };
   }, []);
 
   // Follow the stream while the user is at the bottom; leave them alone when they scroll up.
@@ -50,8 +60,8 @@ export function App() {
 
   // Which chat this view shows, for VS Code to hand back if it restores the panel after a reload.
   useEffect(() => {
-    if (conversationId) saveUiState({ ...panelMemory(conversationId, hasMessages) });
-  }, [conversationId, hasMessages]);
+    if (conversationId && prefs) saveUiState({ ...panelMemory(conversationId, hasMessages, prefs) });
+  }, [conversationId, hasMessages, prefs]);
 
   // Content also grows without a state change (fonts, expanding tool lists): keep following it.
   useEffect(() => {
@@ -142,6 +152,7 @@ export function App() {
           queue={state.queue}
           discussionAutonomy={state.discussionAutonomy}
           chatMissing={state.chatMissing}
+          incomingDraft={state.incomingDraft}
         />
       ) : (
         <TrustNotice workspace={state.workspace} />

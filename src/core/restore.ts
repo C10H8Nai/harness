@@ -1,3 +1,5 @@
+import { AGENT_IDS, type Prefs } from './types';
+
 /**
  * What a chat webview remembers about itself in its VS Code state, next to the draft. VS Code hands it back when it
  * restores the editor panel after a window reload.
@@ -9,21 +11,38 @@
 export interface PanelMemory {
   conversationId?: string;
   newChat?: boolean;
+  prefs?: Prefs;
 }
 
 /** The webview's memory for the chat it shows now. Both keys are always set, so a stale one never lingers. */
-export function panelMemory(conversationId: string, hasMessages: boolean): PanelMemory {
-  return { conversationId, newChat: !hasMessages };
+export function panelMemory(conversationId: string, hasMessages: boolean, prefs?: Prefs): PanelMemory {
+  return { conversationId, newChat: !hasMessages, ...(prefs && { prefs }) };
 }
 
 /** The memory VS Code passed back: anything else in the state (the draft…) is ignored, malformed values too. */
 export function readPanelMemory(state: unknown): PanelMemory {
   if (!state || typeof state !== 'object') return {};
-  const { conversationId, newChat } = state as Record<string, unknown>;
+  const { conversationId, newChat, prefs } = state as Record<string, unknown>;
   return {
     ...(typeof conversationId === 'string' && conversationId ? { conversationId } : {}),
+    ...(validPrefs(prefs) && { prefs }),
     ...(newChat === true ? { newChat: true } : {}),
   };
+}
+
+function validPrefs(value: unknown): value is Prefs {
+  if (!value || typeof value !== 'object') return false;
+  const p = value as Partial<Prefs>;
+  return (p.mode === 'auto' || p.mode === 'team' || p.mode === 'brainstorm')
+    && (p.profile === 'eco' || p.profile === 'balanced' || p.profile === 'max')
+    && (p.autonomy === 'readonly' || p.autonomy === 'auto' || p.autonomy === 'full')
+    && typeof p.autopilot === 'boolean'
+    && (p.models === undefined || (p.models !== null && typeof p.models === 'object' && !Array.isArray(p.models)
+      && Object.entries(p.models).every(([id, model]) => AGENT_IDS.some((agent) => agent === id) && typeof model === 'string')));
+}
+
+export function acceptDraft(current: string, incoming?: string): string {
+  return current || incoming || '';
 }
 
 /**

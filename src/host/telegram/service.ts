@@ -87,6 +87,10 @@ export class TelegramService implements vscode.Disposable {
   }
 
   /** The chat changed: mirror it. */
+  targetChanged(): void {
+    this.bridge?.targetChanged();
+  }
+
   notify(): void {
     this.bridge?.schedule();
   }

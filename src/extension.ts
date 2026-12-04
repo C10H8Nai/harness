@@ -25,6 +25,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.registerWebviewPanelSerializer('harness.panel', {
       deserializeWebviewPanel: (panel, state) => c.restorePanel(panel, state),
     }),
+    vscode.commands.registerCommand('harness.sidebar.newChat', () => c.newSidebarChat()),
     vscode.commands.registerCommand('harness.newChat', () => c.newChat()),
     vscode.commands.registerCommand('harness.openInEditor', () => c.openInEditor()),
     // The same, as the button in the editor's title bar: it carries the extension's icon instead of "open in a tab".

@@ -4,6 +4,9 @@ import type { AgentId, Autonomy, Prefs, ViewState } from './core/types';
 /** Webview → extension host. */
 export type ToHost =
   | { type: 'ready' }
+  | { type: 'focus' }
+  | { type: 'sidebarDraft'; draft: string }
+  | { type: 'draftReceived' }
   | { type: 'send'; text: string; prefs: Prefs }
   | { type: 'stop' }
   | { type: 'prefs'; prefs: Prefs }
@@ -39,6 +42,7 @@ export type ToHost =
 /** Extension host → webview. */
 export type ToWebview =
   | { type: 'state'; state: ViewState }
+  | { type: 'takeDraft' }
   /** The answer to `attach`, for the view that asked: paths to attach to the draft. */
   | { type: 'attached'; paths: string[] }
   /** The answer to `preview`: a data URL per path, empty when there is no picture to show. */

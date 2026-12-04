@@ -2,13 +2,15 @@
 // (vscode mocked, fake CLIs) talking to a fake Bot API server over HTTP.
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fakeCli } from './helpers';
 import type { ViewState } from '../core/types';
-import { activate } from '../extension';
+import { activate, deactivate } from '../extension';
+import { setLocale, t as strings } from '../i18n';
+import { silentCli, startHost } from './session-host';
 import { chunkMarkdown, markdownToHtml } from '../host/telegram/format';
 import { Lease } from '../host/telegram/lease';
 import * as vscode from './vscode-mock';
@@ -142,7 +144,7 @@ test('telegram bridge: link a chat with a one-time code, then watch and steer th
     workspaceState: vscode.memento(),
     secrets: vscode.secretStorage(),
   };
-  const webview = vscode.fakeWebview();
+  let webview: ReturnType<typeof vscode.fakeWebview>;
   const last = () => webview.posted.filter((m) => m.type === 'state').at(-1)?.state as ViewState | undefined;
   const texts = (chatId = OWNER) => tg.sent(chatId).map((c) => String(c.body.text));
   try {
@@ -150,7 +152,8 @@ test('telegram bridge: link a chat with a one-time code, then watch and steer th
     vscode.mock.inputBox = '123456789:AAFakeTokenForTestsOnly_abcdefghij';
     vscode.mock.infoButton = 'Скопировать команду /start';
     activate(context);
-    vscode.mock.viewProviders.get('harness.chat').resolveWebviewView({ webview, onDidDispose: () => {} });
+    await vscode.mock.commands.get('harness.openInEditor')!();
+    webview = vscode.mock.panels.at(-1)!.webview;
     webview.send({ type: 'ready' });
     await until(() => last()?.agents.every((a) => a.installed), 'agents detected');
     assert.equal(last()!.telegram.state, 'off');
@@ -203,7 +206,8 @@ test('telegram bridge: link a chat with a one-time code, then watch and steer th
     tg.say('/access full');
     await until(() => texts().some((x) => x.startsWith('⚠️ Полный доступ')), 'full access asks first');
     assert.equal(last()!.prefs.autonomy, 'auto');
-    tg.tap('P:access:full!');
+    const confirm = tg.sent().reverse().find((c) => String(c.body.text).startsWith('⚠️ Полный доступ'))!;
+    tg.tap(confirm.body.reply_markup.inline_keyboard[0][0].callback_data);
     await until(() => last()?.prefs.autonomy === 'full', 'full access confirmed');
 
     tg.say('/status');
@@ -222,7 +226,106 @@ test('telegram bridge: link a chat with a one-time code, then watch and steer th
   }
 });
 
+async function pairedHost() {
+  const tg = await fakeTelegram();
+  const root = mkdtempSync(join(tmpdir(), 'harness-mobile-'));
+  const control = { calls: join(root, 'calls'), release: join(root, 'release') };
+  const host = startHost({ settings: { 'harness.telegram.apiUrl': tg.url, 'harness.agents.claude.path': silentCli(control) } });
+  const a = host.restore({});
+  await a.done;
+  await a.panel.webview.send({ type: 'focus' });
+  await a.panel.webview.send({ type: 'ready' });
+  const state = (panel: typeof a.panel) => host.states(panel.webview).at(-1)!;
+  await until(() => state(a.panel)?.agents.every((x) => x.installed), 'agents ready');
+  vscode.mock.inputBox = '123456789:AAFakeTokenForTestsOnly_abcdefghij';
+  vscode.mock.infoButton = strings().telegram.copyCommand;
+  await vscode.mock.commands.get('harness.telegram.connect')!();
+  tg.say(vscode.mock.clipboard);
+  await until(() => state(a.panel)?.telegram.state === 'on', 'phone linked');
+  return { tg, host, control, a: a.panel, state };
+}
+
+test('telegram tabs: a phone can interrupt its own run, and each button keeps its original target', async (testContext) => {
+  const { tg, host, a, state } = await pairedHost();
+  testContext.after(async () => { host.dispose(); await tg.close(); });
+  const words = strings().telegram;
+  const button = (value: string) => tg.sent().flatMap((c) => c.body.reply_markup?.inline_keyboard.flat() ?? [])
+    .find((b) => b.callback_data === value)?.callback_data as string | undefined;
+  async function tap(key: string, response?: string) {
+    const before = tg.calls.length;
+    tg.tap(key);
+    await until(() => tg.calls.slice(before).find((c) => c.method === 'answerCallbackQuery' && c.body.text === response), key);
+  }
+  tg.say('@codex completed in A');
+  await until(() => tg.sent().some((c) => String(c.body.text).includes('<b>Codex</b>')), 'Codex answer');
+  const previous = state(a).conversation.messages.find((m) => m.agent === 'codex')!;
+  const rerun = await until(() => button('v:' + previous.id), 'review action');
+  tg.say('@claude hold A');
+  await until(() => state(a).running, 'phone started A');
+  const aStop = await until(() => button('x:' + state(a).conversation.id), 'A stop button');
+  tg.say('queue A');
+  await until(() => state(a).queue.includes('queue A') && tg.sent().some((c) => c.body.text === words.queued(1)), 'queued while running');
+  tg.say('/access full');
+  const aConfirm = await until(() => button('P:access:full!:' + state(a).conversation.id), 'A confirmation');
+
+  await a.webview.send({ type: 'newChat' });
+  const b = vscode.mock.panels.at(-1)!;
+  await b.webview.send({ type: 'ready' });
+  await a.webview.send({ type: 'focus' });
+  await b.webview.send({ type: 'focus' });
+  tg.say('@claude hold B');
+  await until(() => state(b).running, 'input follows B');
+  assert.ok(state(a).running);
+  await tap('x:', words.otherChat);
+  await tap('P:access:full!', words.otherChat);
+  assert.equal(state(a).prefs.autonomy, 'auto');
+  assert.equal(state(b).prefs.autonomy, 'auto');
+  await tap(aConfirm);
+  await until(() => state(a).prefs.autonomy === 'full', 'only A elevated');
+  await tap(rerun, words.busy);
+  await tap('v:missing', words.busy);
+  await tap('m:missing', words.otherChat);
+  await tap('m:' + previous.id);
+  await until(() => tg.sent().some((c) => String(c.body.text).startsWith('📄 <b>Codex</b>')), 'read full answer while B runs');
+  await tap(aStop, words.stopped);
+  await until(() => !state(a).running && !state(a).queue.length, 'stop only A');
+  assert.ok(state(b).running);
+  assert.equal(state(b).prefs.autonomy, 'auto');
+  await tap(rerun, words.accepted);
+  await until(() => state(a).conversation.messages.some((m) => m.kind === 'review'), 'review added to A');
+  assert.ok(!state(b).conversation.messages.some((m) => m.kind === 'review'));
+  tg.say('/stop');
+  await until(() => !state(b).running, 'phone command stops B');
+  await tap('v:missing', words.otherChat);
+});
+
+test('telegram tabs: closing the only editor keeps its phone chat running and restores it to the sidebar', async (testContext) => {
+  const { tg, host, a, state, control } = await pairedHost();
+  testContext.after(async () => { host.dispose(); await tg.close(); });
+  const id = state(a).conversation.id;
+  tg.say('@claude answer after the tab closes');
+  await until(() => state(a).running, 'first mobile task started');
+  a.dispose();
+  writeFileSync(control.release, '');
+  await until(() => tg.sent().some((c) => String(c.body.text).includes('<b>Claude</b>')), 'reply from closed editor');
+  unlinkSync(control.release);
+  tg.say('@claude second mobile task');
+  await until(() => host.onDisk(id)?.messages.some((m) => m.role === 'user' && m.parts.some((p) => p.type === 'text' && p.text.includes('second mobile task'))), 'new input uses closed editor');
+  tg.say('/stop');
+  await until(() => tg.sent().some((c) => c.body.text === strings().telegram.stopped), 'phone can stop closed editor');
+  await deactivate();
+  const saved = host.onDisk(id)!;
+  assert.equal(saved.messages.at(-1)?.status, 'stopped');
+  assert.equal(host.context.workspaceState.get('harness.lastConversation'), id);
+  host.dispose();
+  const next = startHost({ saved: [saved], workspaceState: host.context.workspaceState });
+  testContext.after(next.dispose);
+  await next.sidebar.send({ type: 'ready' });
+  await until(() => next.states(next.sidebar).at(-1)?.conversation.id === id, 'restart picks up the phone chat');
+});
+
 test('telegram bridge: the "who is working" message comes and goes, the plan card follows the tasks, bad markup falls back to text', async () => {
+  setLocale('ru');
   const { TelegramBridge } = await import('../host/telegram/bridge');
   const { TelegramError } = await import('../host/telegram/api');
   const calls: { method: string; text?: string; id?: number }[] = [];
@@ -243,7 +346,7 @@ test('telegram bridge: the "who is working" message comes and goes, the plan car
   const conv: any = { id: 'c1', title: 'x', createdAt: 0, updatedAt: 0, sessions: {}, messages: [] };
   let running = false;
   const state = () => ({ conversation: conv, history: [], agents: [], running, queue: [], prefs: { mode: 'auto', profile: 'balanced', autonomy: 'auto', autopilot: true }, workspace: 'w', trusted: true, locale: 'ru', telegram: { state: 'on' } }) as any;
-  const bridge = new TelegramBridge({ bot, host: { state, post: async () => {} }, log: { info: () => {}, error: () => {} }, chatId: OWNER, onPaired: () => {}, onUnauthorized: () => {} });
+  const bridge = new TelegramBridge({ bot, host: { state, post: async () => {}, locate: () => undefined }, log: { info: () => {}, error: () => {} }, chatId: OWNER, onPaired: () => {}, onUnauthorized: () => {} });
   const settle = async () => {
     bridge.schedule();
     await new Promise((r) => setTimeout(r, 450));
