@@ -55,6 +55,8 @@ export const mock = {
   /** Webview panel serializers by view type: a test plays VS Code restoring a panel after a reload. */
   panelSerializers: new Map<string, any>(),
   commands: new Map<string, (...a: any[]) => any>(),
+  panels: [] as ReturnType<typeof fakePanel>[],
+  executed: [] as string[],
   opened: [] as { path: string; selection?: Range }[],
   warnings: [] as string[],
   clipboard: '',
@@ -124,8 +126,11 @@ export const window = {
     mock.panelSerializers.set(viewType, serializer);
     return new Disposable(() => mock.panelSerializers.delete(viewType));
   },
-  createWebviewPanel: () => {
-    throw new Error('not mocked');
+  createWebviewPanel: (_type: string, _title: string, column: number) => {
+    const panel = fakePanel(column);
+    mock.panels.push(panel);
+    panel.setActive(true);
+    return panel;
   },
   showTextDocument: async (uri: Uri, opts?: { selection?: Range }) => {
     mock.opened.push({ path: uri.fsPath, selection: opts?.selection });
@@ -149,7 +154,10 @@ export const commands = {
     mock.commands.set(id, fn);
     return new Disposable(() => mock.commands.delete(id));
   },
-  executeCommand: async () => {},
+  executeCommand: async (id: string) => {
+    mock.executed.push(id);
+    return mock.commands.get(id)?.();
+  },
 };
 
 export const env = {
@@ -208,14 +216,26 @@ export function fakeWebview() {
 }
 
 /** A fake editor panel around a fake webview, as VS Code hands one to a panel serializer. */
-export function fakePanel() {
+export function fakePanel(viewColumn = 1) {
+  const focusListeners = new Set<() => void>();
   const listeners: (() => void)[] = [];
   const panel = {
     webview: fakeWebview(),
     iconPath: undefined as unknown,
     active: false,
     disposed: false,
-    reveal: () => {},
+    viewColumn,
+    reveals: 0,
+    reveal() { panel.reveals++; panel.setActive(true); },
+    setActive(value: boolean) {
+      if (value) for (const other of mock.panels) if (other !== panel && other.active) other.setActive(false);
+      panel.active = value;
+      for (const fn of focusListeners) fn();
+    },
+    onDidChangeViewState(fn: () => void) {
+      focusListeners.add(fn);
+      return new Disposable(() => focusListeners.delete(fn));
+    },
     onDidDispose: (fn: () => void) => {
       listeners.push(fn);
       return new Disposable(() => {});

@@ -25,6 +25,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.registerWebviewPanelSerializer('harness.panel', {
       deserializeWebviewPanel: (panel, state) => c.restorePanel(panel, state),
     }),
+    vscode.commands.registerCommand('harness.sidebar.newChat', () => c.newSidebarChat()),
     vscode.commands.registerCommand('harness.newChat', () => c.newChat()),
     vscode.commands.registerCommand('harness.openInEditor', () => c.openInEditor()),
     vscode.commands.registerCommand('harness.refreshAgents', () => c.refreshAgents().then(() => c.refreshLimits(undefined, true))),

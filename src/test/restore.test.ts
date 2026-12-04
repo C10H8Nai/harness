@@ -2,120 +2,18 @@
 // on disk even if the reload came mid-run. `vscode` is mocked; stand-in CLIs never spend quota.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
-import { newConversation } from '../core/orchestrator';
 import { chatMissingNote, panelMemory, readPanelMemory } from '../core/restore';
-import type { Conversation, ViewState } from '../core/types';
-import { activate, deactivate } from '../extension';
+import { deactivate } from '../extension';
 import { ConversationStore } from '../host/store';
 import { fakeCli } from './helpers';
+import { chat, gate, PREFS, silentCli, startHost, until } from './session-host';
 import * as vscode from './vscode-mock';
 
 process.env.CODEX_HOME = mkdtempSync(join(tmpdir(), 'harness-codex-'));
-
-async function until<T>(fn: () => T | undefined, what: string, ms = 10_000): Promise<T> {
-  const start = Date.now();
-  for (;;) {
-    const v = fn();
-    if (v) return v;
-    if (Date.now() - start > ms) throw new Error(`timeout: ${what}`);
-    await new Promise((r) => setTimeout(r, 20));
-  }
-}
-
-/** A promise the test opens by hand: through `vscode.mock.fsGate` it holds a read or write exactly until then. */
-function gate() {
-  let open!: () => void;
-  const held = new Promise<void>((r) => (open = r));
-  return { held, open };
-}
-
-const PREFS = { mode: 'auto', profile: 'balanced', autonomy: 'readonly', autopilot: false } as const;
-
-/**
- * A stand-in CLI that answers `--version`, quota and model-list queries, then stays silent: a run that never sends a
- * token. A node script, so it runs on Windows too (`cli.cmd` is the shim npm would write).
- */
-function silentCli(): string {
-  const bin = join(mkdtempSync(join(tmpdir(), 'harness-silent-')), 'cli');
-  writeFileSync(
-    bin,
-    `#!/usr/bin/env node
-const args = process.argv.slice(2);
-if (args[0] === '--version') { console.log('0.0.0-fake'); process.exit(0); }
-// Quota and model-list queries (\`-p /usage\`, \`codex app-server\`, \`-p --input-format …\`, \`gemini models\`).
-if (args[0] === 'app-server' || args[0] === 'models' || (args[0] === '-p' && (args[1] === '/usage' || args[1] === '--input-format'))) process.exit(0);
-setTimeout(() => {}, 30_000);
-`,
-  );
-  chmodSync(bin, 0o755);
-  if (process.platform === 'win32') writeFileSync(`${bin}.cmd`, '@node "%~dp0\\cli" %*\r\n');
-  return bin;
-}
-
-function chat(title: string): Conversation {
-  const c = newConversation();
-  c.title = title;
-  c.messages.push({ id: randomUUID(), role: 'user', parts: [{ type: 'text', text: title }], status: 'done', createdAt: Date.now() });
-  return c;
-}
-
-/**
- * Activates the extension on a workspace whose storage already holds `saved` (the window's last chat: `last`).
- * The sidebar view opens too, as in VS Code.
- */
-function startHost(
-  opts: { saved?: Conversation[]; last?: string; settings?: Record<string, unknown>; fsGate?: typeof vscode.mock.fsGate } = {},
-) {
-  const root = mkdtempSync(join(tmpdir(), 'harness-restore-'));
-  vscode.mock.workspaceDir = join(root, 'project');
-  mkdirSync(vscode.mock.workspaceDir);
-  vscode.mock.warnings = [];
-  vscode.mock.fsGate = opts.fsGate;
-  vscode.mock.settings = {
-    'harness.agents.claude.path': fakeCli('claude-stream.jsonl'),
-    'harness.agents.codex.path': fakeCli('codex-stream.jsonl'),
-    'harness.agents.gemini.path': fakeCli('gemini-stream.jsonl'),
-    'harness.routing.classifier': 'heuristic',
-    'harness.language': 'en',
-    ...opts.settings,
-  };
-  const chats = join(root, 'workspace', 'conversations');
-  mkdirSync(chats, { recursive: true });
-  const workspaceState = vscode.memento();
-  for (const c of opts.saved ?? []) writeFileSync(join(chats, `${c.id}.json`), JSON.stringify(c));
-  void workspaceState.update('harness.conversations', (opts.saved ?? []).map((c) => ({ id: c.id, title: c.title, updatedAt: c.updatedAt })));
-  if (opts.last) void workspaceState.update('harness.lastConversation', opts.last);
-  const context: any = {
-    subscriptions: [],
-    extensionUri: vscode.Uri.file(resolve(__dirname, '..')),
-    globalStorageUri: vscode.Uri.file(join(root, 'global')),
-    storageUri: vscode.Uri.file(join(root, 'workspace')),
-    globalState: vscode.memento(),
-    workspaceState,
-    secrets: vscode.secretStorage(),
-  };
-  activate(context);
-  const sidebar = vscode.fakeWebview();
-  vscode.mock.viewProviders.get('harness.chat').resolveWebviewView({ webview: sidebar, onDidDispose: () => {} });
-  const states = (w: ReturnType<typeof vscode.fakeWebview>) => w.posted.filter((m) => m.type === 'state').map((m) => m.state as ViewState);
-  const onDisk = (id: string): Conversation | undefined => {
-    const f = join(chats, `${id}.json`);
-    return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : undefined;
-  };
-  const restore = (state: unknown) => {
-    const panel = vscode.fakePanel();
-    const done = vscode.mock.panelSerializers.get('harness.panel').deserializeWebviewPanel(panel, state) as Promise<void>;
-    return { panel, done };
-  };
-  const dispose = () => {
-    for (const d of context.subscriptions) d.dispose?.();
-  };
-  return { context, sidebar, states, onDisk, restore, dispose };
-}
 
 test('restore: the panel comes back on the chat it showed, even when the window last saved another', async () => {
   const x = chat('X');
@@ -147,11 +45,11 @@ test('restore: the panel comes back on the chat it showed, even when the window 
     'X never shows in the panel',
   );
   assert.equal(first.chatMissing, undefined);
-  assert.equal(context.workspaceState.get('harness.lastConversation'), y.id);
+  assert.equal(context.workspaceState.get('harness.lastConversation'), x.id);
   dispose();
 });
 
-test('restore: a chat that is gone keeps the startup chat and marks the panel, with no dialog', async () => {
+test('restore: a chat that is gone opens a blank tab and marks the panel, with no dialog', async () => {
   const x = chat('X');
   const z = chat('Z');
   const { sidebar, states, restore, dispose } = startHost({ saved: [x, z], last: x.id });
@@ -159,7 +57,8 @@ test('restore: a chat that is gone keeps the startup chat and marks the panel, w
   await done;
   await panel.webview.send({ type: 'ready' });
   const s = states(panel.webview).at(-1)!;
-  assert.equal(s.conversation.id, x.id);
+  assert.notEqual(s.conversation.id, x.id);
+  assert.deepEqual(s.conversation.messages, []);
   assert.equal(s.chatMissing, true);
   assert.deepEqual(vscode.mock.warnings, []);
   await sidebar.send({ type: 'ready' });
@@ -175,7 +74,7 @@ test('restore: a chat that is gone keeps the startup chat and marks the panel, w
   await sidebar.send({ type: 'openChat', id: z.id });
   await panel.webview.send({ type: 'ready' });
   const after = states(panel.webview).at(-1)!;
-  assert.equal(after.conversation.id, z.id);
+  assert.equal(after.conversation.id, s.conversation.id);
   assert.equal(after.chatMissing, true, 'switching chats elsewhere leaves the note alone');
 
   // The panel takes the note over (it keeps it with its draft): the host's mark goes.
@@ -196,7 +95,7 @@ test('restore: an unsent new chat comes back empty with its draft, not as the la
   assert.notEqual(s.conversation.id, x.id);
   assert.equal(s.conversation.messages.length, 0);
   assert.equal(s.chatMissing, undefined, 'no note: nothing was lost');
-  assert.equal(context.workspaceState.get('harness.lastConversation'), undefined);
+  assert.equal(context.workspaceState.get('harness.lastConversation'), x.id);
   dispose();
 });
 
@@ -297,13 +196,15 @@ test('restore: a panel closed while the last chat is still loading changes nothi
   dispose();
 });
 
-test('restore: one editor panel; a second restored panel closes', async () => {
+test('restore: both editor panels remain open', async () => {
   const { restore, dispose } = startHost();
   const a = restore({});
   const b = restore({});
   await Promise.all([a.done, b.done]);
   assert.equal(a.panel.disposed, false);
-  assert.equal(b.panel.disposed, true);
+  assert.equal(b.panel.disposed, false);
+  await Promise.all([a.panel.webview.send({ type: 'ready' }), b.panel.webview.send({ type: 'ready' })]);
+  assert.notEqual(a.panel.webview.posted.at(-1).state.conversation.id, b.panel.webview.posted.at(-1).state.conversation.id);
   dispose();
 });
 
@@ -326,8 +227,11 @@ test('restore: a chat that is running keeps the screen; the run is on disk befor
   await done;
   panel.webview.send({ type: 'ready' });
   const s = await until(() => states(panel.webview).at(-1), 'panel state');
-  assert.equal(s.conversation.id, id, 'the running chat stays');
-  assert.equal(s.running, true);
+  assert.equal(s.conversation.id, y.id);
+  assert.equal(s.running, false);
+  await sidebar.send({ type: 'ready' });
+  assert.equal(states(sidebar).at(-1)!.conversation.id, id);
+  assert.equal(states(sidebar).at(-1)!.running, true);
   dispose();
 });
 

@@ -1,11 +1,12 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
-import { chatMissingNote } from '../../core/restore';
+import { acceptDraft, chatMissingNote } from '../../core/restore';
 import type { AgentView, Autonomy, Mode, Prefs, Profile } from '../../core/types';
 import { t } from '../../i18n';
 import { AGENT_SHORT, cx } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
 
 export interface ComposerHandle {
+  takeDraft(): string;
   fill(text: string, mode?: Mode): void;
 }
 
@@ -17,6 +18,7 @@ interface Props {
   queue: string[];
   /** Restored after a reload without its chat: the draft was written for a chat that is gone. */
   chatMissing?: boolean;
+  incomingDraft?: string;
 }
 
 interface MentionOption {
@@ -34,7 +36,7 @@ const MODES: { id: Mode; icon: string }[] = [
 const PROFILES: Profile[] = ['eco', 'balanced', 'max'];
 const AUTONOMY: Autonomy[] = ['readonly', 'auto', 'full'];
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue, chatMissing }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue, chatMissing, incomingDraft }, ref) {
   const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
   // The missing-chat note travels with the draft in the view's state (read before the first render, like the draft).
   const [keptNote, setKeptNote] = useState(() => loadUiState<{ chatMissingNote: boolean }>().chatMissingNote === true);
@@ -44,6 +46,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   const area = useRef<HTMLTextAreaElement>(null);
 
   useImperativeHandle(ref, () => ({
+    takeDraft() {
+      setText('');
+      setKeptNote(false);
+      return text;
+    },
     fill(value, mode) {
       setText(value);
       if (mode && mode !== prefs.mode) onPrefs({ ...prefs, mode });
@@ -58,6 +65,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     if (note !== keptNote) setKeptNote(note);
     saveUiState({ draft: text, chatMissingNote: note });
   }, [text, note]);
+
+  useEffect(() => {
+    if (incomingDraft === undefined) return;
+    setText((current) => acceptDraft(current, incomingDraft));
+    post({ type: 'draftReceived' });
+  }, [incomingDraft]);
 
   // From here on the view keeps the note itself: the host's mark goes.
   useEffect(() => {

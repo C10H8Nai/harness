@@ -3,6 +3,9 @@ import type { AgentId, Prefs, ViewState } from './core/types';
 /** Webview → extension host. */
 export type ToHost =
   | { type: 'ready' }
+  | { type: 'focus' }
+  | { type: 'sidebarDraft'; draft: string }
+  | { type: 'draftReceived' }
   | { type: 'send'; text: string; prefs: Prefs }
   | { type: 'stop' }
   | { type: 'prefs'; prefs: Prefs }
@@ -25,4 +28,4 @@ export type ToHost =
   | { type: 'command'; command: 'settings' | 'refresh' | 'limits' | 'log' | 'trust' | 'telegram' };
 
 /** Extension host → webview. */
-export type ToWebview = { type: 'state'; state: ViewState };
+export type ToWebview = { type: 'state'; state: ViewState } | { type: 'takeDraft' };

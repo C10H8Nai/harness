@@ -270,6 +270,7 @@ export interface ViewState {
   telegram: TelegramView;
   /** This panel came back after a reload, but its chat no longer exists: the draft in it was written for that chat. */
   chatMissing?: boolean;
+  incomingDraft?: string;
 }
 
 export function messageText(m: ChatMessage): string {
