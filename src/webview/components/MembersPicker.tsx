@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { pickMembers, toggleMember, usable } from '../../core/members';
 import { AGENT_IDS, type AgentView, type Prefs } from '../../core/types';
 import { t } from '../../i18n';
-import { AGENT_SHORT, cx } from '../util';
+import { cx } from '../util';
+import { AvatarFace } from './Looks';
 
 /**
  * The toolbar's members menu: which agents this chat works with. `agents` already carry the chat's pick
@@ -68,7 +69,9 @@ export function MembersPicker({ agents, prefs, onPrefs }: { agents: AgentView[];
                 onClick={() => next && onPrefs(next)}
               >
                 <span className={cx('member-check', checked && 'on')}>{checked && <i className="codicon codicon-check" />}</span>
-                <span className={cx('avatar', 'small', `agent-${a.id}`)}>{AGENT_SHORT[a.id]}</span>
+                <span className={cx('avatar', 'small', `agent-${a.id}`)}>
+                  <AvatarFace agent={a.id} />
+                </span>
                 <span>
                   <span className="picker-option-label">{a.label}</span>
                   <span className="picker-option-desc">{reason ?? (a.excluded ? m.left : s.agents.taglines[a.id])}</span>

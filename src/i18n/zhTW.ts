@@ -54,6 +54,7 @@ export const zhTW: Strings = {
     disabledInSettings: '已在設定中停用',
     installAgy: '請安裝 Antigravity CLI（agy）',
     cliNotFound: '找不到 CLI',
+    notInChat: '本頁未參與',
   },
 
   header: {
@@ -149,6 +150,15 @@ export const zhTW: Strings = {
     profile: '額度用量',
     access: 'agent 可以在專案裡做什麼',
     discussionAccess: '腦力激盪時 agent 可以做什麼（設定 harness.brainstorm.autonomy）',
+    members: {
+      button: (n, total) => `成員 ${n}/${total}`,
+      title: '本頁參與成員',
+      keepOne: '至少保留 1 位',
+      left: '本頁未參與（不回應路由與 @ 點名）',
+      last: '至少要保留一位成員',
+      only: '僅套用目前分頁',
+      all: '全部選取',
+    },
   },
 
   message: {
@@ -239,6 +249,7 @@ export const zhTW: Strings = {
     noAgents: '沒有可用的 agent。請確認 CLI 已安裝，並在 Harness 設定中啟用。',
     routerNoAgents: '沒有可用的 agent：請檢查 CLI 的安裝與 Harness 設定。',
     unavailable: (agents) => `無法使用：${agents}，已略過。`,
+    notMember: (agents) => `本頁未參與：${agents}。可在輸入框下方的「成員」選單加回。`,
     reviewNeedsSecond: '審查需要第二個可用的 agent。',
     planUnparsed: (isPlan) => `無法解析組長的計畫，沒有分派任何任務。${isPlan ? '請按計畫下方的「重試」。' : '請按「再迭代一次」。'}`,
     noTaskDone: '這次迭代沒有任何任務成功，團隊已停止。原因見上方訊息。',
@@ -251,6 +262,7 @@ export const zhTW: Strings = {
     handoffDeferred: (waiting) => `交棒延後：CEO 有新訊息。等待回覆的有：${waiting}。`,
     calledBy: (agent, from) => `${agent}（由 ${from} 呼叫）`,
     busy: '（忙碌中）',
+    leftOut: '（本頁未參與）',
     noHandoff: (agents) => `不交棒：${agents} 目前無法使用。`,
     outOfQuota: (reset) => `（額度用完，${reset}）`,
     takeover: (from, reset, to) => `${from} 的訂閱額度用完了（${reset}）。由 ${to} 接手。`,

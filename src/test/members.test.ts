@@ -292,7 +292,7 @@ test('members: tabs keep their own pick; a new tab starts with the last one; a r
   assert.deepEqual(excluded(await snapshot(sidebar)), ['claude']);
   const opening = mock.commands.get('harness.openInEditor')!();
   await until(() => sidebar.posted.at(-1)?.type === 'takeDraft' || undefined, 'draft requested');
-  await sidebar.send({ type: 'sidebarDraft', draft: '' });
+  await sidebar.send({ type: 'sidebarDraft', draft: { text: '', attachments: [] } });
   await opening;
   const a = mock.panels.at(-1)!;
   assert.deepEqual((await snapshot(a.webview)).prefs.agents, ['codex', 'gemini']);
