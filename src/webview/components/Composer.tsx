@@ -1,5 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
 import { lookOf, mentionLabel } from '../../core/appearance';
+import { usable } from '../../core/members';
 import { acceptDraft, chatMissingNote } from '../../core/restore';
 import type { AgentId, AgentView, Autonomy, ComposerDraft, Mode, Prefs, Profile } from '../../core/types';
 import { t } from '../../i18n';
@@ -9,6 +10,7 @@ import { usePreview } from '../previews';
 import { cx } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
 import { AvatarFace } from './Looks';
+import { MembersPicker } from './MembersPicker';
 
 export interface ComposerHandle {
   takeDraft(): void;
@@ -213,8 +215,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     ...agents.map((a) => ({
       id: a.id,
       label: a.label,
-      hint: a.installed && a.enabled ? s.agents.taglines[a.id] : a.installed ? s.agents.disabled : s.agents.notInstalled,
-      disabled: !a.installed || !a.enabled,
+      hint: usable(a) ? s.agents.taglines[a.id] : !a.installed ? s.agents.notInstalled : !a.enabled ? s.agents.disabled : s.agents.notInChat,
+      disabled: !usable(a),
       mention: mentionLabel(a.id, mention?.query),
       aliases: lookOf(a.id).aliases,
     })),
@@ -419,6 +421,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
           label={brainstorm ? c.discussionAccess : c.access}
           danger={access === 'full'}
         />
+        <MembersPicker agents={agents} prefs={prefs} onPrefs={onPrefs} />
       </div>
       </div>
     </div>

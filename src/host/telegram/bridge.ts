@@ -1,3 +1,4 @@
+import { usable } from '../../core/members';
 import { parseMentions } from '../../core/orchestrator';
 import { stripPlanBlock } from '../../core/plan';
 import { type Logger, truncate } from '../../core/proc';
@@ -312,6 +313,7 @@ export class TelegramBridge {
         const [agent, index] = arg.split(':');
         const view = state.agents.find((a) => a.id === agent);
         if (!view) return toast();
+        if (view.excluded) return toast(t().notices.notMember(view.label));
         await toast();
         return this.pin(view, index === '-' ? undefined : view.models[Number(index)]);
       }
@@ -353,12 +355,15 @@ export class TelegramBridge {
     const pins = state.prefs.models ?? {};
     const id = agentArg ? agentAlias(agentArg) : undefined;
     if (agentArg && !id) return this.reply(s.unknownAgent);
+    // A chat that left agents out lists only its members; a chat with everyone keeps the full list.
+    const shown = state.agents.filter((a) => !a.excluded);
     if (!id) {
-      const lines = state.agents.map((a) => (pins[a.id] ? s.pinned(a.label, `<code>${escapeHtml(pins[a.id]!)}</code>`) : s.unpinned(a.label)));
-      const keyboard = [state.agents.filter((a) => a.installed && a.enabled).map((a) => ({ text: a.label, callback_data: `M:${a.id}` }))];
+      const lines = shown.map((a) => (pins[a.id] ? s.pinned(a.label, `<code>${escapeHtml(pins[a.id]!)}</code>`) : s.unpinned(a.label)));
+      const keyboard = [shown.filter(usable).map((a) => ({ text: a.label, callback_data: `M:${a.id}` }))];
       return this.reply([s.models, ...lines].join('\n'), { keyboard, silent: true });
     }
     const view = state.agents.find((a) => a.id === id)!;
+    if (view.excluded) return this.reply(escapeHtml(t().notices.notMember(view.label)), { silent: true });
     if (!modelArg) {
       const rows: Keyboard = [[{ text: `${pins[id] ? '' : '✓ '}${s.auto}`, callback_data: `pin:${id}:-` }]];
       // callback_data is capped at 64 bytes: the model goes by its index in the list.
@@ -398,7 +403,7 @@ export class TelegramBridge {
       const until = exhaustedUntil(a.limits);
       const pinned = state.prefs.models?.[a.id];
       const parts = [
-        !a.installed || !a.enabled ? s.agentOff : a.busy ? s.agentBusy : s.agentIdle,
+        !usable(a) ? s.agentOff : a.busy ? s.agentBusy : s.agentIdle,
         until ? s.outOfQuota(formatReset(until)) : limitsLine(a),
         pinned ? `📌 <code>${escapeHtml(pinned)}</code>` : '',
       ].filter(Boolean);
@@ -554,7 +559,7 @@ export class TelegramBridge {
     const row: { text: string; callback_data: string }[] = [];
     const work = m.kind !== 'synthesis' && m.kind !== 'review' && m.kind !== 'plan';
     const redoable = work && m.kind !== 'task' && m.kind !== 'report';
-    const canReview = state.agents.filter((x) => x.installed && x.enabled).length >= 2;
+    const canReview = state.agents.filter(usable).length >= 2;
     if (m.status === 'error' || m.status === 'stopped') {
       const out = m.agent && exhaustedUntil(state.agents.find((x) => x.id === m.agent)?.limits);
       const elsewhere = out && m.kind !== 'brainstorm' && m.kind !== 'debate' && m.kind !== 'fix';

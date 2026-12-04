@@ -124,7 +124,9 @@ function AgentPill({ agent, pinned, effort, levels, onPin, onEffort }: PinProps)
   const [open, setOpen] = useState(false);
   const off = !agent.installed || !agent.enabled;
   const { agents: a, limits } = t();
-  const status = !agent.installed ? a.notInstalled : !agent.enabled ? a.disabled : agent.busy ? a.working : a.ready;
+  // Left out of this chat: the card says so, its model and quota menu still work.
+  const left = !off && agent.excluded;
+  const status = !agent.installed ? a.notInstalled : !agent.enabled ? a.disabled : agent.busy ? a.working : left ? a.notInChat : a.ready;
   const until = exhaustedUntil(agent.limits);
   const tooltip = [
     `${agent.label}${agent.version ? ` ${agent.version}` : ''} — ${status}`,
@@ -139,7 +141,7 @@ function AgentPill({ agent, pinned, effort, levels, onPin, onEffort }: PinProps)
     .join('\n');
 
   return (
-    <div className={cx('agent-card', `agent-${agent.id}`, off && 'off', agent.busy && 'busy', !!until && 'out', open && 'open')}>
+    <div className={cx('agent-card', `agent-${agent.id}`, off && 'off', left && 'excluded', agent.busy && 'busy', !!until && 'out', open && 'open')}>
       <div
         className="agent-card-face"
         title={open ? undefined : tooltip}
@@ -155,6 +157,10 @@ function AgentPill({ agent, pinned, effort, levels, onPin, onEffort }: PinProps)
         </div>
         {off ? (
           <div className="agent-card-status">{status}</div>
+        ) : left && !agent.busy ? (
+          <div className="agent-card-status">
+            <i className="codicon codicon-circle-slash" /> {status}
+          </div>
         ) : until ? (
           <div className="agent-card-status quota">
             <i className="codicon codicon-error" /> {a.outOfQuota}

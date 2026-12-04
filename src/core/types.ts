@@ -243,13 +243,18 @@ export interface Prefs {
   models?: Partial<Record<AgentId, string>>;
   /** Efforts the CEO pinned: every run of that agent uses it instead of the tier's effort. */
   efforts?: Partial<Record<AgentId, Effort>>;
+  /** The agents this chat works with (non-empty, known ids, each once); everyone usable when absent. */
+  agents?: AgentId[];
 }
 
 export interface AgentView {
   id: AgentId;
   label: string;
   installed: boolean;
+  /** The global switch (`harness.agents.<id>.enabled`). */
   enabled: boolean;
+  /** Left out of this chat's members: `enabled` still tells about the settings. */
+  excluded?: boolean;
   version?: string;
   error?: string;
   limits?: AgentLimits;

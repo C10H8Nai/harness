@@ -77,12 +77,13 @@ export class Router {
     private readonly geminiModels: () => string[] = () => [],
   ) {}
 
-  /** Full routing for a message without an explicit @mention. */
-  async route(text: string, ctx: RouteContext, signal: AbortSignal): Promise<{ route: RouteInfo; team: boolean }> {
+  /** Full routing for a message without an explicit @mention. `current`: the context once the assessment is back. */
+  async route(text: string, ctx: RouteContext, signal: AbortSignal, current: () => RouteContext = () => ctx): Promise<{ route: RouteInfo; team: boolean }> {
     const a = await this.assess(text, ctx, signal);
-    const agent = this.pickAgent(a, ctx);
+    const now = current();
+    const agent = this.pickAgent(a, now);
     if (!agent) throw new Error(t().notices.routerNoAgents);
-    return { route: this.finish(agent, a, ctx, a.via), team: !!a.team && ctx.available.length >= 2 };
+    return { route: this.finish(agent, a, now, a.via), team: !!a.team && now.available.length >= 2 };
   }
 
   /**

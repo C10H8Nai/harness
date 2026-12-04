@@ -11,6 +11,7 @@ import { CodexAdapter } from '../core/agents/codex';
 import { GeminiAdapter } from '../core/agents/gemini';
 import { ChatSession, type SharedDeps } from './session';
 import type { BridgeTarget } from './telegram/bridge';
+import { withValidMembers } from '../core/members';
 import { readPanelMemory } from '../core/restore';
 import type { Logger } from '../core/proc';
 import { Router, type RouterConfig } from '../core/router';
@@ -95,7 +96,7 @@ export class Controller implements vscode.Disposable {
 
     this.store = new ConversationStore(context);
     this.limits = context.globalState.get('harness.limits', {});
-    this.defaultPrefs = { ...DEFAULT_PREFS, ...context.globalState.get<Partial<Prefs>>('harness.prefs', {}) };
+    this.defaultPrefs = withValidMembers({ ...DEFAULT_PREFS, ...context.globalState.get<Partial<Prefs>>('harness.prefs', {}) });
     this.avatarDir = vscode.Uri.joinPath(context.globalStorageUri, 'avatars');
     // Shared by every window; another window's change re-renders this one.
     this.looks = new LookStore(context.globalStorageUri.fsPath, context.globalState.get<Looks>('harness.looks'), () => this.emitAll());
@@ -117,7 +118,8 @@ export class Controller implements vscode.Disposable {
       maxHandoffs: () => vscode.workspace.getConfiguration('harness').get<number>('team.maxHandoffs', 6),
       discussionAutonomy: () => this.discussionAutonomy(),
     };
-    const sidebarPrefs = context.workspaceState.get<Prefs>('harness.sidebarPrefs');
+    const saved = context.workspaceState.get<Prefs>('harness.sidebarPrefs');
+    const sidebarPrefs = saved && withValidMembers(saved);
     this.sidebar = this.createSession('sidebar', sidebarPrefs);
     this.target = this.sidebar;
     if (!sidebarPrefs) void context.workspaceState.update('harness.sidebarPrefs', this.sidebar.prefs);
@@ -223,7 +225,7 @@ export class Controller implements vscode.Disposable {
   // ---------- Webviews ----------
 
   private createSession(kind: 'sidebar' | 'panel', prefs = this.defaultPrefs): ChatSession {
-    const session: ChatSession = new ChatSession(kind, prefs, this.sharedDeps, this.store,
+    const session: ChatSession = new ChatSession(kind, withValidMembers(prefs), this.sharedDeps, this.store,
       () => this.scheduleEmit(session), () => this.scheduleEmit(), (value) => {
         this.defaultPrefs = value;
         void this.context.globalState.update('harness.prefs', value);
@@ -606,6 +608,7 @@ export class Controller implements vscode.Disposable {
         label: agentName(id),
         installed: !!this.statuses[id]?.installed,
         enabled: this.isEnabled(id),
+        ...(session.prefs.agents && !session.prefs.agents.includes(id) && { excluded: true }),
         version: this.statuses[id]?.version,
         error: this.statuses[id]?.error,
         limits: this.limits[id],

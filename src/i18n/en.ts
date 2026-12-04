@@ -57,6 +57,7 @@ export const en = {
     disabledInSettings: 'disabled in settings',
     installAgy: 'install Antigravity CLI (agy)',
     cliNotFound: 'CLI not found',
+    notInChat: 'not in this chat',
   },
 
   header: {
@@ -154,6 +155,15 @@ export const en = {
     profile: 'Limit usage',
     access: 'What agents may do in the project',
     discussionAccess: 'What agents may do in brainstorms (the harness.brainstorm.autonomy setting)',
+    members: {
+      button: (n: number, total: number) => `Members ${n}/${total}`,
+      title: 'Agents taking part in this chat',
+      keepOne: 'at least 1 stays',
+      left: 'not taking part (no routing, no @mentions)',
+      last: 'The last member stays',
+      only: 'This chat only',
+      all: 'Select all',
+    },
   },
 
   message: {
@@ -244,6 +254,7 @@ export const en = {
     noAgents: 'No agents available. Check that the CLIs are installed and enabled in the Harness settings.',
     routerNoAgents: 'No agents available: check the CLI installation and the Harness settings.',
     unavailable: (agents: string) => `Unavailable: ${agents}, skipping.`,
+    notMember: (agents: string) => `Not taking part in this chat: ${agents}. Add them in the Members menu under the input.`,
     reviewNeedsSecond: 'A review needs a second available agent.',
     planUnparsed: (isPlan: boolean) =>
       `Couldn’t parse the lead’s plan, no tasks were assigned. ${isPlan ? 'Click “Retry” under the plan.' : 'Click “Another iteration”.'}`,
@@ -258,6 +269,7 @@ export const en = {
     handoffDeferred: (waiting: string) => `Handoff postponed: the CEO has a new message. Waiting for an answer: ${waiting}.`,
     calledBy: (agent: string, from: string) => `${agent} (called by ${from})`,
     busy: ' (busy)',
+    leftOut: ' (not taking part in this chat)',
     noHandoff: (agents: string) => `Not handing the turn over: ${agents} unavailable right now.`,
     outOfQuota: (reset: string) => ` (out of quota, ${reset})`,
     takeover: (from: string, reset: string, to: string) => `${from} ran out of its subscription quota (${reset}). ${to} takes over.`,
