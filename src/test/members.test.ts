@@ -1,4 +1,4 @@
-// Each chat's members (P00S03C01): the pick's checks, which agents a chat puts to work, and how tabs keep their pick.
+// Each chat's members (P01S03C01, formerly P00S03C01): the pick's checks, which agents a chat puts to work, and how tabs keep their pick.
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';

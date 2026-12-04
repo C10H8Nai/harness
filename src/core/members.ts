@@ -1,3 +1,5 @@
+import { formatReset, t } from '../i18n';
+import { spentUntil } from './quota';
 import { AGENT_IDS, type AgentId, type AgentView, type Prefs } from './types';
 
 /**
@@ -48,6 +50,35 @@ export function toggleMember(agents: AgentView[], prefs: Prefs, id: AgentId): Pr
   if (!picked.includes(id)) return pickMembers(prefs, [...picked, id]);
   const rest = picked.filter((x) => x !== id);
   return agents.some((a) => rest.includes(a.id) && a.installed && a.enabled) ? pickMembers(prefs, rest) : undefined;
+}
+
+/** Prefs without a reviewer that isn't a known agent (the chat then reviews automatically); everything else stays. */
+export function withValidReviewer<T extends Partial<Prefs>>(prefs: T): T {
+  if (prefs.reviewer === undefined || AGENT_IDS.some((id) => id === prefs.reviewer)) return prefs;
+  const { reviewer: _, ...rest } = prefs;
+  return rest as T;
+}
+
+/** The chat's reviewer, or automatic review when undefined. New chats start automatic: their prefs come without one. */
+export function pickReviewer(prefs: Prefs, reviewer?: AgentId): Prefs {
+  const { reviewer: _, ...rest } = prefs;
+  return reviewer ? { ...rest, reviewer } : rest;
+}
+
+/**
+ * Why Review can't start in this chat with `reviewer` (automatic when undefined), or undefined when it can: shown
+ * at the button, where the CEO is looking, rather than as a notice at the end of the chat.
+ */
+export function reviewBlocked(agents: AgentView[], reviewer?: AgentId): string | undefined {
+  const s = t();
+  if (!reviewer) return agents.filter(usable).length < 2 ? s.notices.reviewNeedsSecond : undefined;
+  const a = agents.find((x) => x.id === reviewer);
+  if (!a) return undefined;
+  if (!a.installed) return s.agents.notInstalled;
+  if (!a.enabled) return s.agents.disabledInSettings;
+  if (a.excluded) return s.agents.notInChat;
+  const spent = spentUntil(a.limits);
+  return spent === undefined ? undefined : s.notices.reviewerOutOfQuota(a.label, formatReset(spent));
 }
 
 /** The chat works with `ids`; picking everyone drops the list, so the prefs look as they did before members existed. */

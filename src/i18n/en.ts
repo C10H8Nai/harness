@@ -206,6 +206,7 @@ export const en = {
       continueReady: 'Run the next iteration from the lead’s plan',
       debate: { label: 'Another round', title: 'Each participant critiques the colleagues’ answers, then a new summary' },
       review: { label: 'Review', title: 'A check by an agent from another vendor' },
+      reviewer: { title: 'Who reviews (remembered for this chat)', auto: 'Auto', autoDesc: 'an agent other than the author', author: 'author' },
       stronger: { label: 'Stronger', title: 'Redo with the same agent one level up (stronger model / more effort)' },
     },
     tokens: 'Tokens: input (with cache) / output',
@@ -225,6 +226,7 @@ export const en = {
     unavailable: (agents: string) => `Unavailable: ${agents}, skipping.`,
     notMember: (agents: string) => `Not taking part in this chat: ${agents}. Add them in the Members menu under the input.`,
     reviewNeedsSecond: 'A review needs a second available agent.',
+    reviewerOutOfQuota: (agent: string, reset: string) => `${agent} is out of its subscription quota${reset ? ` (${reset})` : ''}. Pick another reviewer.`,
     planUnparsed: (isPlan: boolean) =>
       `Couldn’t parse the lead’s plan, no tasks were assigned. ${isPlan ? 'Click “Retry” under the plan.' : 'Click “Another iteration”.'}`,
     noTaskDone: 'No task of the iteration succeeded, so the team stopped. The reasons are in the messages above.',
@@ -250,6 +252,7 @@ export const en = {
   /** Why a run went to this agent and level: shown under the reply and in the model chip. */
   reasons: {
     review: (author: string) => `review of ${author}’s answer`,
+    reviewOwn: 'a second look at its own answer',
     fix: (reviewer: string) => `fixes after ${reviewer}’s review`,
     stronger: 'the CEO asked for a stronger run',
     retry: 'retry after an error',

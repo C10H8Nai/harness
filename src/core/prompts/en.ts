@@ -45,6 +45,18 @@ export const en = {
       .filter(Boolean)
       .join('\n\n'),
 
+  reviewOwn: (question: string | undefined, answer: string, tools: string) =>
+    [
+      'The CEO asks you to take a second, critical look at your own earlier answer.',
+      question ? `The task:\n"""\n${question}\n"""` : '',
+      `Your answer:\n"""\n${answer}\n"""`,
+      tools ? `Your actions:\n${tools}` : '',
+      "If you changed files, look at the changes (git diff, reading files). Don't change anything now.",
+      "First line: the verdict, ✅ Accept / ⚠️ Has issues / ❌ Redo. Then specific remarks as a list: file:line, what's wrong, how to fix it. No filler.",
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+
   fix: (reviewer: string, review: string) =>
     [
       `${reviewer} reviewed your work and left remarks:`,

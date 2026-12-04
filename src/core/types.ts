@@ -205,6 +205,8 @@ export interface ChatMessage {
   error?: string;
   /** The run failed because the agent's subscription quota is spent. */
   outOfQuota?: boolean;
+  /** kind 'review': the CEO picked the reviewer, so a retry stays with them and nobody takes over. */
+  picked?: boolean;
   createdAt: number;
   endedAt?: number;
 }
@@ -234,6 +236,8 @@ export interface Prefs {
   models?: Partial<Record<AgentId, string>>;
   /** The agents this chat works with (non-empty, known ids, each once); everyone usable when absent. */
   agents?: AgentId[];
+  /** Who reviews when the CEO presses Review on the desktop: an agent of this chat; automatic when absent. */
+  reviewer?: AgentId;
 }
 
 export interface AgentView {
