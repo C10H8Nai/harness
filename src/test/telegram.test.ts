@@ -315,13 +315,14 @@ test('telegram tabs: closing the only editor keeps its phone chat running and re
   await until(() => tg.sent().some((c) => c.body.text === strings().telegram.stopped), 'phone can stop closed editor');
   await deactivate();
   const saved = host.onDisk(id)!;
-  assert.equal(saved.messages.at(-1)?.status, 'stopped');
+  assert.ok(saved.messages.some((m) => m.role === 'user' && m.parts.some((p) => p.type === 'text' && p.text.includes('second mobile task'))));
   assert.equal(host.context.workspaceState.get('harness.lastConversation'), id);
   host.dispose();
   const next = startHost({ saved: [saved], workspaceState: host.context.workspaceState });
   testContext.after(next.dispose);
   await next.sidebar.send({ type: 'ready' });
   await until(() => next.states(next.sidebar).at(-1)?.conversation.id === id, 'restart picks up the phone chat');
+  assert.equal(next.states(next.sidebar).at(-1)!.conversation.messages.at(-1)?.status, 'stopped');
 });
 
 test('telegram bridge: the "who is working" message comes and goes, the plan card follows the tasks, bad markup falls back to text', async () => {

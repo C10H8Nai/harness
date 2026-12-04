@@ -267,6 +267,11 @@ export interface TelegramView {
   window?: string;
 }
 
+export interface ComposerDraft {
+  text: string;
+  attachments: string[];
+}
+
 export interface ViewState {
   conversation: Conversation;
   history: { id: string; title: string; updatedAt: number }[];
@@ -287,7 +292,7 @@ export interface ViewState {
   looks?: Looks;
   /** This panel came back after a reload, but its chat no longer exists: the draft in it was written for that chat. */
   chatMissing?: boolean;
-  incomingDraft?: string;
+  incomingDraft?: ComposerDraft;
 }
 
 export function messageText(m: ChatMessage): string {

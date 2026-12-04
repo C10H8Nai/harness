@@ -1,6 +1,6 @@
 import type * as vscode from 'vscode';
 import { newConversation, Orchestrator, type OrchestratorDeps } from '../core/orchestrator';
-import type { Conversation, Prefs } from '../core/types';
+import type { ComposerDraft, Conversation, Prefs } from '../core/types';
 import type { ToHost } from '../protocol';
 import type { ConversationStore } from './store';
 
@@ -13,7 +13,7 @@ export class ChatSession {
   panel?: vscode.WebviewPanel;
   webview?: vscode.Webview;
   chatMissing = false;
-  incomingDraft?: string;
+  incomingDraft?: ComposerDraft;
   private pendingSave?: Conversation;
   private saveTimer?: NodeJS.Timeout;
   private closing = false;

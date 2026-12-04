@@ -1,11 +1,11 @@
 import type { LookChange, LookOwner } from './core/appearance';
-import type { AgentId, Autonomy, Prefs, ViewState } from './core/types';
+import type { AgentId, Autonomy, ComposerDraft, Prefs, ViewState } from './core/types';
 
 /** Webview → extension host. */
 export type ToHost =
   | { type: 'ready' }
   | { type: 'focus' }
-  | { type: 'sidebarDraft'; draft: string }
+  | { type: 'sidebarDraft'; draft: ComposerDraft }
   | { type: 'draftReceived' }
   | { type: 'send'; text: string; prefs: Prefs }
   | { type: 'stop' }

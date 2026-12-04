@@ -28,8 +28,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('harness.sidebar.newChat', () => c.newSidebarChat()),
     vscode.commands.registerCommand('harness.newChat', () => c.newChat()),
     vscode.commands.registerCommand('harness.openInEditor', () => c.openInEditor()),
-    // The same, as the button in the editor's title bar: it carries the extension's icon instead of "open in a tab".
-    vscode.commands.registerCommand('harness.open', () => c.openInEditor()),
+    // 編輯器標題列回到最近使用的團隊分頁。
+    vscode.commands.registerCommand('harness.open', () => c.revealEditor()),
     vscode.commands.registerCommand('harness.refreshAgents', () => c.refreshAgents().then(() => c.refreshLimits(undefined, true))),
     vscode.commands.registerCommand('harness.showLog', () => log.show()),
     vscode.commands.registerCommand('harness.telegram.connect', () => c.telegram.connect()),

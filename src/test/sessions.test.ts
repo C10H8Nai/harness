@@ -19,7 +19,7 @@ async function snapshot(web: Web) {
 async function moveSidebar(sidebar: Web, draft = '') {
   const opening = mock.commands.get('harness.openInEditor')!();
   await until(() => sidebar.posted.at(-1)?.type === 'takeDraft' || undefined, 'draft requested');
-  await sidebar.send({ type: 'sidebarDraft', draft });
+  await sidebar.send({ type: 'sidebarDraft', draft: { text: draft, attachments: draft ? ['diagram.png'] : [] } });
   await opening;
   return mock.panels.at(-1)!;
 }
@@ -39,7 +39,7 @@ test('tabs: move the live sidebar with its draft, independently queue, run, stop
   const aFirst = await snapshot(a.webview);
   assert.equal(aFirst.conversation.id, aId);
   assert.ok(aFirst.running);
-  assert.equal(aFirst.incomingDraft, 'unsent for A');
+  assert.deepEqual(aFirst.incomingDraft, { text: 'unsent for A', attachments: ['diagram.png'] });
   await a.webview.send({ type: 'draftReceived' });
   assert.notEqual((await snapshot(sidebar)).conversation.id, aId);
   assert.equal(latest(sidebar).running, false);

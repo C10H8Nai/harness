@@ -1,6 +1,7 @@
 {
   "description": "A team chat with Claude Code, Codex and Antigravity on your own subscriptions: task routing by model and effort, brainstorms, cross-review.",
   "untrusted.description": "Agents run commands and edit files in the project, so in Restricted Mode the chat only opens for reading history.",
+  "command.sidebarNewChat": "New sidebar chat",
   "command.newChat": "New chat",
   "command.openInEditor": "Open chat in an editor tab",
   "command.open": "Open the AI team chat",

@@ -32,9 +32,12 @@ export function App() {
     const onMessage = (e: MessageEvent<ToWebview>) => {
       if (e.data?.type === 'state') setState(e.data.state);
       if (e.data?.type === 'takeDraft') {
-        const draft = composer.current?.takeDraft() ?? loadUiState<{ draft: string }>().draft ?? '';
-        saveUiState({ draft: '', chatMissingNote: false });
-        post({ type: 'sidebarDraft', draft });
+        if (composer.current) composer.current.takeDraft();
+        else {
+          const saved = loadUiState<{ draft: string; attachments: string[] }>();
+          saveUiState({ draft: '', attachments: [], chatMissingNote: false });
+          post({ type: 'sidebarDraft', draft: { text: saved.draft ?? '', attachments: saved.attachments ?? [] } });
+        }
       }
     };
     window.addEventListener('message', onMessage);

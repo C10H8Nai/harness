@@ -76,7 +76,7 @@
     "commands": [
       {
         "command": "harness.sidebar.newChat",
-        "title": "%command.newChat%",
+        "title": "%command.sidebarNewChat%",
         "category": "Harness",
         "icon": "$(add)"
       },

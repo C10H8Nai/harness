@@ -17,6 +17,7 @@ import { Router, type RouterConfig } from '../core/router';
 import {
   AGENT_IDS,
   type AgentAdapter,
+  type ComposerDraft,
   type AgentId,
   type AgentLimits,
   type AgentStatus,
@@ -53,10 +54,11 @@ export class Controller implements vscode.Disposable {
   private readonly dirty = new Set<ChatSession>();
   private sidebar: ChatSession;
   private target: ChatSession;
+  private panelsByFocus: ChatSession[] = [];
   private sidebarTouched = false;
   private moving?: Promise<void>;
   private requestDraft?: () => void;
-  private takeDraft?: (draft: string) => void;
+  private takeDraft?: (draft: ComposerDraft) => void;
   private readonly statusItem: vscode.StatusBarItem;
   private readonly disposables: vscode.Disposable[] = [];
   private statuses: Partial<Record<AgentId, AgentStatus>> = {};
@@ -232,6 +234,9 @@ export class Controller implements vscode.Disposable {
   }
 
   private focused(session: ChatSession): void {
+    if (session.panel && this.panelsByFocus[0] !== session) {
+      this.panelsByFocus = [session, ...this.panelsByFocus.filter((s) => s !== session)];
+    }
     if (session === this.target) return;
     const previous = this.target;
     this.target = session;
@@ -254,7 +259,7 @@ export class Controller implements vscode.Disposable {
     return new vscode.Disposable(() => {
       detach.dispose();
       if (this.sidebar.webview === webview) this.sidebar.webview = undefined;
-      this.takeDraft?.('');
+      this.takeDraft?.({ text: '', attachments: [] });
     });
   }
 
@@ -283,7 +288,7 @@ export class Controller implements vscode.Disposable {
     const session = this.sidebar;
     const webview = session.webview;
     if (webview) {
-      const draft = await new Promise<string>((resolve, reject) => {
+      const draft = await new Promise<ComposerDraft>((resolve, reject) => {
         this.takeDraft = resolve;
         this.requestDraft = () => {
           this.requestDraft = undefined;
@@ -293,7 +298,7 @@ export class Controller implements vscode.Disposable {
         };
         if (this.readyViews.has(webview)) this.requestDraft();
       }).finally(() => { this.takeDraft = undefined; this.requestDraft = undefined; });
-      session.incomingDraft = draft || undefined;
+      session.incomingDraft = draft.text || draft.attachments.length ? draft : undefined;
     }
     const replacement = this.createSession('sidebar', session.prefs);
     replacement.webview = session.webview;
@@ -313,6 +318,13 @@ export class Controller implements vscode.Disposable {
     this.focused(session);
   }
 
+  async revealEditor(): Promise<void> {
+    const session = this.panelsByFocus[0] ?? [...this.sessions].find((s) => s.panel);
+    if (!session?.panel) return this.openInEditor();
+    session.panel.reveal(session.panel.viewColumn);
+    this.focused(session);
+  }
+
   private bindPanel(session: ChatSession, panel: vscode.WebviewPanel): void {
     session.panel = panel;
     panel.iconPath = vscode.Uri.joinPath(this.context.extensionUri, 'media', 'icon.svg');
@@ -320,6 +332,7 @@ export class Controller implements vscode.Disposable {
       if (panel.active) this.focused(session);
     });
     panel.onDidDispose(() => {
+      this.panelsByFocus = this.panelsByFocus.filter((s) => s !== session);
       session.panel = undefined;
       session.webview = undefined;
       this.releaseIdle(session);

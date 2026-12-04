@@ -1,7 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
 import { lookOf, mentionLabel } from '../../core/appearance';
 import { acceptDraft, chatMissingNote } from '../../core/restore';
-import type { AgentId, AgentView, Autonomy, Mode, Prefs, Profile } from '../../core/types';
+import type { AgentId, AgentView, Autonomy, ComposerDraft, Mode, Prefs, Profile } from '../../core/types';
 import { t } from '../../i18n';
 import { IMAGE_FILE } from '../../core/paths';
 import type { ToWebview } from '../../protocol';
@@ -11,7 +11,7 @@ import { loadUiState, post, saveUiState } from '../vscode';
 import { AvatarFace } from './Looks';
 
 export interface ComposerHandle {
-  takeDraft(): string;
+  takeDraft(): void;
   fill(text: string, mode?: Mode): void;
 }
 
@@ -25,7 +25,7 @@ interface Props {
   discussionAutonomy?: Autonomy;
   /** Restored after a reload without its chat: the draft was written for a chat that is gone. */
   chatMissing?: boolean;
-  incomingDraft?: string;
+  incomingDraft?: ComposerDraft;
 }
 
 interface MentionOption {
@@ -110,11 +110,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   const note = chatMissingNote(keptNote, chatMissing, [text, ...attachments].join(' '));
   const area = useRef<HTMLTextAreaElement>(null);
 
+  const [handoffRequested, setHandoffRequested] = useState(false);
+
   useImperativeHandle(ref, () => ({
     takeDraft() {
-      setText('');
-      setKeptNote(false);
-      return text;
+      setHandoffRequested(true);
     },
     fill(value, mode) {
       setText(value);
@@ -132,10 +132,21 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   }, [text, attachments, note]);
 
   useEffect(() => {
-    if (incomingDraft === undefined) return;
-    setText((current) => acceptDraft(current, incomingDraft));
+    if (!incomingDraft) return;
+    setText((current) => acceptDraft(current, incomingDraft.text));
+    setAttachments((current) => [...new Set([...current, ...incomingDraft.attachments])]);
     post({ type: 'draftReceived' });
   }, [incomingDraft]);
+
+  useEffect(() => {
+    if (!handoffRequested || attaching) return;
+    post({ type: 'sidebarDraft', draft: { text, attachments } });
+    saveUiState({ draft: '', attachments: [], chatMissingNote: false });
+    setText('');
+    setAttachments([]);
+    setKeptNote(false);
+    setHandoffRequested(false);
+  }, [handoffRequested, attaching, text, attachments]);
 
   // From here on the view keeps the note itself: the host's mark goes.
   useEffect(() => {

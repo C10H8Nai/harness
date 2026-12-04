@@ -1,6 +1,7 @@
 {
   "description": "和 Claude Code、Codex、Antigravity 一起工作的團隊對話，用的是你自己的訂閱：依模型與思考程度分派任務、腦力激盪、交叉審查。",
   "untrusted.description": "agent 會在專案裡執行指令、修改檔案，所以在受限模式下，對話只能開啟來查看紀錄。",
+  "command.sidebarNewChat": "側邊欄新增對話",
   "command.newChat": "新對話",
   "command.openInEditor": "在編輯器分頁開啟對話",
   "command.open": "開啟 AI 團隊對話",
