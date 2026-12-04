@@ -143,6 +143,14 @@ export const zhTW: Strings = {
     stopAll: '全部停止（Esc）',
     queue: '加入佇列（Enter）',
     send: '送出（Enter）',
+    sendMenu: '送出方式',
+    sendModes: {
+      normal: { label: '送出', title: '有人在忙就排到本頁隊尾', key: 'Enter' },
+      priority: { label: '插隊送出', title: '點名的人空閒：立刻唯讀回答；在忙：排到本頁隊首', key: 'Alt+Enter' },
+    },
+    ahead: '插隊',
+    aheadNext: '本輪結束後接著跑',
+    aheadRouting: '正在決定由誰回答…',
     mode: '模式',
     autopilot: 'Autopilot',
     autopilotOn: 'Autopilot 已開啟：團隊會反覆進行「計畫 → 任務 → 檢查」，直到組長認為目標達成，或需要你做決定',
@@ -292,6 +300,7 @@ export const zhTW: Strings = {
     manual: '手動選擇',
     continued: '延續這個 agent 的工作',
     mention: '由提及指定',
+    side: '插隊旁問：唯讀',
     heuristic: '依文字判斷',
   },
 

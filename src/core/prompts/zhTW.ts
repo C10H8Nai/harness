@@ -198,6 +198,7 @@ export const zhTW: Prompts = {
     truncated: '\n…[已截斷]',
     tasks: '任務：',
     scope: (scope) => `（範圍：${scope}）`,
+    live: '（仍在執行，以下是目前已寫出的部分）',
   },
 
   classifier: (team, recent, task) =>
