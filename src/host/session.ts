@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type * as vscode from 'vscode';
 import { chatMembers, withValidMembers } from '../core/members';
 import { newConversation, Orchestrator, type OrchestratorDeps } from '../core/orchestrator';
@@ -5,11 +6,14 @@ import type { AgentId, Conversation, Prefs } from '../core/types';
 import type { ToHost } from '../protocol';
 import type { ConversationStore } from './store';
 
-type RunRequest = Extract<ToHost, { type: 'send' | 'stop' | 'review' | 'fix' | 'rerun' | 'debate' | 'continueTeam' | 'unqueue' }>;
+type RunRequest = Extract<ToHost, { type: 'send' | 'stop' | 'review' | 'fix' | 'rerun' | 'debate' | 'continueTeam' | 'unqueue' | 'sendQueued' }>;
 export type SharedDeps = Omit<OrchestratorDeps, 'onChange' | 'onRunStart' | 'onSettled' | 'hasQueued'>;
 type SendRequest = Extract<RunRequest, { type: 'send' }>;
-/** A queued message. One sent ahead (P01S04) keeps the recipients chosen for it (none yet while the router chooses). */
-type Queued = SendRequest & { to?: AgentId[] };
+/**
+ * A queued message, with an ID of its own for the view to act on. One sent ahead (P01S04) keeps the recipients chosen
+ * for it (none yet while the router chooses).
+ */
+type Queued = SendRequest & { id: string; to?: AgentId[] };
 
 export class ChatSession {
   readonly orch: Orchestrator;
@@ -61,7 +65,7 @@ export class ChatSession {
         if (!m.text.trim()) return;
         if (this.orch.running && m.priority) return this.sendAhead(m);
         if (this.orch.running) {
-          this.queue.push(m);
+          this.queue.push({ ...m, id: randomUUID() });
           return this.changed();
         }
         return this.orch.send(m.text, m.prefs);
@@ -71,6 +75,14 @@ export class ChatSession {
       case 'unqueue':
         this.queue.splice(m.index, 1);
         return this.changed();
+      case 'sendQueued': {
+        // Gone from the queue meanwhile: nothing to do. A message already sent ahead is first in line anyway.
+        const item = this.queue.find((q) => q.id === m.id);
+        if (!item || item.priority) return;
+        this.queue.splice(this.queue.indexOf(item), 1);
+        if (!this.orch.running) return this.orch.send(item.text, item.prefs);
+        return this.sendAhead({ type: 'send', text: item.text, prefs: item.prefs, priority: true });
+      }
       case 'review': return this.orch.review(m.id, this.prefs);
       case 'fix': return this.orch.fix(m.id, this.prefs);
       case 'rerun': return this.orch.rerun(m.id, this.prefs, m.stronger);
@@ -101,7 +113,7 @@ export class ChatSession {
    * running work; a busy one, or several, get the message first once the current turn ends. Other chats are untouched.
    */
   private async sendAhead(m: SendRequest): Promise<void> {
-    const item: Queued = { ...m };
+    const item: Queued = { ...m, id: randomUUID() };
     // After the messages sent ahead before it, before the ordinary ones.
     this.queue.splice(this.queue.filter((q) => q.priority).length, 0, item);
     this.changed();

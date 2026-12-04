@@ -263,6 +263,8 @@ export interface TelegramView {
 
 /** A message waiting for its chat to be free. Those sent ahead (P01S04) come first and keep whom they are for. */
 export interface QueuedView {
+  /** Given when it was queued: the view acts on this message even if the queue moved meanwhile. */
+  id: string;
   text: string;
   /** Sent ahead: it runs right after the current turn. */
   priority?: boolean;

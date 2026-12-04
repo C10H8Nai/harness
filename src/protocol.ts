@@ -19,6 +19,8 @@ export type ToHost =
   | { type: 'debate'; round: string }
   | { type: 'continueTeam'; id: string }
   | { type: 'unqueue'; index: number }
+  /** A queued message sent ahead after all (P01S04 D5): same rules as "Send ahead". */
+  | { type: 'sendQueued'; id: string }
   /** The draft a restored panel's note was about is gone (sent or cleared): drop the note for this view. */
   | { type: 'dropChatMissing' }
   /** The CEO says the agent has quota again (renewed or upgraded plan). */

@@ -46,6 +46,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
   const [active, setActive] = useState(0);
   const [sendMenu, setSendMenu] = useState(false);
+  // The send mode stays as picked (P01S04 D4). Kept with this view: a reload brings it back, a new tab starts plain.
+  const [ahead, setAhead] = useState(() => loadUiState<{ sendAhead: boolean }>().sendAhead === true);
   const sendWrap = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
 
@@ -139,13 +141,19 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     requestAnimationFrame(() => area.current?.setSelectionRange(pos, pos));
   };
 
-  /** `priority`: "Send ahead" for this message only (P01S04): the composer keeps no such state. */
+  /** `priority`: "Send ahead" for this message (P01S04); the mode Enter uses is `ahead`. */
   const send = (priority = false) => {
     setSendMenu(false);
     if (!text.trim()) return;
     post({ type: 'send', text: text.trim(), prefs, ...(priority && { priority: true }) });
     setText('');
     setMention(null);
+  };
+  /** Picks the send mode from the menu; a draft goes out with it right away. */
+  const pick = (priority: boolean) => {
+    setAhead(priority);
+    saveUiState({ sendAhead: priority });
+    send(priority);
   };
   const nameOf = (id: string) => agents.find((a) => a.id === id)?.label ?? id;
 
@@ -169,7 +177,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      send(e.altKey);
+      // Alt+Enter: the other mode, for this message only.
+      send(e.altKey ? !ahead : ahead);
     } else if (e.key === 'Escape' && running) {
       post({ type: 'stop' });
     }
@@ -185,6 +194,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
               {q.priority ? <b className="queue-badge">{c.ahead}</b> : <i className="codicon codicon-clock" />}
               <span>{q.text}</span>
               {q.priority && <em className="queue-when">{q.to ? `${q.to.map(nameOf).join(', ')} · ${c.aheadNext}` : c.aheadRouting}</em>}
+              {!q.priority && (
+                <button className="icon-button subtle" title={c.queuedAhead} onClick={() => post({ type: 'sendQueued', id: q.id })}>
+                  <i className="codicon codicon-arrow-up" />
+                </button>
+              )}
               <button className="icon-button subtle" title={c.unqueue} onClick={() => post({ type: 'unqueue', index: i })}>
                 <i className="codicon codicon-close" />
               </button>
@@ -246,12 +260,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
           )}
           <div className={cx('send-split', sendMenu && 'open')} ref={sendWrap}>
             <button
-              className="send-button"
-              title={running ? c.queue : c.send}
+              className={cx('send-button', ahead && 'ahead')}
+              title={ahead ? c.sendAheadNow : running ? c.queue : c.send}
               disabled={!text.trim()}
-              onClick={() => send()}
+              onClick={() => send(ahead)}
             >
-              <i className={cx('codicon', running ? 'codicon-history' : 'codicon-send')} />
+              <i className={cx('codicon', ahead ? 'codicon-arrow-up' : running ? 'codicon-history' : 'codicon-send')} />
             </button>
             <button className="send-more" title={c.sendMenu} aria-haspopup="menu" aria-expanded={sendMenu} onClick={() => setSendMenu((v) => !v)}>
               <i className="codicon codicon-chevron-down" />
@@ -259,12 +273,19 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
             {sendMenu && (
               <div className="picker-menu send-menu" role="menu" aria-label={c.sendMenu}>
                 {(['normal', 'priority'] as const).map((k) => (
-                  <button key={k} role="menuitem" className="picker-option" disabled={!text.trim()} onClick={() => send(k === 'priority')}>
+                  <button
+                    key={k}
+                    role="menuitemradio"
+                    aria-checked={(k === 'priority') === ahead}
+                    className={cx('picker-option', (k === 'priority') === ahead && 'selected')}
+                    onClick={() => pick(k === 'priority')}
+                  >
+                    <i className={cx('codicon', (k === 'priority') === ahead ? 'codicon-check' : 'codicon-blank')} />
                     <span>
                       <span className="picker-option-label">{c.sendModes[k].label}</span>
                       <span className="picker-option-desc">{c.sendModes[k].title}</span>
                     </span>
-                    <kbd className="send-key">{c.sendModes[k].key}</kbd>
+                    <kbd className="send-key">{(k === 'priority') === ahead ? 'Enter' : 'Alt+Enter'}</kbd>
                   </button>
                 ))}
               </div>

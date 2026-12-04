@@ -403,7 +403,7 @@ export class Controller implements vscode.Disposable {
       case 'dropChatMissing':
         session.chatMissing = false;
         return this.scheduleEmit(session);
-      case 'send': case 'stop': case 'review': case 'fix': case 'rerun': case 'debate': case 'continueTeam': case 'unqueue':
+      case 'send': case 'stop': case 'review': case 'fix': case 'rerun': case 'debate': case 'continueTeam': case 'unqueue': case 'sendQueued':
         return session.run(m);
       case 'prefs': return session.setPrefs(m.prefs);
       case 'newChat':
@@ -477,7 +477,7 @@ export class Controller implements vscode.Disposable {
         models: this.modelChoices(id),
       })),
       running: session.orch.running,
-      queue: session.queue.map((q) => ({ text: q.text, ...(q.priority && { priority: true }), ...(q.to && { to: q.to }) })),
+      queue: session.queue.map((q) => ({ id: q.id, text: q.text, ...(q.priority && { priority: true }), ...(q.to && { to: q.to }) })),
       prefs: session.prefs,
       workspace: vscode.workspace.workspaceFolders?.[0]?.name,
       trusted: vscode.workspace.isTrusted,
