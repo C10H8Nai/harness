@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { exhaustedUntil } from '../../core/quota';
-import type { AgentView, LimitWindow, Prefs, TelegramView, ViewState } from '../../core/types';
+import type { AgentId, AgentLimits, AgentView, LimitWindow, Prefs, TelegramView, ViewState } from '../../core/types';
 import { formatReset, t } from '../../i18n';
 import { AGENT_SHORT, cx, limitLevel, limitsTooltip, liveWindow, relativeTime } from '../util';
 import { post } from '../vscode';
@@ -13,6 +13,8 @@ interface Props {
 
 export function Header({ state, prefs, onPrefs }: Props) {
   const [historyOpen, setHistoryOpen] = useState(false);
+  // One capsule's panel at a time: opening another closes it.
+  const [panel, setPanel] = useState<AgentId>();
   const { conversation, history } = state;
   const hasMessages = conversation.messages.length > 0;
   const s = t();
@@ -41,6 +43,8 @@ export function Header({ state, prefs, onPrefs }: Props) {
             key={a.id}
             agent={a}
             pinned={prefs.models?.[a.id]}
+            open={panel === a.id}
+            onOpen={(open) => setPanel((v) => (open ? a.id : v === a.id ? undefined : v))}
             onPin={(model) => onPrefs({ ...prefs, models: { ...prefs.models, [a.id]: model } })}
           />
         ))}
@@ -70,10 +74,21 @@ function TelegramButton({ view }: { view: TelegramView }) {
   );
 }
 
-function AgentPill({ agent, pinned, onPin }: { agent: AgentView; pinned?: string; onPin: (model: string | undefined) => void }) {
-  const [open, setOpen] = useState(false);
+function AgentPill({
+  agent,
+  pinned,
+  open,
+  onOpen,
+  onPin,
+}: {
+  agent: AgentView;
+  pinned?: string;
+  open: boolean;
+  onOpen: (open: boolean) => void;
+  onPin: (model: string | undefined) => void;
+}) {
   const off = !agent.installed || !agent.enabled;
-  const { agents: a, limits } = t();
+  const a = t().agents;
   const status = !agent.installed ? a.notInstalled : !agent.enabled ? a.disabled : agent.busy ? a.working : a.ready;
   const until = exhaustedUntil(agent.limits);
   const tooltip = [
@@ -89,30 +104,21 @@ function AgentPill({ agent, pinned, onPin }: { agent: AgentView; pinned?: string
 
   return (
     <div className={cx('agent-card', `agent-${agent.id}`, off && 'off', agent.busy && 'busy', !!until && 'out', open && 'open')}>
-      <div
+      <button
+        type="button"
         className="agent-card-face"
         title={open ? undefined : tooltip}
-        onClick={() => (off ? post({ type: 'command', command: agent.installed ? 'settings' : 'refresh' }) : setOpen((v) => !v))}
+        // The name may be folded away when narrow: the button still says whose it is.
+        aria-label={`${agent.label} — ${status}`}
+        aria-haspopup={off ? undefined : 'menu'}
+        aria-expanded={off ? undefined : open}
+        onClick={() => (off ? post({ type: 'command', command: agent.installed ? 'settings' : 'refresh' }) : onOpen(!open))}
       >
-        <div className="agent-card-top">
-          <span className="avatar small">{AGENT_SHORT[agent.id]}</span>
-          <span className="agent-card-name">{agent.label}</span>
-          {pinned && <i className="codicon codicon-pinned agent-card-pin" />}
-        </div>
-        {off ? (
-          <div className="agent-card-status">{status}</div>
-        ) : until ? (
-          <div className="agent-card-status quota">
-            <i className="codicon codicon-error" /> {a.outOfQuota}
-          </div>
-        ) : (
-          <div className="meters">
-            <Meter label={limits.meterFiveHours} w={agent.limits?.fiveHour} />
-            <Meter label={limits.meterWeek} w={agent.limits?.weekly} />
-          </div>
-        )}
-      </div>
-      {open && <AgentMenu agent={agent} pinned={pinned} until={until} onPin={onPin} onClose={() => setOpen(false)} />}
+        <span className="avatar small">{AGENT_SHORT[agent.id]}</span>
+        <span className="agent-card-name">{agent.label}</span>
+        {off ? <span className="agent-card-status">{status}</span> : <QuotaRing limits={agent.limits} out={!!until} />}
+      </button>
+      {open && <AgentMenu agent={agent} pinned={pinned} until={until} onPin={onPin} onClose={() => onOpen(false)} />}
     </div>
   );
 }
@@ -156,6 +162,8 @@ function AgentMenu({ agent, pinned, until, onPin, onClose }: { agent: AgentView;
         </button>
       ))}
       <div className="picker-separator" />
+      <QuotaDetail limits={agent.limits} />
+      <div className="picker-separator" />
       {until && (
         <button className="picker-option" role="menuitem" onClick={() => (post({ type: 'resetQuota', agent: agent.id }), onClose())}>
           <i className="codicon codicon-play" />
@@ -173,10 +181,45 @@ function AgentMenu({ agent, pinned, until, onPin, onClose }: { agent: AgentView;
   );
 }
 
+/** The share left of a quota window, 0–100; undefined without data (or for a window the plan doesn't have). */
+function leftOf(w?: LimitWindow | null): number | undefined {
+  const live = liveWindow(w);
+  return live ? Math.round(100 - Math.min(100, Math.max(0, live.usedPercent))) : undefined;
+}
+
+/** The capsule's quota at a glance: of the 5h and weekly windows, the one with less left, battery-style like the meters. */
+function QuotaRing({ limits, out }: { limits?: AgentLimits; out: boolean }) {
+  const windows = [limits?.fiveHour, limits?.weekly];
+  const lefts = windows.map(leftOf).filter((n): n is number => n !== undefined);
+  const left = lefts.length ? Math.min(...lefts) : undefined;
+  // A plan with neither window has no limit to show; otherwise no data yet.
+  const unlimited = left === undefined && windows.every((w) => w === null);
+  const level = out ? 'high' : left !== undefined ? limitLevel(100 - left) : undefined;
+  return (
+    <span className={cx('quota-ring', level)} style={{ '--left': `${left ?? (unlimited ? 100 : 0)}%` } as CSSProperties}>
+      <span className="quota-ring-dial" />
+      <span className="quota-ring-value">{left !== undefined ? `${left}%` : unlimited ? '∞' : '—'}</span>
+    </span>
+  );
+}
+
+/** Both quota windows with their reset times: what the capsule's ring sums up. */
+function QuotaDetail({ limits }: { limits?: AgentLimits }) {
+  const s = t().limits;
+  const reset = (w?: LimitWindow | null) => (w && liveWindow(w) === w ? formatReset(w.resetsAt) : '');
+  return (
+    <div className="agent-menu-limits">
+      <Meter label={s.meterFiveHours} w={limits?.fiveHour} />
+      <span className="meter-reset">{reset(limits?.fiveHour)}</span>
+      <Meter label={s.meterWeek} w={limits?.weekly} />
+      <span className="meter-reset">{reset(limits?.weekly)}</span>
+    </div>
+  );
+}
+
 /** Remaining share of one quota window, battery-style. `null`: the plan has no such window. */
 function Meter({ label, w }: { label: string; w?: LimitWindow | null }) {
-  const live = liveWindow(w);
-  const left = live ? Math.round(100 - Math.min(100, Math.max(0, live.usedPercent))) : undefined;
+  const left = leftOf(w);
   const level = left !== undefined ? limitLevel(100 - left) : undefined;
   const s = t().limits;
   return (
