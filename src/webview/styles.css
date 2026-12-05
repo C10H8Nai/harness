@@ -1496,6 +1496,8 @@ kbd {
 }
 
 .suggestion-ghost {
+  /* Keep the clamped height: stretched to a taller textarea (a long placeholder sized it), it would show every line. */
+  align-self: start;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
