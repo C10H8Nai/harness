@@ -1474,6 +1474,52 @@ kbd {
   color: var(--vscode-input-placeholderForeground);
 }
 
+/* The suggestion and the textarea share one grid cell, so the field grows to fit up to two lines of the suggestion. */
+.input-field {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+
+.input-field > * {
+  grid-area: 1 / 1;
+}
+
+.input-field > textarea {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Fill the cell so a click on the suggestion's second line still lands in the textarea. */
+.input-field.offering > textarea {
+  min-height: 100%;
+}
+
+.suggestion-ghost {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  padding: 2px 0;
+  line-height: 1.45;
+  color: var(--vscode-input-placeholderForeground);
+  pointer-events: none;
+}
+
+.suggestion-key {
+  align-self: center;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 10px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
 .input-actions {
   display: flex;
   gap: 2px;

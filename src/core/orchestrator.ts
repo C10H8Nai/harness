@@ -7,6 +7,7 @@ import { prompts } from './prompts';
 import type { Logger } from './proc';
 import { truncate } from './proc';
 import { exhaustedUntil, quotaError, spentUntil } from './quota';
+import { finishSuggestion } from './suggestion';
 import { type Router, bumpTier, effectiveUsage, heuristicAssessment, quotaPenalty, shiftTier, type RouteContext } from './router';
 import {
   AGENT_IDS,
@@ -157,7 +158,10 @@ export class Orchestrator {
     this.stop();
     // Runs interrupted by a reload can't be resumed: mark them stopped.
     for (const m of conv.messages) {
-      if (m.status === 'streaming' || m.status === 'routing') m.status = 'stopped';
+      if (m.status === 'streaming' || m.status === 'routing') {
+        m.status = 'stopped';
+        finishRunSuggestion(m);
+      }
       // Tools end the way they do when a run ends: only a finished reply counts them as done.
       for (const p of m.parts) if (p.type === 'tool' && p.status === 'running') p.status = m.status === 'done' ? 'ok' : 'error';
       for (const t of m.plan ?? []) if (t.status === 'running' || t.status === 'pending') t.status = 'stopped';
@@ -658,7 +662,8 @@ export class Orchestrator {
     });
     const status = parseStatus(raw);
     if (status) msg.teamStatus = status;
-    for (const p of msg.parts) if (p.type === 'text') p.text = stripPlanBlock(p.text);
+    // Once the blocks have been parsed, the lead's visible prose can end in a suggestion of its own.
+    finishSuggestion(msg, stripPlanBlock);
     if (tasks?.length) msg.plan = tasks;
     else if (!tasks && raw.includes('```team-plan')) this.notice(t().notices.planUnparsed(msg.kind === 'plan'), msg.id);
     this.deps.onChange();
@@ -918,7 +923,9 @@ export class Orchestrator {
         // The brief only reaches new sessions: one that began under other names hears the new ones once.
         const names = rosterKey();
         const renamed = session && (session.names ?? rosterKey({})) !== names ? prompts().namesChanged(rosterLine()) : '';
-        const head = [renamed, context].filter(Boolean).join('\n\n');
+        // Resuming a native session skips the system prompt, including for chats created before suggestions existed.
+        const hint = session ? prompts().suggestionHint : '';
+        const head = [[renamed, context].filter(Boolean).join('\n\n'), hint].filter(Boolean).join('\n\n---\n\n');
         const prompt = head ? `${head}\n\n---\n\n${o.task}` : o.task;
         const outcome = await this.deps.adapters[route.agent].run(
           {
@@ -928,7 +935,7 @@ export class Orchestrator {
             effort: route.effort,
             autonomy: route.autonomy,
             sessionId: session?.id,
-            systemPrompt: o.ephemeral ? undefined : teamBrief(route.agent, this.deps.cwd()),
+            systemPrompt: o.ephemeral ? prompts().suggestionHint : teamBrief(route.agent, this.deps.cwd()),
             ephemeral: o.ephemeral,
           },
           (ev) => this.apply(msg, ev),
@@ -969,6 +976,7 @@ export class Orchestrator {
       msg.error = errorText(e);
       this.deps.log.error(`${route.agent} run failed: ${errorText(e)}`);
     } finally {
+      finishRunSuggestion(msg);
       this.controllers.delete(ac);
       delete msg.reconnectNotice;
       for (const p of msg.parts) if (p.type === 'tool' && p.status === 'running') p.status = msg.status === 'done' ? 'ok' : 'error';
@@ -1211,6 +1219,12 @@ export class Orchestrator {
     this.deps.onChange();
     this.deps.onSettled(this.conversation);
   }
+}
+
+function finishRunSuggestion(msg: ChatMessage): void {
+  // Successful leads still need their blocks for takePlan. Interrupted ones never reach that step.
+  const interruptedLead = msg.status !== 'done' && (msg.kind === 'plan' || msg.kind === 'report');
+  finishSuggestion(msg, interruptedLead ? stripPlanBlock : undefined);
 }
 
 // ---------- Prompts ----------

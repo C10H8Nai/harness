@@ -13,6 +13,7 @@ import { LookStyles } from './components/Looks';
 import { MessageView, RoundHeader } from './components/MessageView';
 import type { ReviewChoice } from './components/ReviewPicker';
 import { TrustNotice } from './components/TrustNotice';
+import { pageSuggestion } from './suggestion';
 import { loadUiState, post, saveUiState } from './vscode';
 
 export function App() {
@@ -160,6 +161,7 @@ export function App() {
           discussionAutonomy={state.discussionAutonomy}
           chatMissing={state.chatMissing}
           incomingDraft={state.incomingDraft}
+          suggestion={pageSuggestion(state)}
         />
       ) : (
         <TrustNotice workspace={state.workspace} />

@@ -1,0 +1,72 @@
+import type { ChatMessage } from './types';
+
+export const PROMPT_SUGGESTION_LENGTH = 80;
+/** Parsing tolerates longer, useful suggestions from a model that misses the requested length. */
+export const MAX_SUGGESTION_LENGTH = 200;
+const OPEN = '<!--';
+const CLOSE = '-->';
+const FIELD = 'next';
+const fieldPrefix = new RegExp('^[ \\t]*' + FIELD + '[ \\t]*:', 'i');
+
+/**
+ * Agents reproduce an HTML comment reliably and it carries no @mention, and most Markdown viewers hide it.
+ * Harness's own renderer escapes raw HTML (`html: false`), so the trailer must be stripped before display.
+ * The suggested text itself can name an agent, so remove it before checking for handoffs.
+ */
+export const SUGGESTION_EXAMPLE = OPEN + ' ' + FIELD + ': … ' + CLOSE;
+
+/** Only a comment starting on its own line can be reply metadata. */
+function commentStart(text: string): number {
+  const start = text.lastIndexOf(OPEN);
+  if (start < 0) return -1;
+  const lineStart = text.lastIndexOf('\n', start) + 1;
+  return text.slice(lineStart, start).trim() ? -1 : start;
+}
+
+export function splitSuggestion(text: string): { text: string; suggestion?: string } {
+  const start = commentStart(text);
+  if (start < 0) return { text };
+  const end = text.indexOf(CLOSE, start + OPEN.length);
+  if (end < 0 || text.slice(end + CLOSE.length).trim()) return { text };
+  const body = text.slice(start + OPEN.length, end);
+  const prefix = fieldPrefix.exec(body);
+  if (!prefix) return { text };
+  const value = body.slice(prefix[0].length).trim().replace(/\s+/gu, ' ');
+  const visible = text.slice(0, start).trimEnd();
+  if (!value) return { text: visible };
+  const suggestion = Array.from(value).slice(0, MAX_SUGGESTION_LENGTH).join('').trimEnd();
+  return { text: visible, suggestion };
+}
+
+/** Hide a potential trailer until the stream reveals whether ordinary prose follows it. */
+export function hidePartialSuggestion(text: string): string {
+  const lastLine = text.slice(text.lastIndexOf('\n') + 1).trimStart();
+  if (lastLine && OPEN.startsWith(lastLine)) return text.slice(0, text.lastIndexOf(lastLine)).trimEnd();
+  const start = commentStart(text);
+  if (start < 0) return text;
+  const end = text.indexOf(CLOSE, start + OPEN.length);
+  if (end >= 0 && (text.slice(end + CLOSE.length).trim() || !fieldPrefix.test(text.slice(start + OPEN.length)))) return text;
+  return text.slice(0, start).trimEnd();
+}
+
+/** Keep tool parts in place. An interrupted reply may contain metadata but cannot offer a next message. */
+export function finishSuggestion(msg: ChatMessage, proseBeforeBlocks?: (text: string) => string): void {
+  const parts = msg.parts.filter((p) => p.type === 'text');
+  const raw = parts.map((p) => p.text).join('\n\n');
+  const prose = proseBeforeBlocks ? proseBeforeBlocks(raw) : raw;
+  // A second pass on a completed lead reply is only needed if removing a block exposed a new ending.
+  if (proseBeforeBlocks && prose === raw && msg.status === 'done') return;
+  const result = splitSuggestion(prose);
+  if (msg.status === 'done' && result.suggestion) msg.suggestion ??= result.suggestion;
+  const visible = msg.status === 'done' ? result.text : hidePartialSuggestion(prose);
+  // Without a trailer, leave the original interrupted output available for diagnosis.
+  if (msg.status !== 'done' && visible === prose) return;
+  if (visible.length === raw.length) return;
+  // Text parts are separated by two newlines in the transcript, including when a tool splits a reply.
+  let offset = 0;
+  for (const part of parts) {
+    const next = offset + part.text.length + 2;
+    part.text = part.text.slice(0, Math.max(0, visible.length - offset));
+    offset = next;
+  }
+}

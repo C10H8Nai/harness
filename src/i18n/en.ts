@@ -157,6 +157,7 @@ export const en = {
     ahead: 'Ahead',
     aheadNext: 'runs right after this turn',
     aheadRouting: 'choosing who answers…',
+    suggestionHint: 'Press Tab to use the suggestion, then edit it or send it with Enter',
     mode: 'Mode',
     autopilot: 'Autopilot',
     autopilotOn:

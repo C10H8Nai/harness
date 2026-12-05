@@ -7,6 +7,7 @@ import { t } from '../../i18n';
 import { IMAGE_FILE } from '../../core/paths';
 import type { ToWebview } from '../../protocol';
 import { usePreview } from '../previews';
+import { acceptsSuggestion, offeredSuggestion } from '../suggestion';
 import { cx } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
 import { AvatarFace } from './Looks';
@@ -28,6 +29,8 @@ interface Props {
   /** Restored after a reload without its chat: the draft was written for a chat that is gone. */
   chatMissing?: boolean;
   incomingDraft?: ComposerDraft;
+  /** The page's next-message suggestion (`pageSuggestion`), shown over an empty draft and accepted with Tab. */
+  suggestion?: string;
 }
 
 interface MentionOption {
@@ -97,7 +100,7 @@ function attach(data: DataTransfer): boolean {
   return true;
 }
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue, discussionAutonomy, chatMissing, incomingDraft }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue, discussionAutonomy, chatMissing, incomingDraft, suggestion }, ref) {
   const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
   // The missing-chat note travels with the draft in the view's state (read before the first render, like the draft).
   const [keptNote, setKeptNote] = useState(() => loadUiState<{ chatMissingNote: boolean }>().chatMissingNote === true);
@@ -227,6 +230,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   // In brainstorm mode the access picker shows and sets the brainstorm setting, the one those runs use.
   const brainstorm = prefs.mode === 'brainstorm';
   const access = brainstorm ? (discussionAutonomy ?? 'readonly') : prefs.autonomy;
+  const offer = offeredSuggestion(suggestion, text);
   const options: MentionOption[] = [
     ...agents.map((a) => ({
       id: a.id,
@@ -295,6 +299,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
         setMention(null);
         return;
       }
+    }
+    if (offer && acceptsSuggestion(e)) {
+      // Setting a controlled textarea's value puts the caret at the end, so the CEO can edit before sending.
+      e.preventDefault();
+      setText(offer);
+      return;
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
@@ -371,29 +381,45 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
             ))}
           </div>
         )}
-        <textarea
-          ref={area}
-          value={text}
-          rows={1}
-          placeholder={
-            prefs.mode === 'auto'
-              ? c.autoPlaceholder(agents.filter(usable).map((a) => `@${mentionLabel(a.id)}`))
-              : c.placeholders[prefs.mode]
-          }
-          onChange={(e) => {
-            setText(e.target.value);
-            updateMention(e.target.value, e.target.selectionStart);
-          }}
-          onKeyDown={onKeyDown}
-          onPaste={(e) => {
-            // A screenshot or a copied file. Text copied from an office app also carries a picture of itself: keep the text.
-            if (!e.clipboardData.files.length || e.clipboardData.getData('text/plain') || !attach(e.clipboardData)) return;
-            e.preventDefault();
-            setAttaching((n) => n + 1);
-          }}
-          onBlur={() => setTimeout(() => setMention(null), 100)}
-        />
+        <div className={cx('input-field', offer && 'offering')}>
+          {/* A native placeholder can't be clamped to two lines, so the suggestion is drawn over the empty textarea. */}
+          {offer && (
+            <div className="suggestion-ghost" aria-hidden="true">
+              {offer}
+            </div>
+          )}
+          <textarea
+            ref={area}
+            value={text}
+            rows={1}
+            placeholder={
+              offer
+                ? ''
+                : prefs.mode === 'auto'
+                  ? c.autoPlaceholder(agents.filter(usable).map((a) => `@${mentionLabel(a.id)}`))
+                  : c.placeholders[prefs.mode]
+            }
+            aria-placeholder={offer}
+            onChange={(e) => {
+              setText(e.target.value);
+              updateMention(e.target.value, e.target.selectionStart);
+            }}
+            onKeyDown={onKeyDown}
+            onPaste={(e) => {
+              // A screenshot or a copied file. Text copied from an office app also carries a picture of itself: keep the text.
+              if (!e.clipboardData.files.length || e.clipboardData.getData('text/plain') || !attach(e.clipboardData)) return;
+              e.preventDefault();
+              setAttaching((n) => n + 1);
+            }}
+            onBlur={() => setTimeout(() => setMention(null), 100)}
+          />
+        </div>
         <div className="input-actions">
+          {offer && (
+            <kbd className="suggestion-key" title={c.suggestionHint}>
+              Tab
+            </kbd>
+          )}
           {running && (
             <button className="icon-button stop" title={c.stopAll} onClick={() => post({ type: 'stop' })}>
               <i className="codicon codicon-debug-stop" />

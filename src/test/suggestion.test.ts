@@ -1,0 +1,236 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { Orchestrator } from '../core/orchestrator';
+import { nullLogger } from '../core/proc';
+import { en } from '../core/prompts/en';
+import { ru } from '../core/prompts/ru';
+import { Router } from '../core/router';
+import { hidePartialSuggestion, MAX_SUGGESTION_LENGTH, splitSuggestion, SUGGESTION_EXAMPLE } from '../core/suggestion';
+import { AGENT_IDS, messageText, type AgentAdapter, type AgentId, type Prefs, type RunRequest, type ViewState } from '../core/types';
+import { TelegramBridge, type Bot } from '../host/telegram/bridge';
+
+test('only a complete, nonempty suggestion at the end of a reply is extracted', () => {
+  assert.deepEqual(splitSuggestion('A reply.\r\n  <!-- NeXt \t:  Try   the\r\n other case.  -->\r\n \t'), {
+    text: 'A reply.', suggestion: 'Try the other case.',
+  });
+  for (const text of [
+    ' plain text \n\n',
+    'Inline <!-- next: no -->',
+    '<!-- note: no -->',
+    '<!-- next: not yet',
+    '<!-- next: earlier -->\nAnother line.',
+    '<!-- next: earlier --> other text -->',
+    '~~~html\n<!-- next: example -->\n~~~',
+  ]) {
+    assert.deepEqual(splitSuggestion(text), { text });
+  }
+  assert.deepEqual(splitSuggestion('<!-- next: earlier -->\nReply\n<!-- next: Yes -->'), {
+    text: '<!-- next: earlier -->\nReply', suggestion: 'Yes',
+  });
+  const emoji = '🍵'.repeat(MAX_SUGGESTION_LENGTH);
+  assert.equal(splitSuggestion('<!-- next: ' + emoji + 'x -->').suggestion, emoji);
+  assert.deepEqual(splitSuggestion('Reply\n<!-- next:   -->'), { text: 'Reply' });
+});
+
+test('streaming hides every prefix of a wrapped trailer but restores a comment followed by prose', () => {
+  const body = 'We can do that.';
+  const trailer = '<!-- next: Ask me\nwhich one. -->';
+  for (let end = 1; end <= trailer.length; end++) {
+    assert.equal(hidePartialSuggestion(body + '\n' + trailer.slice(0, end)), body);
+  }
+  assert.equal(hidePartialSuggestion(body + '\n' + trailer + '\n\n'), body);
+  for (const text of [body, 'Use x < 2.', 'Inside <!-- next: example -->', trailer + '\nActual reply.']) {
+    assert.equal(hidePartialSuggestion(text), text);
+  }
+});
+
+const prefs: Prefs = { mode: 'auto', profile: 'balanced', autonomy: 'readonly', autopilot: false };
+
+function team(run: (agent: AgentId, ...args: Parameters<AgentAdapter['run']>) => ReturnType<AgentAdapter['run']>) {
+  const calls: { agent: AgentId; req: RunRequest }[] = [];
+  function adapter(id: AgentId): AgentAdapter {
+    return {
+      id,
+      detect: async () => ({ id, installed: true }),
+      run(req, emit, signal) {
+        calls.push({ agent: id, req });
+        return run(id, req, emit, signal);
+      },
+    };
+  }
+  const adapters = { claude: adapter('claude'), codex: adapter('codex'), gemini: adapter('gemini') };
+  const router = new Router(() => ({ classifier: 'heuristic', affinity: {}, models: {}, strengths: {} }), adapters, process.cwd);
+  const orch = new Orchestrator({
+    adapters, router, log: nullLogger, cwd: process.cwd, available: () => [...AGENT_IDS], limits: () => ({}),
+    onLimits() {}, onExhausted() {}, onRunEnd() {}, onChange() {}, onSettled() {},
+    hasQueued: () => false, maxIterations: () => 1, maxHandoffs: () => 2,
+  });
+  return { orch, calls };
+}
+
+test('a suggested mention remains metadata across handoffs, context replay and persistence', async () => {
+  const { orch, calls } = team(async (agent, _req, emit) => {
+    if (agent !== 'claude') return { ok: true, text: 'Reviewed.' };
+    emit({ kind: 'text', delta: 'Checked.' });
+    emit({ kind: 'tool', id: 'read', name: 'Read' });
+    emit({ kind: 'tool_done', id: 'read', ok: true });
+    emit({ kind: 'text', delta: 'Summary.\n<!-- next: @gemini ' });
+    emit({ kind: 'text', delta: 'verify the draft. -->' });
+    return { ok: true, text: '', sessionId: 'existing-thread' };
+  });
+  await orch.send('@claude inspect', prefs);
+  const answer = orch.conversation.messages.at(-1)!;
+  assert.equal(messageText(answer), 'Checked.\n\nSummary.');
+  assert.equal(answer.parts[1].type, 'tool');
+  assert.equal(answer.suggestion, '@gemini verify the draft.');
+  assert.deepEqual(calls.map((c) => c.agent), ['claude']);
+  orch.load(JSON.parse(JSON.stringify(orch.conversation)));
+  assert.equal(orch.conversation.messages.at(-1)?.suggestion, answer.suggestion);
+  await orch.send('@codex review', prefs);
+  assert.match(calls[1].req.prompt, /Summary\./);
+  assert.doesNotMatch(calls[1].req.prompt, /<!-- next:|verify the draft/);
+  await orch.send('@claude continue', prefs);
+  assert.equal(calls[2].req.sessionId, 'existing-thread');
+  assert.ok(calls[2].req.prompt.includes(SUGGESTION_EXAMPLE));
+});
+
+test('members and the moderator receive the suggestion instruction', async () => {
+  const { orch, calls } = team(async (_agent, req) => ({
+    ok: true, text: req.ephemeral ? 'Agreed.\n<!-- next: Show the plan. -->' : 'My answer.',
+  }));
+  await orch.send('Discuss the options', { ...prefs, mode: 'brainstorm' });
+  const moderator = calls.find((c) => c.req.ephemeral);
+  assert.ok(moderator?.req.systemPrompt?.includes(SUGGESTION_EXAMPLE));
+  assert.ok(calls[0].req.systemPrompt?.includes(SUGGESTION_EXAMPLE));
+  assert.equal(orch.conversation.messages.at(-1)?.suggestion, 'Show the plan.');
+  for (const locale of [en, ru]) {
+    assert.ok(locale.suggestionHint.includes(SUGGESTION_EXAMPLE));
+    assert.match(locale.suggestionHint, /80/);
+  }
+});
+
+test('team plans and reports keep their suggestions outside the visible prose and still act on their blocks', async () => {
+  const planBlock = '```team-plan\n{"tasks":[{"id":"check","agent":"codex","task":"Check the version."}]}\n```';
+  const statusBlock = '```team-status\n{"status":"done","reason":"Version checked."}\n```';
+  const responses = [
+    `One check.\n<!-- next: Show the plan. -->\n${planBlock}`,
+    'Version checked.',
+    `Check complete.\n<!-- next: Show the result. -->\n${statusBlock}`,
+  ];
+  const { orch, calls } = team(async () => ({ ok: true, text: responses.shift()! }));
+  await orch.send('Check the version as a team.', { ...prefs, mode: 'team' });
+
+  const plan = orch.conversation.messages.find((m) => m.kind === 'plan')!;
+  const report = orch.conversation.messages.find((m) => m.kind === 'report')!;
+  assert.deepEqual([messageText(plan), plan.suggestion], ['One check.', 'Show the plan.']);
+  assert.deepEqual([messageText(report), report.suggestion], ['Check complete.', 'Show the result.']);
+  assert.equal(plan.plan?.find((task) => task.id === 'check')?.status, 'done');
+  assert.equal(report.teamStatus?.status, 'done');
+  assert.doesNotMatch(calls[1].req.prompt, /Show the plan\./);
+});
+
+test('a real handoff quotes the visible request, even if tool events split the suggestion', async () => {
+  const { orch, calls } = team(async (agent, _req, emit) => {
+    if (agent !== 'claude') return { ok: true, text: 'Reviewed.' };
+    emit({ kind: 'text', delta: '@codex check the table.\n<!-- next: Ask' });
+    emit({ kind: 'tool', id: 'read', name: 'Read' });
+    emit({ kind: 'text', delta: '@gemini later. -->' });
+    return { ok: true, text: '' };
+  });
+  await orch.send('@claude inspect', prefs);
+  assert.deepEqual(calls.map((c) => c.agent), ['claude', 'codex']);
+  assert.match(calls[1].req.prompt, /check the table/);
+  assert.doesNotMatch(calls[1].req.prompt, /next:|@gemini later/);
+  assert.equal(orch.conversation.messages.find((m) => m.agent === 'claude')?.suggestion, 'Ask @gemini later.');
+});
+
+test('failed and stopped runs keep their prose without publishing their trailer', async () => {
+  for (const stop of [false, true]) {
+    const { orch } = team(async (_agent, _req, emit) => {
+      emit({ kind: 'text', delta: 'Partial result.\n<!-- next: Never offer this' + (stop ? '' : ' -->') });
+      if (stop) orch.stop();
+      return { ok: false, text: '', error: 'Interrupted' };
+    });
+    await orch.send('@codex inspect', prefs);
+    const reply = orch.conversation.messages.at(-1)!;
+    assert.equal(reply.status, stop ? 'stopped' : 'error');
+    assert.equal(reply.suggestion, undefined);
+    assert.equal(messageText(reply), 'Partial result.');
+  }
+});
+
+test('interrupting or reloading a lead while it writes a team block leaves only its prose', async () => {
+  const partial = 'One check.\n<!-- next: Start it. -->\n```team-plan\n{';
+  const { orch } = team(async (_agent, _req, emit) => {
+    emit({ kind: 'text', delta: partial });
+    return { ok: false, text: '', error: 'Interrupted' };
+  });
+  await orch.send('Check the version as a team.', { ...prefs, mode: 'team' });
+  const plan = orch.conversation.messages.find((m) => m.kind === 'plan')!;
+  assert.equal(plan.status, 'error');
+  assert.equal(messageText(plan), 'One check.');
+  assert.equal(plan.suggestion, undefined);
+
+  const saved = structuredClone(orch.conversation);
+  const interrupted = saved.messages.find((m) => m.id === plan.id)!;
+  interrupted.status = 'streaming';
+  interrupted.parts = [{ type: 'text', text: partial }];
+  orch.load(saved);
+  assert.equal(interrupted.status, 'stopped');
+  assert.equal(messageText(interrupted), 'One check.');
+  assert.equal(interrupted.suggestion, undefined);
+});
+
+test('Telegram sends working status during a stream and only the visible answer on completion', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const { orch } = team(async (_agent, _req, emit) => {
+    emit({ kind: 'text', delta: 'Public answer.\n<!-- next: Private suggestion -->' });
+    await gate;
+    return { ok: true, text: '' };
+  });
+  const html: string[] = [];
+  const bot: Bot = {
+    async send(id, text) {
+      html.push(text);
+      return { chat: { id, type: 'private' }, date: 1, message_id: html.length };
+    },
+    async edit(_id, _message, text) { html.push(text); },
+    async delete() {},
+    async answer() {},
+    async deleteWebhook() {},
+    async setCommands() {},
+    getUpdates: (_offset, signal) => new Promise((resolve) => signal.addEventListener('abort', () => resolve([]), { once: true })),
+  };
+  const host = {
+    state: (): ViewState => ({
+      conversation: orch.conversation, history: [], agents: [], running: orch.running,
+      prefs, queue: [], trusted: true, locale: 'en', telegram: { state: 'on' },
+    }),
+    async post() {},
+    locate: () => undefined,
+  };
+  const bridge = new TelegramBridge({ bot, host, log: nullLogger, chatId: 1, onPaired() {}, onUnauthorized() {} });
+  async function sync() {
+    bridge.schedule();
+    t.mock.timers.tick(1000);
+    await bridge.flushed();
+  }
+  bridge.start();
+  try {
+    const running = orch.send('@claude proceed', prefs);
+    assert.equal(messageText(orch.conversation.messages.at(-1)!), 'Public answer.');
+    await sync();
+    assert.ok(html.some((s) => s.includes('⏳')));
+    assert.ok(html.every((s) => !s.includes('Public answer')));
+    release();
+    await running;
+    await sync();
+    assert.ok(html.some((s) => s.includes('Public answer.')));
+    assert.ok(html.every((s) => !/next:|Private suggestion/.test(s)));
+  } finally {
+    release();
+    bridge.stop();
+  }
+});

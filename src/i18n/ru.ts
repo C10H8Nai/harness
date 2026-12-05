@@ -152,6 +152,7 @@ export const ru: Strings = {
     ahead: 'Вне очереди',
     aheadNext: 'сразу после текущего хода',
     aheadRouting: 'выбираем, кто ответит…',
+    suggestionHint: 'Нажмите Tab, чтобы вставить подсказку, затем отредактируйте её или отправьте по Enter',
     mode: 'Режим',
     autopilot: 'Автопилот',
     autopilotOn:

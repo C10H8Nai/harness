@@ -20,6 +20,7 @@ import { t } from '../../i18n';
 import { usePreview } from '../previews';
 import { cx, formatDuration, formatTokens, isFileTool, messageTime, toolIcon } from '../util';
 import { post } from '../vscode';
+import { hideStreamingSuggestion } from '../suggestion';
 import { AvatarFace } from './Looks';
 import { Markdown } from './Markdown';
 import { ReviewButton, type ReviewChoice } from './ReviewPicker';
@@ -143,7 +144,7 @@ function AgentMessage({ message: m, busy, review, outOfQuota }: Props) {
         {m.route && (m.route.via === 'llm' || m.route.via === 'heuristic') && <RouteReason route={m.route} />}
 
         <div className={cx('msg-content', collapsible && !expanded && 'collapsed')}>
-          <Parts parts={parts} live={live} />
+          <Parts parts={live ? hideStreamingSuggestion(parts) : parts} live={live} />
         </div>
         {isPlan && live && raw.includes('```team-') && (
           <div className="thinking">

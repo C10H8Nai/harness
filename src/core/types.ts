@@ -1,5 +1,6 @@
 import type { Locale } from '../i18n';
 import type { Looks } from './appearance';
+import { hidePartialSuggestion } from './suggestion';
 
 export const AGENT_IDS = ['claude', 'codex', 'gemini'] as const;
 export type AgentId = (typeof AGENT_IDS)[number];
@@ -192,6 +193,8 @@ export interface ChatMessage {
   /** Brainstorm round id: groups parallel answers and their synthesis. */
   round?: string;
   parts: Part[];
+  /** The next message the CEO may choose to send; it stays separate from the agent's visible reply. */
+  suggestion?: string;
   status: MessageStatus;
   route?: RouteInfo;
   /** Short line under the header, e.g. a plan task title. */
@@ -318,9 +321,11 @@ export interface ViewState {
 }
 
 export function messageText(m: ChatMessage): string {
-  return m.parts
+  const text = m.parts
     .filter((p): p is TextPart => p.type === 'text')
     .map((p) => p.text)
     .join('\n\n')
     .trim();
+  // A colleague may read an in-progress reply as context before the trailer has been extracted.
+  return m.role === 'agent' && m.status === 'streaming' ? hidePartialSuggestion(text) : text;
 }

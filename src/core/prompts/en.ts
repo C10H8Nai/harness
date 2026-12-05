@@ -1,4 +1,7 @@
 import { DOMAINS, type AgentId, type Autonomy, type TaskStatus } from '../types';
+import { PROMPT_SUGGESTION_LENGTH, SUGGESTION_EXAMPLE } from '../suggestion';
+
+const suggestionHint = `If there is a natural next message the CEO might send, end your prose with ${SUGGESTION_EXAMPLE} on its own line, before any required team blocks. Replace the ellipsis with up to ${PROMPT_SUGGESTION_LENGTH} characters in the CEO's voice and the conversation's language. Harness hides this line and offers it to the CEO. Omit it if nothing comes to mind.`;
 
 /** Agent instructions. Callers format the data (quotes, lists); these are the words around it. `ru.ts` mirrors this shape. */
 export const en = {
@@ -9,6 +12,7 @@ export const en = {
     gemini: 'multimodal work (images, graphics, design), web research, large contexts',
   } as Record<AgentId, string>,
 
+  suggestionHint,
   teamBrief: (self: string, others: string, cwd: string, user?: string) =>
     [
       `You are ${self}, a member of a team of AI agents working on the user's project. The user is the CEO${user ? `, ${user}` : ''}: they set tasks and make decisions.`,
@@ -22,6 +26,7 @@ export const en = {
       "- If your part needs the result of a colleague who is still working, don't wait for it in the background: say so and end your reply. Once you finish what colleagues are waiting for, call them with @.",
       "- You run inside Harness (a VS Code extension). Harness picks each run's model and effort by the task's complexity (the `harness.models` setting); the CEO can pin a model to an agent by clicking the agent's card at the top of the chat, or with /model in Telegram. You can't switch models yourself, and the CLIs' own settings (`/model` etc.) don't apply here: if the CEO asks for another model, point them to the card. The lead can set a model for one task in the plan.",
       `- Project working folder: ${cwd}`,
+      suggestionHint,
     ].join('\n'),
 
   parallelNote: '\n(The CEO addressed this message to several agents: they reply in parallel.)',
