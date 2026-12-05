@@ -84,6 +84,7 @@ export function Header({ state, prefs, onPrefs }: Props) {
               onEffort={(effort) => onPrefs(card ? card.chooseEffort(effort) : { ...prefs, efforts: { ...prefs.efforts, [a.id]: effort } })}
               open={panel === a.id}
               onOpen={(open) => setPanel((v) => (open ? a.id : v === a.id ? undefined : v))}
+              onLooks={() => setLooksOpen(true)}
             />
           );
         })}
@@ -122,9 +123,11 @@ interface PinProps {
   levels?: Effort[];
   onPin: (model: string | undefined) => void;
   onEffort: (effort: Effort | undefined) => void;
+  /** Opens the team look dialog, the same one as the header's gear. */
+  onLooks: () => void;
 }
 
-function AgentPill({ agent, pinned, effort, levels, open, onOpen, onPin, onEffort }: PinProps & { open: boolean; onOpen: (open: boolean) => void }) {
+function AgentPill({ agent, pinned, effort, levels, open, onOpen, onPin, onEffort, onLooks }: PinProps & { open: boolean; onOpen: (open: boolean) => void }) {
   const off = !agent.installed || !agent.enabled;
   const a = t().agents;
   // Left out of this chat: the capsule says so, its model and quota menu still work.
@@ -165,13 +168,13 @@ function AgentPill({ agent, pinned, effort, levels, open, onOpen, onPin, onEffor
           <QuotaRing limits={agent.limits} out={!!until} />
         )}
       </button>
-      {open && <AgentMenu agent={agent} pinned={pinned} effort={effort} levels={levels} until={until} onPin={onPin} onEffort={onEffort} onClose={() => onOpen(false)} />}
+      {open && <AgentMenu agent={agent} pinned={pinned} effort={effort} levels={levels} until={until} onPin={onPin} onEffort={onEffort} onLooks={onLooks} onClose={() => onOpen(false)} />}
     </div>
   );
 }
 
 /** The agent card's menu: pin a model and an effort, re-read the quota, put an agent marked as out of quota back to work. */
-function AgentMenu({ agent, pinned, effort, levels, until, onPin, onEffort, onClose }: PinProps & { until?: number; onClose: () => void }) {
+function AgentMenu({ agent, pinned, effort, levels, until, onPin, onEffort, onLooks, onClose }: PinProps & { until?: number; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -230,6 +233,10 @@ function AgentMenu({ agent, pinned, effort, levels, until, onPin, onEffort, onCl
       <button className="picker-option" role="menuitem" onClick={() => (post({ type: 'command', command: 'limits' }), onClose())}>
         <i className="codicon codicon-refresh" />
         <span className="picker-option-label">{a.refreshLimits}</span>
+      </button>
+      <button className="picker-option" role="menuitem" onClick={() => (onLooks(), onClose())}>
+        <i className="codicon codicon-symbol-color" />
+        <span className="picker-option-label">{`${t().looks.title}…`}</span>
       </button>
     </div>
   );
