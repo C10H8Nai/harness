@@ -12,6 +12,7 @@ import { cx } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
 import { AvatarFace } from './Looks';
 import { MembersPicker } from './MembersPicker';
+import { QueueList } from './QueueList';
 
 export interface ComposerHandle {
   takeDraft(): void;
@@ -281,9 +282,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     saveUiState({ sendAhead: priority });
     send(priority);
   };
-  const nameOf = (id: string) => agents.find((a) => a.id === id)?.label ?? id;
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    // Give the open mention menu first use of Tab and Enter so completing a name keeps the draft.
     if (mention && options.length) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
@@ -319,25 +320,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   return (
     <div className="composer">
       <div className="bar-inner">
-      {queue.length > 0 && (
-        <div className="queue">
-          {queue.map((q, i) => (
-            <div key={i} className={cx('queue-item', q.priority && 'ahead')} title={q.text}>
-              {q.priority ? <b className="queue-badge">{c.ahead}</b> : <i className="codicon codicon-clock" />}
-              <span>{q.text}</span>
-              {q.priority && <em className="queue-when">{q.to ? `${q.to.map(nameOf).join(', ')} · ${c.aheadNext}` : c.aheadRouting}</em>}
-              {!q.priority && (
-                <button className="icon-button subtle" title={c.queuedAhead} onClick={() => post({ type: 'sendQueued', id: q.id })}>
-                  <i className="codicon codicon-arrow-up" />
-                </button>
-              )}
-              <button className="icon-button subtle" title={c.unqueue} onClick={() => post({ type: 'unqueue', index: i })}>
-                <i className="codicon codicon-close" />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
+      <QueueList
+        queue={queue}
+        agents={agents}
+        onPromote={(id) => post({ type: 'sendQueued', id })}
+        onRemove={(index) => post({ type: 'unqueue', index })}
+      />
 
       {note && (
         <div className="composer-note">
