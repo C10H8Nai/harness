@@ -205,7 +205,9 @@ textarea:focus-visible {
   margin: 0 auto;
 }
 
+/* One row of capsules. A capsule's panel is placed within the row, so it fits however narrow the view is. */
 .team-strip {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
@@ -214,9 +216,8 @@ textarea:focus-visible {
 }
 
 .agent-card {
-  position: relative;
   min-width: 0;
-  border-radius: 6px;
+  border-radius: 999px;
   background: var(--surface);
   border: 1px solid transparent;
   font-size: 11.5px;
@@ -244,13 +245,6 @@ textarea:focus-visible {
   filter: grayscale(1);
 }
 
-.agent-card-top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
 .agent-card-name {
   flex: 1;
   min-width: 0;
@@ -261,7 +255,7 @@ textarea:focus-visible {
 }
 
 .agent-card-status {
-  margin-top: 5px;
+  min-width: 0;
   color: var(--muted);
   font-size: 10.5px;
   overflow: hidden;
@@ -269,10 +263,52 @@ textarea:focus-visible {
   white-space: nowrap;
 }
 
-.meters {
+.quota-ring {
+  --ring: var(--ok);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.quota-ring.warn {
+  --ring: var(--warn);
+  color: var(--warn);
+}
+
+.quota-ring.high {
+  --ring: var(--bad);
+  color: var(--bad);
+}
+
+.quota-ring-dial {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: conic-gradient(var(--ring) var(--left), var(--surface-2) 0);
+}
+
+/* Little or nothing left, or out of quota: the fill alone would vanish at 0%, so the dial gets the warning colour round it. */
+.quota-ring.high .quota-ring-dial {
+  box-shadow: inset 0 0 0 1.5px var(--ring);
+}
+
+/* The panel's quota: each window's meter with its reset time beside it. */
+.agent-menu-limits {
   display: grid;
-  gap: 4px;
-  margin-top: 6px;
+  grid-template-columns: minmax(90px, 1fr) auto;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 4px 8px;
+}
+
+.meter-reset {
+  color: var(--muted);
+  font-size: 10.5px;
+  white-space: nowrap;
 }
 
 .meter {
@@ -1949,48 +1985,27 @@ kbd {
 /* ---- Agent card menu, quota state ---- */
 
 .agent-card-face {
-  padding: 5px 7px 6px;
+  container-type: inline-size;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 8px 3px 3px;
+  border-radius: inherit;
+  text-align: left;
+  font-size: 11.5px;
+}
+
+/* Too narrow for a name worth reading: the avatar and the tooltip say who it is. */
+@container (max-width: 95px) {
+  .agent-card-name {
+    display: none;
+  }
 }
 
 .agent-card.open {
   border-color: var(--border);
-}
-
-.agent-card-pin {
-  flex: none;
-  font-size: 11px;
-  color: var(--accent);
-}
-
-/* The pinned model and effort, next to the agent's name. */
-/* The name comes first: the model label takes what is left and gives way first. */
-.agent-card-top .agent-card-name {
-  flex: 0 1 auto;
-}
-
-.agent-card-pick {
-  flex: 1 1 0;
-  min-width: 0;
-  text-align: right;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--muted);
-  font-family: var(--vscode-editor-font-family, monospace);
-  font-size: 10.5px;
-}
-
-/* The effort as a slider: the first stop is Auto, then the levels. */
-
-.agent-card-status.quota {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--bad);
-}
-
-.agent-card-status.quota .codicon {
-  font-size: 11px;
 }
 
 .agent-menu {
@@ -1998,7 +2013,8 @@ kbd {
   bottom: auto;
   display: flex;
   flex-direction: column;
-  min-width: 210px;
+  min-width: min(210px, 100%);
+  max-width: 100%;
   max-height: 60vh;
   overflow-y: auto;
 }
@@ -2019,6 +2035,12 @@ kbd {
   .agent-menu > .agent-menu-models {
     scroll-behavior: auto;
   }
+}
+
+/* Under its capsule as far as the row allows: the first from the left edge, the middle centred, the last from the right. */
+.team-strip .agent-card:nth-child(2) .agent-menu {
+  left: 50%;
+  transform: translateX(-50%);
 }
 
 .team-strip .agent-card:last-child .agent-menu {

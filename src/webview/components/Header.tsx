@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
 import { exhaustedUntil } from '../../core/quota';
-import type { AgentId, AgentView, Effort, LimitWindow, Prefs, TelegramView, ViewState } from '../../core/types';
+import type { AgentId, AgentLimits, AgentView, Effort, LimitWindow, Prefs, TelegramView, ViewState } from '../../core/types';
 import { formatReset, t } from '../../i18n';
 import { cx, limitLevel, limitsTooltip, liveWindow, relativeTime } from '../util';
 import { post } from '../vscode';
@@ -46,6 +46,8 @@ export function Header({ state, prefs, onPrefs }: Props) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [looksOpen, setLooksOpen] = useState(false);
   const closeLooks = useCallback(() => setLooksOpen(false), []);
+  // One capsule's panel at a time: opening another closes it.
+  const [panel, setPanel] = useState<AgentId>();
   const { conversation, history } = state;
   const hasMessages = conversation.messages.length > 0;
   const s = t();
@@ -80,6 +82,8 @@ export function Header({ state, prefs, onPrefs }: Props) {
               levels={card ? card.levels : effortChoices(a, prefs.models?.[a.id])}
               onPin={(model) => onPrefs(card ? card.chooseFamily(model) : withModel(prefs, a, model))}
               onEffort={(effort) => onPrefs(card ? card.chooseEffort(effort) : { ...prefs, efforts: { ...prefs.efforts, [a.id]: effort } })}
+              open={panel === a.id}
+              onOpen={(open) => setPanel((v) => (open ? a.id : v === a.id ? undefined : v))}
             />
           );
         })}
@@ -120,11 +124,10 @@ interface PinProps {
   onEffort: (effort: Effort | undefined) => void;
 }
 
-function AgentPill({ agent, pinned, effort, levels, onPin, onEffort }: PinProps) {
-  const [open, setOpen] = useState(false);
+function AgentPill({ agent, pinned, effort, levels, open, onOpen, onPin, onEffort }: PinProps & { open: boolean; onOpen: (open: boolean) => void }) {
   const off = !agent.installed || !agent.enabled;
-  const { agents: a, limits } = t();
-  // Left out of this chat: the card says so, its model and quota menu still work.
+  const a = t().agents;
+  // Left out of this chat: the capsule says so, its model and quota menu still work.
   const left = !off && agent.excluded;
   const status = !agent.installed ? a.notInstalled : !agent.enabled ? a.disabled : agent.busy ? a.working : left ? a.notInChat : a.ready;
   const until = exhaustedUntil(agent.limits);
@@ -142,37 +145,27 @@ function AgentPill({ agent, pinned, effort, levels, onPin, onEffort }: PinProps)
 
   return (
     <div className={cx('agent-card', `agent-${agent.id}`, off && 'off', left && 'excluded', agent.busy && 'busy', !!until && 'out', open && 'open')}>
-      <div
+      <button
+        type="button"
         className="agent-card-face"
         title={open ? undefined : tooltip}
-        onClick={() => (off ? post({ type: 'command', command: agent.installed ? 'settings' : 'refresh' }) : setOpen((v) => !v))}
+        // The name may be folded away when narrow: the button still says whose it is.
+        aria-label={`${agent.label} — ${status}`}
+        aria-haspopup={off ? undefined : 'menu'}
+        aria-expanded={off ? undefined : open}
+        onClick={() => (off ? post({ type: 'command', command: agent.installed ? 'settings' : 'refresh' }) : onOpen(!open))}
       >
-        <div className="agent-card-top">
-          <span className="avatar small">
-            <AvatarFace agent={agent.id} />
-          </span>
-          <span className="agent-card-name">{agent.label}</span>
-          {(pinned || effort) && <span className="agent-card-pick">{[pinned, effort].filter(Boolean).join(' · ')}</span>}
-          {(pinned || effort) && <i className="codicon codicon-pinned agent-card-pin" />}
-        </div>
-        {off ? (
-          <div className="agent-card-status">{status}</div>
-        ) : left && !agent.busy ? (
-          <div className="agent-card-status">
-            <i className="codicon codicon-circle-slash" /> {status}
-          </div>
-        ) : until ? (
-          <div className="agent-card-status quota">
-            <i className="codicon codicon-error" /> {a.outOfQuota}
-          </div>
+        <span className="avatar small">
+          <AvatarFace agent={agent.id} />
+        </span>
+        <span className="agent-card-name">{agent.label}</span>
+        {off || (left && !agent.busy) ? (
+          <span className="agent-card-status">{status}</span>
         ) : (
-          <div className="meters">
-            <Meter label={limits.meterFiveHours} w={agent.limits?.fiveHour} />
-            <Meter label={limits.meterWeek} w={agent.limits?.weekly} />
-          </div>
+          <QuotaRing limits={agent.limits} out={!!until} />
         )}
-      </div>
-      {open && <AgentMenu agent={agent} pinned={pinned} effort={effort} levels={levels} until={until} onPin={onPin} onEffort={onEffort} onClose={() => setOpen(false)} />}
+      </button>
+      {open && <AgentMenu agent={agent} pinned={pinned} effort={effort} levels={levels} until={until} onPin={onPin} onEffort={onEffort} onClose={() => onOpen(false)} />}
     </div>
   );
 }
@@ -223,6 +216,8 @@ function AgentMenu({ agent, pinned, effort, levels, until, onPin, onEffort, onCl
         </>
       )}
       <div className="picker-separator" />
+      <QuotaDetail limits={agent.limits} />
+      <div className="picker-separator" />
       {until && (
         <button className="picker-option" role="menuitem" onClick={() => (post({ type: 'resetQuota', agent: agent.id }), onClose())}>
           <i className="codicon codicon-play" />
@@ -254,10 +249,45 @@ function revealOption(e: ReactMouseEvent<HTMLDivElement>) {
   if (by) e.currentTarget.scrollBy({ top: by });
 }
 
+/** The share left of a quota window, 0–100; undefined without data (or for a window the plan doesn't have). */
+function leftOf(w?: LimitWindow | null): number | undefined {
+  const live = liveWindow(w);
+  return live ? Math.round(100 - Math.min(100, Math.max(0, live.usedPercent))) : undefined;
+}
+
+/** The capsule's quota at a glance: of the 5h and weekly windows, the one with less left, battery-style like the meters. */
+function QuotaRing({ limits, out }: { limits?: AgentLimits; out: boolean }) {
+  const windows = [limits?.fiveHour, limits?.weekly];
+  const lefts = windows.map(leftOf).filter((n): n is number => n !== undefined);
+  const left = lefts.length ? Math.min(...lefts) : undefined;
+  // A plan with neither window has no limit to show; otherwise no data yet.
+  const unlimited = left === undefined && windows.every((w) => w === null);
+  const level = out ? 'high' : left !== undefined ? limitLevel(100 - left) : undefined;
+  return (
+    <span className={cx('quota-ring', level)} style={{ '--left': `${left ?? (unlimited ? 100 : 0)}%` } as CSSProperties}>
+      <span className="quota-ring-dial" />
+      <span className="quota-ring-value">{left !== undefined ? `${left}%` : unlimited ? '∞' : '—'}</span>
+    </span>
+  );
+}
+
+/** Both quota windows with their reset times: what the capsule's ring sums up. */
+function QuotaDetail({ limits }: { limits?: AgentLimits }) {
+  const s = t().limits;
+  const reset = (w?: LimitWindow | null) => (w && liveWindow(w) === w ? formatReset(w.resetsAt) : '');
+  return (
+    <div className="agent-menu-limits">
+      <Meter label={s.meterFiveHours} w={limits?.fiveHour} />
+      <span className="meter-reset">{reset(limits?.fiveHour)}</span>
+      <Meter label={s.meterWeek} w={limits?.weekly} />
+      <span className="meter-reset">{reset(limits?.weekly)}</span>
+    </div>
+  );
+}
+
 /** Remaining share of one quota window, battery-style. `null`: the plan has no such window. */
 function Meter({ label, w }: { label: string; w?: LimitWindow | null }) {
-  const live = liveWindow(w);
-  const left = live ? Math.round(100 - Math.min(100, Math.max(0, live.usedPercent))) : undefined;
+  const left = leftOf(w);
   const level = left !== undefined ? limitLevel(100 - left) : undefined;
   const s = t().limits;
   return (
