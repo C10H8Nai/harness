@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
 import type { AgentView, Autonomy, Mode, Prefs, Profile } from '../../core/types';
 import { t } from '../../i18n';
+import { acceptsSuggestion, offeredSuggestion } from '../suggestion';
 import { AGENT_SHORT, cx } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
 
@@ -14,6 +15,8 @@ interface Props {
   agents: AgentView[];
   running: boolean;
   queue: string[];
+  /** The page's next-message suggestion (`pageSuggestion`), shown over an empty draft and accepted with Tab. */
+  suggestion?: string;
 }
 
 interface MentionOption {
@@ -31,7 +34,7 @@ const MODES: { id: Mode; icon: string }[] = [
 const PROFILES: Profile[] = ['eco', 'balanced', 'max'];
 const AUTONOMY: Autonomy[] = ['readonly', 'auto', 'full'];
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue, suggestion }, ref) {
   const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
   const [active, setActive] = useState(0);
@@ -66,6 +69,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
 
   const s = t();
   const c = s.composer;
+  const offer = offeredSuggestion(suggestion, text);
   const options: MentionOption[] = [
     ...agents.map((a) => ({
       id: a.id,
@@ -121,6 +125,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
         return;
       }
     }
+    if (offer && acceptsSuggestion(e)) {
+      // Setting a controlled textarea's value puts the caret at the end, so the CEO can edit before sending.
+      e.preventDefault();
+      setText(offer);
+      return;
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       send();
@@ -172,19 +182,33 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
             ))}
           </div>
         )}
-        <textarea
-          ref={area}
-          value={text}
-          rows={1}
-          placeholder={c.placeholders[prefs.mode]}
-          onChange={(e) => {
-            setText(e.target.value);
-            updateMention(e.target.value, e.target.selectionStart);
-          }}
-          onKeyDown={onKeyDown}
-          onBlur={() => setTimeout(() => setMention(null), 100)}
-        />
+        <div className={cx('input-field', offer && 'offering')}>
+          {/* A native placeholder can't be clamped to two lines, so the suggestion is drawn over the empty textarea. */}
+          {offer && (
+            <div className="suggestion-ghost" aria-hidden="true">
+              {offer}
+            </div>
+          )}
+          <textarea
+            ref={area}
+            value={text}
+            rows={1}
+            placeholder={offer ? '' : c.placeholders[prefs.mode]}
+            aria-placeholder={offer}
+            onChange={(e) => {
+              setText(e.target.value);
+              updateMention(e.target.value, e.target.selectionStart);
+            }}
+            onKeyDown={onKeyDown}
+            onBlur={() => setTimeout(() => setMention(null), 100)}
+          />
+        </div>
         <div className="input-actions">
+          {offer && (
+            <kbd className="suggestion-key" title={c.suggestionHint}>
+              Tab
+            </kbd>
+          )}
           {running && (
             <button className="icon-button stop" title={c.stopAll} onClick={() => post({ type: 'stop' })}>
               <i className="codicon codicon-debug-stop" />

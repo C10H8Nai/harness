@@ -112,6 +112,7 @@ export const ru: Strings = {
     stopAll: 'Остановить всех (Esc)',
     queue: 'Поставить в очередь (Enter)',
     send: 'Отправить (Enter)',
+    suggestionHint: 'Нажмите Tab, чтобы вставить подсказку, затем отредактируйте её или отправьте по Enter',
     mode: 'Режим',
     autopilot: 'Автопилот',
     autopilotOn:

@@ -116,6 +116,7 @@ export const en = {
     stopAll: 'Stop everyone (Esc)',
     queue: 'Add to the queue (Enter)',
     send: 'Send (Enter)',
+    suggestionHint: 'Press Tab to use the suggestion, then edit it or send it with Enter',
     mode: 'Mode',
     autopilot: 'Autopilot',
     autopilotOn:

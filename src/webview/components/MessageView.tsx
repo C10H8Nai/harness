@@ -16,6 +16,7 @@ import {
 import { t } from '../../i18n';
 import { AGENT_SHORT, cx, formatDuration, formatTokens, isFileTool, toolIcon } from '../util';
 import { post } from '../vscode';
+import { hideStreamingSuggestion } from '../suggestion';
 import { Markdown } from './Markdown';
 
 const TEAM_STATUS_ICONS: Record<TeamStatus['status'], string> = {
@@ -94,7 +95,7 @@ function AgentMessage({ message: m, busy, canReview, outOfQuota }: Props) {
         {m.route && (m.route.via === 'llm' || m.route.via === 'heuristic') && <RouteReason route={m.route} />}
 
         <div className={cx('msg-content', collapsible && !expanded && 'collapsed')}>
-          <Parts parts={parts} live={live} />
+          <Parts parts={live ? hideStreamingSuggestion(parts) : parts} live={live} />
         </div>
         {isPlan && live && raw.includes('```team-') && (
           <div className="thinking">

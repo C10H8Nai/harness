@@ -8,6 +8,7 @@ import { EmptyState } from './components/EmptyState';
 import { Header } from './components/Header';
 import { MessageView, RoundHeader } from './components/MessageView';
 import { TrustNotice } from './components/TrustNotice';
+import { pageSuggestion } from './suggestion';
 import { post } from './vscode';
 
 export function App() {
@@ -122,7 +123,7 @@ export function App() {
         </button>
       )}
       {state.trusted ? (
-        <Composer ref={composer} prefs={prefs} onPrefs={updatePrefs} agents={state.agents} running={state.running} queue={state.queue} />
+        <Composer ref={composer} prefs={prefs} onPrefs={updatePrefs} agents={state.agents} running={state.running} queue={state.queue} suggestion={pageSuggestion(state)} />
       ) : (
         <TrustNotice workspace={state.workspace} />
       )}
