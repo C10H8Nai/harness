@@ -230,7 +230,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   // In brainstorm mode the access picker shows and sets the brainstorm setting, the one those runs use.
   const brainstorm = prefs.mode === 'brainstorm';
   const access = brainstorm ? (discussionAutonomy ?? 'readonly') : prefs.autonomy;
-  const offer = offeredSuggestion(suggestion, text);
+  // Attachments are part of the draft too: with any of them the CEO is already writing their own message.
+  const offer = attachments.length || attaching > 0 ? undefined : offeredSuggestion(suggestion, text);
   const options: MentionOption[] = [
     ...agents.map((a) => ({
       id: a.id,

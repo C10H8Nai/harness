@@ -143,6 +143,7 @@ export const zhTW: Strings = {
     stopAll: '全部停止（Esc）',
     queue: '加入佇列（Enter）',
     send: '送出（Enter）',
+    suggestionHint: '按 Tab 帶入建議，可以再修改，按 Enter 送出',
     sendMenu: '送出方式',
     sendModes: {
       normal: { label: '送出', title: '有人在忙就排到本頁隊尾' },

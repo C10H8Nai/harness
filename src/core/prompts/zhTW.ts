@@ -1,5 +1,8 @@
 import { DOMAINS } from '../types';
 import type { Prompts } from './en';
+import { PROMPT_SUGGESTION_LENGTH, SUGGESTION_EXAMPLE } from '../suggestion';
+
+const suggestionHint = `想得到 CEO 很自然會接著送出的下一則訊息時，在正文最後、任何必要的團隊區塊之前，另起一行寫 ${SUGGESTION_EXAMPLE}。把省略號換成 ${PROMPT_SUGGESTION_LENGTH} 字以內的一句話，用 CEO 會打的口氣與對話所用的語言。Harness 會隱藏這一行，當成建議給 CEO。想不到就不要寫。`;
 
 /**
  * Agent instructions in Traditional Chinese (Taiwan). Mirrors the shape of `en.ts`.
@@ -12,6 +15,7 @@ export const zhTW: Prompts = {
     gemini: '多模態工作（圖片、圖像、設計）、網路研究、大量上下文',
   },
 
+  suggestionHint,
   teamBrief: (self, others, cwd, user) =>
     [
       `你是 ${self}，是一個 AI agent 團隊的成員，團隊正在處理使用者的專案。使用者是 CEO${user ? `（${user}）` : ''}：由他交辦任務、做決定。`,
@@ -25,6 +29,7 @@ export const zhTW: Prompts = {
       '- 如果你的部分需要某位還在工作的同事的結果，不要在背景等：說明情況並結束回覆。當你完成了同事在等的東西，用 @ 叫他們。',
       '- 你在 Harness（一個 VS Code 擴充套件）裡執行。Harness 依任務難度決定每次執行的模型與思考程度（`harness.models` 設定）；CEO 可以點對話上方的 agent 卡片，或在 Telegram 用 /model，為 agent 固定模型。你不能自己切換模型，CLI 本身的設定（`/model` 等）在這裡也不適用：CEO 想換模型時，請他去點卡片。組長可以在計畫裡為單一任務指定模型。',
       `- 專案工作資料夾：${cwd}`,
+      suggestionHint,
     ].join('\n'),
 
   parallelNote: '\n（CEO 把這則訊息同時交給多個 agent：他們會平行回覆。）',
