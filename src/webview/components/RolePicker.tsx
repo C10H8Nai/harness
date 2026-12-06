@@ -74,10 +74,13 @@ export function RolePicker({ role, agents, prefs, onPrefs }: { role: Role; agent
         onClick={() => setOpen((v) => !v)}
       >
         <span className="role-key">{c.roles[role]}</span>
-        {picked && <i className={cx('role-dot', `agent-${picked}`)} />}
-        <span className="role-name">{name}</span>
-        {blocked && <i className="codicon codicon-warning" />}
-        <i className="codicon codicon-chevron-down chevron" />
+        {/* One cell for the pick, so the names line up across the menu's rows. */}
+        <span className="role-value">
+          {picked && <i className={cx('role-dot', `agent-${picked}`)} />}
+          <span className="role-name">{name}</span>
+          {blocked && <i className="codicon codicon-warning" />}
+          <i className="codicon codicon-chevron-down chevron" />
+        </span>
       </button>
       {open && (
         <div className="role-list" role="listbox" aria-label={c.roleTitles[role]} ref={list} onKeyDown={onListKey}>

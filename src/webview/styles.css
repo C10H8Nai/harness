@@ -1556,14 +1556,25 @@ kbd {
 
 /* ---- The role picked for each mode, on the right of the mode (P01S08) ---- */
 
+/*
+ * The rows share the menu's columns (mode | role | pick), so the role chips line up: same edges, the picks starting
+ * at the same place, whatever the length of each role's name.
+ */
 .picker-menu:has(.picker-row) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   max-width: min(440px, calc(100vw - 16px));
 }
 
+.picker-menu:has(.picker-row) > :not(.picker-row) {
+  grid-column: 1 / -1;
+}
+
 .picker-row {
-  display: flex;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
-  gap: 6px;
   border-radius: 4px;
 }
 
@@ -1572,7 +1583,6 @@ kbd {
 }
 
 .picker-row > .picker-option {
-  flex: 1;
   min-width: 0;
 }
 
@@ -1582,15 +1592,20 @@ kbd {
 
 .role-picker {
   position: relative;
-  flex: none;
-  margin-right: 6px;
+  display: grid;
+  grid-column: 2 / 4;
+  grid-template-columns: subgrid;
+  margin: 0 6px;
 }
 
 .role-chip {
-  display: inline-flex;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   align-items: center;
-  gap: 5px;
+  justify-items: start;
   padding: 2px 6px;
+  text-align: left;
   border: 1px solid var(--border);
   border-radius: 4px;
   background: var(--surface);
@@ -1604,7 +1619,19 @@ kbd {
 }
 
 .role-chip .role-key {
+  margin-right: 5px;
   color: var(--muted);
+}
+
+.role-value {
+  display: flex;
+  align-items: center;
+  justify-self: stretch;
+  gap: 5px;
+}
+
+.role-value .chevron {
+  margin-left: auto;
 }
 
 .role-chip .codicon {
@@ -1677,6 +1704,15 @@ kbd {
 @media (max-width: 380px) {
   .role-chip .role-key {
     display: none;
+  }
+
+  /* Without the role's name the pick fills the chip; the chips keep one width. */
+  .role-chip {
+    display: flex;
+  }
+
+  .role-chip .role-value {
+    flex: 1;
   }
 }
 
