@@ -19,7 +19,7 @@ async function snapshot(web: Web) {
 async function moveSidebar(sidebar: Web) {
   const opening = mock.commands.get('harness.openInEditor')!();
   await until(() => sidebar.posted.at(-1)?.type === 'takeDraft' || undefined, 'draft requested');
-  await sidebar.send({ type: 'sidebarDraft', draft: '' });
+  await sidebar.send({ type: 'sidebarDraft', draft: { text: '', attachments: [] } });
   await opening;
   return mock.panels.at(-1)!;
 }
