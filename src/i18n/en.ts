@@ -130,6 +130,7 @@ export const en = {
       moderator: 'Moderator: sums up the discussion',
     } as Record<Role, string>,
     roleAuto: 'Auto',
+    autoModeWithOwner: (name: string) => `Messages without a mention go to ${name}. Mention a member to choose who answers.`,
     roleAutoHint: 'The router picks',
     profiles: {
       eco: { label: 'Eco', title: 'One level lighter: saves limits' },
