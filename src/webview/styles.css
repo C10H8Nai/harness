@@ -1457,37 +1457,6 @@ kbd {
   margin-top: 6px;
 }
 
-.segmented {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 6px;
-  background: var(--surface);
-}
-
-.segmented button {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.segmented button:hover {
-  color: var(--fg);
-}
-
-.segmented button.selected {
-  color: var(--fg);
-  background: var(--vscode-editor-background);
-  box-shadow: 0 0 0 1px var(--border);
-}
-
-.segmented .codicon {
-  font-size: 12px;
-}
-
 .picker {
   position: relative;
 }
