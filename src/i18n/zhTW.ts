@@ -127,6 +127,7 @@ export const zhTW: Strings = {
       moderator: '主持人：彙整討論',
     },
     roleAuto: '自動',
+    autoModeWithOwner: (name: string) => `未點名的訊息由 ${name} 負責。點名可指定其他成員。`,
     roleAutoHint: '由路由器挑選',
     profiles: {
       eco: { label: '省用量', title: '降一級：節省額度' },
