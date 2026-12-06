@@ -99,6 +99,7 @@ export const ru: Strings = {
       moderator: 'Модератор: сводит обсуждение',
     },
     roleAuto: 'Авто',
+    autoModeWithOwner: (name: string) => `Сообщения без упоминаний получает ${name}. Чтобы выбрать другого участника, упомяните его.`,
     roleAutoHint: 'Выбирает роутер',
     profiles: {
       eco: { label: 'Эко', title: 'На уровень проще: экономия лимитов' },

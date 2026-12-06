@@ -113,6 +113,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
 
   const s = t();
   const c = s.composer;
+  const owner = pickedFor(prefs, 'owner');
+  const autoMode = owner
+    ? { ...c.modes.auto, title: c.autoModeWithOwner(agents.find((a) => a.id === owner)?.label ?? AGENT_LABELS[owner]) }
+    : c.modes.auto;
   // The role picked for the current mode can't work now (P01S08): the closed mode button says so.
   const rolePick = pickedFor(prefs, ROLE_OF_MODE[prefs.mode]);
   const roleWhy = rolePick && pickBlocked(agents, rolePick);
@@ -306,7 +310,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
         <Picker
           icon={(MODES.find((m) => m.id === prefs.mode) ?? MODES[0]).icon}
           value={prefs.mode}
-          options={MODES.map((m) => ({ id: m.id, ...c.modes[m.id] }))}
+          options={MODES.map(({ id }) => ({ id, ...(id === 'auto' ? autoMode : c.modes[id]) }))}
           onChange={(mode) => onPrefs({ ...prefs, mode })}
           label={c.mode}
           aside={(mode) => <RolePicker role={ROLE_OF_MODE[mode]} agents={agents} prefs={prefs} onPrefs={onPrefs} />}
