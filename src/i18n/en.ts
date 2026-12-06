@@ -250,7 +250,7 @@ export const en = {
       notMember: 'is not taking part in this chat',
       unavailable: 'is unavailable',
       notRecipient: 'is not among the recipients of this message',
-      outOfQuota: (reset: string) => `is out of quota (${reset})`,
+      outOfQuota: (reset: string) => `is out of quota${reset ? ` (${reset})` : ''}`,
     },
     planUnparsed: (isPlan: boolean) =>
       `Couldn’t parse the lead’s plan, no tasks were assigned. ${isPlan ? 'Click “Retry” under the plan.' : 'Click “Another iteration”.'}`,

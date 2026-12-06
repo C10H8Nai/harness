@@ -245,7 +245,7 @@ export const ru: Strings = {
       notMember: 'не участвует в этом чате',
       unavailable: 'недоступен',
       notRecipient: 'не среди получателей этого сообщения',
-      outOfQuota: (reset) => `исчерпал лимит (${reset})`,
+      outOfQuota: (reset) => `исчерпал лимит${reset ? ` (${reset})` : ''}`,
     },
     planUnparsed: (isPlan) =>
       `Не удалось разобрать план лида — задачи не розданы. ${isPlan ? 'Нажмите «Повторить» под планом.' : 'Нажмите «Ещё итерация».'}`,
