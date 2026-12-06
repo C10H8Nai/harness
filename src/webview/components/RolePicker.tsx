@@ -76,7 +76,8 @@ export function RolePicker({ role, agents, prefs, onPrefs }: { role: Role; agent
         <span className="role-key">{c.roles[role]}</span>
         {/* One cell for the pick, so the names line up across the menu's rows. */}
         <span className="role-value">
-          {picked && <i className={cx('role-dot', `agent-${picked}`)} />}
+          {/* "Auto" gets a hollow dot, so its name starts where a picked agent's does. */}
+          <i className={cx('role-dot', picked ? `agent-${picked}` : 'auto')} />
           <span className="role-name">{name}</span>
           {blocked && <i className="codicon codicon-warning" />}
           <i className="codicon codicon-chevron-down chevron" />

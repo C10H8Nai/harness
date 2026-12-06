@@ -1656,6 +1656,11 @@ kbd {
   background: var(--agent, var(--muted));
 }
 
+.role-dot.auto {
+  border: 1px solid var(--muted);
+  background: none;
+}
+
 .role-list {
   position: absolute;
   right: 0;
