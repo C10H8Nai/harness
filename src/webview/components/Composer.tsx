@@ -1,11 +1,13 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { usable } from '../../core/members';
 import { acceptDraft, chatMissingNote } from '../../core/restore';
-import type { AgentView, Autonomy, Mode, Prefs, Profile, QueuedView } from '../../core/types';
+import { pickedFor, ROLE_OF_MODE } from '../../core/roles';
+import { AGENT_LABELS, type AgentView, type Autonomy, type Mode, type Prefs, type Profile, type QueuedView } from '../../core/types';
 import { t } from '../../i18n';
 import { AGENT_SHORT, cx } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
 import { MembersPicker } from './MembersPicker';
+import { pickBlocked, RolePicker } from './RolePicker';
 
 export interface ComposerHandle {
   takeDraft(): string;
@@ -111,6 +113,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
 
   const s = t();
   const c = s.composer;
+  // The role picked for the current mode can't work now (P01S08): the closed mode button says so.
+  const rolePick = pickedFor(prefs, ROLE_OF_MODE[prefs.mode]);
+  const roleWhy = rolePick && pickBlocked(agents, rolePick);
+  const roleWarning = rolePick && roleWhy
+    ? s.notices.rolePickAgain(agents.find((a) => a.id === rolePick)?.label ?? AGENT_LABELS[rolePick], roleWhy, s.notices.roleNames[ROLE_OF_MODE[prefs.mode]])
+    : undefined;
   const options: MentionOption[] = [
     ...agents.map((a) => ({
       id: a.id,
@@ -301,6 +309,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
           options={MODES.map((m) => ({ id: m.id, ...c.modes[m.id] }))}
           onChange={(mode) => onPrefs({ ...prefs, mode })}
           label={c.mode}
+          aside={(mode) => <RolePicker role={ROLE_OF_MODE[mode]} agents={agents} prefs={prefs} onPrefs={onPrefs} />}
+          warn={roleWarning}
         />
         {prefs.mode !== 'brainstorm' && (
           <button
@@ -344,6 +354,8 @@ function Picker<T extends string>({
   onChange,
   label,
   danger,
+  aside,
+  warn,
 }: {
   icon: string;
   value: T;
@@ -351,6 +363,10 @@ function Picker<T extends string>({
   onChange: (v: T) => void;
   label: string;
   danger?: boolean;
+  /** A control on the right of an option, its own button (P01S08: the role picked for that mode). */
+  aside?: (id: T) => ReactNode;
+  /** Shown on the closed button: something about the current option needs the CEO. */
+  warn?: string;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -369,22 +385,24 @@ function Picker<T extends string>({
   }, [open]);
 
   return (
-    <div className={cx('picker', danger && 'danger', open && 'open')} ref={ref}>
+    <div className={cx('picker', danger && 'danger', warn && 'warn', open && 'open')} ref={ref}>
       <button
         className="picker-button"
-        title={`${label}: ${current.title}`}
+        title={`${label}: ${current.title}${warn ? `\n${warn}` : ''}`}
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
         <i className={`codicon codicon-${icon}`} />
         {current.label}
+        {warn && <i className="codicon codicon-warning" />}
         <i className="codicon codicon-chevron-down chevron" />
       </button>
       {open && (
-        <div className="picker-menu" role="listbox" aria-label={label}>
+        <div className="picker-menu" role="listbox" aria-label={label} onKeyDown={onMenuKey}>
           <div className="picker-title">{label}</div>
-          {options.map((o) => (
+          {options.map((o) => {
+            const option = (
             <button
               key={o.id}
               role="option"
@@ -401,9 +419,40 @@ function Picker<T extends string>({
                 <span className="picker-option-desc">{o.title}</span>
               </span>
             </button>
-          ))}
+            );
+            const extra = aside?.(o.id);
+            return extra ? (
+              <div key={o.id} className="picker-row">
+                {option}
+                {extra}
+              </div>
+            ) : (
+              option
+            );
+          })}
         </div>
       )}
     </div>
   );
+}
+
+/**
+ * Arrow keys in a picker's menu: up and down move between the options, right and left between an option and the
+ * control on its right (P01S08).
+ */
+function onMenuKey(e: KeyboardEvent<HTMLDivElement>): void {
+  const at = e.target as HTMLElement;
+  const rows = [...e.currentTarget.children].filter((el): el is HTMLElement => el.matches('.picker-option, .picker-row'));
+  const row = rows.find((r) => r === at || r.contains(at));
+  if (!row) return;
+  const optionOf = (r: HTMLElement) => (r.matches('.picker-option') ? r : r.querySelector<HTMLElement>('.picker-option'));
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const next = rows[(rows.indexOf(row) + (e.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length];
+    optionOf(next)?.focus();
+  } else if (e.key === 'ArrowRight' && at.matches('.picker-option')) {
+    [...row.querySelectorAll<HTMLElement>('button')].find((b) => b !== at)?.focus();
+  } else if (e.key === 'ArrowLeft' && !at.matches('.picker-option')) {
+    optionOf(row)?.focus();
+  }
 }

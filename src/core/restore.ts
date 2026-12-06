@@ -1,4 +1,5 @@
 import { validMembers, withValidMembers } from './members';
+import { withValidRoles } from './roles';
 import { AGENT_IDS, type Prefs } from './types';
 
 /**
@@ -27,7 +28,7 @@ export function panelMemory(conversationId: string, hasMessages: boolean, prefs?
 export function readPanelMemory(state: unknown): PanelMemory {
   if (!state || typeof state !== 'object') return {};
   const { conversationId, newChat, prefs: saved } = state as Record<string, unknown>;
-  const prefs = saved && typeof saved === 'object' ? withValidMembers(saved as Partial<Prefs>) : saved;
+  const prefs = saved && typeof saved === 'object' ? withValidRoles(withValidMembers(saved as Partial<Prefs>)) : saved;
   return {
     ...(typeof conversationId === 'string' && conversationId ? { conversationId } : {}),
     ...(validPrefs(prefs) && { prefs }),

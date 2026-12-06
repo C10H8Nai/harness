@@ -218,7 +218,7 @@ export class TelegramBridge {
     const mentions = parseMentions(text);
     const body = agent && !mentions.agents.length && !mentions.all ? `@${agent} ${text}` : text;
     this.own = [...this.own.slice(-19), { conversation: state.conversation.id, text: body }];
-    await this.deps.host.post({ type: 'send', text: body, prefs: state.prefs });
+    await this.deps.host.post({ type: 'send', text: body, prefs: state.prefs, phone: true });
     const queue = this.deps.host.state().queue.length;
     if (state.running && queue) return this.reply(s.queued(queue), { silent: true });
   }
@@ -263,12 +263,12 @@ export class TelegramBridge {
     const toast = (text?: string) => this.deps.bot.answer(q.id, text).catch(() => {});
 
     const run: Record<string, (id: string) => ToHost> = {
-      r: (id) => ({ type: 'rerun', id, stronger: false }),
-      s: (id) => ({ type: 'rerun', id, stronger: true }),
+      r: (id) => ({ type: 'rerun', id, stronger: false, phone: true }),
+      s: (id) => ({ type: 'rerun', id, stronger: true, phone: true }),
       v: (id) => ({ type: 'review', id }),
       f: (id) => ({ type: 'fix', id }),
-      c: (id) => ({ type: 'continueTeam', id }),
-      d: (round) => ({ type: 'debate', round }),
+      c: (id) => ({ type: 'continueTeam', id, phone: true }),
+      d: (round) => ({ type: 'debate', round, phone: true }),
     };
     if (run[kind]) {
       if (!state.trusted) return toast(s.untrusted);

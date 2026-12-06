@@ -7,7 +7,7 @@ export type ToHost =
   | { type: 'sidebarDraft'; draft: string }
   | { type: 'draftReceived' }
   /** `priority`: "Send ahead" (P01S04), only for a busy chat; without it (older views, Telegram) — a plain send. */
-  | { type: 'send'; text: string; prefs: Prefs; priority?: boolean }
+  | { type: 'send'; text: string; prefs: Prefs; priority?: boolean; /** Sent from Telegram (P01S08). */ phone?: boolean }
   | { type: 'stop' }
   | { type: 'prefs'; prefs: Prefs }
   | { type: 'newChat' }
@@ -15,9 +15,9 @@ export type ToHost =
   | { type: 'deleteChat'; id: string }
   | { type: 'review'; id: string }
   | { type: 'fix'; id: string }
-  | { type: 'rerun'; id: string; stronger: boolean }
-  | { type: 'debate'; round: string }
-  | { type: 'continueTeam'; id: string }
+  | { type: 'rerun'; id: string; stronger: boolean; phone?: boolean }
+  | { type: 'debate'; round: string; phone?: boolean }
+  | { type: 'continueTeam'; id: string; phone?: boolean }
   | { type: 'unqueue'; index: number }
   /** A queued message sent ahead after all (P01S04 D5): same rules as "Send ahead". */
   | { type: 'sendQueued'; id: string }

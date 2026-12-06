@@ -8,6 +8,7 @@ import { GeminiAdapter } from '../core/agents/gemini';
 import { ChatSession, type SharedDeps } from './session';
 import type { BridgeTarget } from './telegram/bridge';
 import { withValidMembers } from '../core/members';
+import { withValidRoles, withoutRoles } from '../core/roles';
 import { readPanelMemory } from '../core/restore';
 import type { Logger } from '../core/proc';
 import { Router, type RouterConfig } from '../core/router';
@@ -82,7 +83,7 @@ export class Controller implements vscode.Disposable {
 
     this.store = new ConversationStore(context);
     this.limits = context.globalState.get('harness.limits', {});
-    this.defaultPrefs = withValidMembers({ ...DEFAULT_PREFS, ...context.globalState.get<Partial<Prefs>>('harness.prefs', {}) });
+    this.defaultPrefs = withoutRoles(withValidMembers({ ...DEFAULT_PREFS, ...context.globalState.get<Partial<Prefs>>('harness.prefs', {}) }));
 
     this.sharedDeps = {
       adapters: this.adapters,
@@ -101,7 +102,7 @@ export class Controller implements vscode.Disposable {
       maxHandoffs: () => vscode.workspace.getConfiguration('harness').get<number>('team.maxHandoffs', 6),
     };
     const saved = context.workspaceState.get<Prefs>('harness.sidebarPrefs');
-    const sidebarPrefs = saved && withValidMembers(saved);
+    const sidebarPrefs = saved && withValidRoles(withValidMembers(saved));
     this.sidebar = this.createSession('sidebar', sidebarPrefs);
     this.target = this.sidebar;
     if (!sidebarPrefs) void context.workspaceState.update('harness.sidebarPrefs', this.sidebar.prefs);
@@ -205,10 +206,11 @@ export class Controller implements vscode.Disposable {
   // ---------- Webviews ----------
 
   private createSession(kind: 'sidebar' | 'panel', prefs = this.defaultPrefs): ChatSession {
-    const session: ChatSession = new ChatSession(kind, withValidMembers(prefs), this.sharedDeps, this.store,
+    const session: ChatSession = new ChatSession(kind, withValidRoles(withValidMembers(prefs)), this.sharedDeps, this.store,
       () => this.scheduleEmit(session), () => this.scheduleEmit(), (value) => {
-        this.defaultPrefs = value;
-        void this.context.globalState.update('harness.prefs', value);
+        // A new chat takes the last prefs, but its roles start automatic until it picks its own (P01S08).
+        this.defaultPrefs = withoutRoles(value);
+        void this.context.globalState.update('harness.prefs', this.defaultPrefs);
         if (session.kind === 'sidebar') void this.context.workspaceState.update('harness.sidebarPrefs', value);
       });
     this.sessions.add(session);
@@ -277,7 +279,9 @@ export class Controller implements vscode.Disposable {
       }).finally(() => { this.takeDraft = undefined; this.requestDraft = undefined; });
       session.incomingDraft = draft || undefined;
     }
-    const replacement = this.createSession('sidebar', session.prefs);
+    // The chat moves to the tab with its roles; the fresh sidebar chat starts with every role automatic.
+    const replacement = this.createSession('sidebar', withoutRoles(session.prefs));
+    void this.context.workspaceState.update('harness.sidebarPrefs', replacement.prefs);
     replacement.webview = session.webview;
     session.webview = undefined;
     session.kind = 'panel';
