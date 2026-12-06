@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type * as vscode from 'vscode';
 import { chatMembers, withValidMembers, withValidReviewer } from '../core/members';
+import { withValidRoles, withoutRoles } from '../core/roles';
 import { newConversation, Orchestrator, type OrchestratorDeps } from '../core/orchestrator';
 import type { AgentId, ComposerDraft, Conversation, Prefs } from '../core/types';
 import type { ToHost } from '../protocol';
@@ -52,7 +53,7 @@ export class ChatSession {
   }
 
   setPrefs(value: Prefs): void {
-    const prefs = withValidReviewer(withValidMembers(value));
+    const prefs = withValidRoles(withValidReviewer(withValidMembers(value)));
     this.prefs = prefs;
     this.savePrefs(prefs);
     this.changed();
@@ -60,15 +61,18 @@ export class ChatSession {
 
   async run(m: RunRequest): Promise<void> {
     switch (m.type) {
-      case 'send':
+      case 'send': {
         this.setPrefs(m.prefs);
         if (!m.text.trim()) return;
-        if (this.orch.running && m.priority) return this.sendAhead(m);
+        // Roles are picked on the desktop (P01S08): a message from the phone is routed as before, the chat keeps its roles.
+        const sent = m.phone ? { ...m, prefs: withoutRoles(m.prefs) } : m;
+        if (this.orch.running && sent.priority) return this.sendAhead(sent);
         if (this.orch.running) {
-          this.queue.push({ ...m, id: randomUUID() });
+          this.queue.push({ ...sent, id: randomUUID() });
           return this.changed();
         }
-        return this.orch.send(m.text, m.prefs);
+        return this.orch.send(sent.text, sent.prefs);
+      }
       case 'stop':
         this.queue.length = 0;
         return this.orch.stop();
@@ -85,10 +89,15 @@ export class ChatSession {
       }
       case 'review': return this.orch.review(m.id, this.prefs, m.reviewer);
       case 'fix': return this.orch.fix(m.id, this.prefs);
-      case 'rerun': return this.orch.rerun(m.id, this.prefs, m.stronger);
-      case 'debate': return this.orch.debate(m.round, this.prefs);
-      case 'continueTeam': return this.orch.continueTeam(m.id, this.prefs);
+      case 'rerun': return this.orch.rerun(m.id, this.prefsFor(m), m.stronger);
+      case 'debate': return this.orch.debate(m.round, this.prefsFor(m));
+      case 'continueTeam': return this.orch.continueTeam(m.id, this.prefsFor(m));
     }
+  }
+
+  /** The chat's prefs for a request; from the phone, without the roles picked on the desktop (P01S08). */
+  private prefsFor(m: { phone?: boolean }): Prefs {
+    return m.phone ? withoutRoles(this.prefs) : this.prefs;
   }
 
   load(conv = newConversation()): Promise<void> {

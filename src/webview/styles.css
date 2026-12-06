@@ -2020,6 +2020,130 @@ kbd {
   gap: 4px;
   margin-top: 14px;
   font-size: 12px;
+/* ---- The role picked for each mode, on the right of the mode (P01S08) ---- */
+
+.picker-menu:has(.picker-row) {
+  max-width: min(440px, calc(100vw - 16px));
+}
+
+.picker-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 4px;
+}
+
+.picker-row:hover {
+  background: var(--vscode-list-hoverBackground, var(--surface-2));
+}
+
+.picker-row > .picker-option {
+  flex: 1;
+  min-width: 0;
+}
+
+.picker-row > .picker-option:hover {
+  background: none;
+}
+
+.role-picker {
+  position: relative;
+  flex: none;
+  margin-right: 6px;
+}
+
+.role-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.role-chip:hover,
+.role-chip.open {
+  border-color: var(--accent);
+}
+
+.role-chip .role-key {
+  color: var(--muted);
+}
+
+.role-chip .codicon {
+  font-size: 11px;
+}
+
+.role-chip .chevron {
+  font-size: 10px;
+  opacity: 0.8;
+}
+
+.role-chip.blocked {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.role-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--agent, var(--muted));
+}
+
+.role-list {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 4px);
+  z-index: 16;
+  min-width: 150px;
+  padding: 4px;
+  border-radius: 6px;
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background));
+  color: var(--vscode-menu-foreground, var(--fg));
+  border: 1px solid var(--vscode-menu-border, var(--border));
+  box-shadow: 0 6px 24px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.35));
+}
+
+.role-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 8px;
+  border-radius: 4px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.role-option:hover,
+.role-option:focus-visible {
+  background: var(--vscode-list-hoverBackground, var(--surface-2));
+}
+
+.role-option .codicon {
+  font-size: 13px;
+}
+
+.role-option .role-hint {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.picker.warn .picker-button {
+  color: var(--warn);
+}
+
+/* A narrow sidebar keeps the names only; the chip's title still says which role it is. */
+@media (max-width: 380px) {
+  .role-chip .role-key {
+    display: none;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

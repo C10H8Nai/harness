@@ -22,6 +22,11 @@ export type Domain = (typeof DOMAINS)[number];
 export type Autonomy = 'readonly' | 'auto' | 'full';
 /** How the CEO's message is handled. */
 export type Mode = 'auto' | 'team' | 'brainstorm';
+/**
+ * Roles the CEO may hand-pick per chat (P01S08), one per mode: the owner answers unnamed messages in auto mode,
+ * the lead plans and checks team work, the moderator sums up a discussion.
+ */
+export type Role = 'owner' | 'lead' | 'moderator';
 /** Spend profile: shifts the routed tier down (eco) or up (max). */
 export type Profile = 'eco' | 'balanced' | 'max';
 
@@ -215,7 +220,7 @@ export interface ChatMessage {
   error?: string;
   /** The run failed because the agent's subscription quota is spent. */
   outOfQuota?: boolean;
-  /** kind 'review': the CEO picked the reviewer, so a retry stays with them and nobody takes over. */
+  /** Run by an agent the CEO picked (the reviewer, or one hand-picked for its role, P01S08): a retry stays with them and nobody takes over. */
   picked?: boolean;
   /** A side question's answer (P01S04): read-only, in a CLI session of its own that is neither resumed nor kept. */
   side?: boolean;
@@ -254,6 +259,8 @@ export interface Prefs {
   agents?: AgentId[];
   /** Who reviews when the CEO presses Review on the desktop: an agent of this chat; automatic when absent. */
   reviewer?: AgentId;
+  /** Agents the CEO hand-picked for roles in this chat (P01S08); a role left out stays automatic. */
+  roles?: Partial<Record<Role, AgentId>>;
 }
 
 export interface AgentView {

@@ -342,7 +342,7 @@ function Footer({ m, busy, review, text, handOver }: { m: ChatMessage; busy: boo
   const redoable = work && m.kind !== 'task' && m.kind !== 'report';
 
   if (m.status === 'error' || m.status === 'stopped') {
-    // Mirrors the host: discussions and picked reviews stay with their author, other work goes to a colleague with quota left.
+    // Mirrors the host: discussions and picked agents (a reviewer, a role) stay with their author, other work goes to a colleague with quota left.
     const elsewhere = handOver && !m.picked && m.kind !== 'brainstorm' && m.kind !== 'debate' && m.kind !== 'fix';
     const retry = elsewhere ? a.retryElsewhere(agentName(m.agent!)) : a.retry;
     actions.push({ icon: elsewhere ? 'arrow-swap' : 'refresh', ...retry, run: () => post({ type: 'rerun', id: m.id, stronger: false }), primary: true });

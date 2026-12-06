@@ -1,4 +1,4 @@
-import type { AgentId, Autonomy, Domain, MessageKind, Mode, Profile, TaskStatus, TeamStatus, Tier } from '../core/types';
+import type { AgentId, Autonomy, Domain, MessageKind, Mode, Profile, Role, TaskStatus, TeamStatus, Tier } from '../core/types';
 
 type Labeled = { label: string; title: string };
 
@@ -123,6 +123,14 @@ export const en = {
       team: { label: 'Team', title: 'The lead makes a plan, assigns tasks to agents by their strengths, then checks the result' },
       brainstorm: { label: 'Brainstorm', title: 'Every agent answers independently, a moderator sums up the views' },
     } as Record<Mode, Labeled>,
+    roles: { owner: 'Owner', lead: 'Lead', moderator: 'Moderator' } as Record<Role, string>,
+    roleTitles: {
+      owner: 'Owner: answers messages that name nobody',
+      lead: 'Team lead: plans, assigns and checks team work',
+      moderator: 'Moderator: sums up the discussion',
+    } as Record<Role, string>,
+    roleAuto: 'Auto',
+    roleAutoHint: 'The router picks',
     profiles: {
       eco: { label: 'Eco', title: 'One level lighter: saves limits' },
       balanced: { label: 'Balanced', title: 'As the router assessed it' },
@@ -269,6 +277,15 @@ export const en = {
     notMember: (agents: string) => `Not taking part in this chat: ${agents}. Add them in the Members menu under the input.`,
     reviewNeedsSecond: 'A review needs a second available agent.',
     reviewerOutOfQuota: (agent: string, reset: string) => `${agent} is out of its subscription quota${reset ? ` (${reset})` : ''}. Pick another reviewer.`,
+    roleNames: { owner: 'owner', lead: 'team lead', moderator: 'moderator' } as Record<Role, string>,
+    /** A hand-picked agent can't take its role now (P01S08): nobody else is asked. */
+    rolePickAgain: (agent: string, why: string, role: string) => `${agent} ${why}: pick another ${role} in the mode menu.`,
+    roleWhy: {
+      notMember: 'is not taking part in this chat',
+      unavailable: 'is unavailable',
+      notRecipient: 'is not among the recipients of this message',
+      outOfQuota: (reset: string) => `is out of quota${reset ? ` (${reset})` : ''}`,
+    },
     planUnparsed: (isPlan: boolean) =>
       `Couldn’t parse the lead’s plan, no tasks were assigned. ${isPlan ? 'Click “Retry” under the plan.' : 'Click “Another iteration”.'}`,
     noTaskDone: 'No task of the iteration succeeded, so the team stopped. The reasons are in the messages above.',
