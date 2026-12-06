@@ -2020,6 +2020,8 @@ kbd {
   gap: 4px;
   margin-top: 14px;
   font-size: 12px;
+}
+
 /* ---- The role picked for each mode, on the right of the mode (P01S08) ---- */
 
 .picker-menu:has(.picker-row) {
