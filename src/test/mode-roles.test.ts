@@ -266,13 +266,13 @@ test('roles: a message from the phone is routed as before, and the chat keeps it
 
 // ---------- Review 1 (2026-12-06): the paths a first round missed ----------
 
-test('roles (review 1): sent ahead to a busy owner, the message is still the owner\'s when it leaves the queue', async () => {
+test('roles (review 1): sent ahead to a busy owner, the message is still the owner\'s when it is read', async () => {
   const c = chatWith({ ...PREFS, roles: { owner: 'codex' } });
   const release = c.hold('codex');
   const first = send(c.session, 'start the long job');
   await until(() => c.worked().includes('codex'), 'the owner at work');
   await send(c.session, 'also check the logs', { priority: true });
-  await until(() => c.session.queue[0]?.to?.[0] === 'codex' || undefined, 'first in line for the owner');
+  await until(() => c.session.orch.conversation.followups?.[0]?.agent === 'codex' || undefined, 'hanging under the owner\'s work');
   c.limits.codex = spent();
   release();
   await first;

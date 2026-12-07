@@ -1,6 +1,6 @@
 import { validMembers, withValidMembers, withValidReviewer } from './members';
 import { withValidRoles } from './roles';
-import { AGENT_IDS, type Prefs } from './types';
+import { AGENT_IDS, type ComposerDraft, type Prefs } from './types';
 
 /**
  * What a chat webview remembers about itself in its VS Code state, next to the draft. VS Code hands it back when it
@@ -51,6 +51,31 @@ function validPrefs(value: unknown): value is Prefs {
 
 export function acceptDraft(current: string, incoming?: string): string {
   return current || incoming || '';
+}
+
+/**
+ * Text taken back from the chat (P01S04 D7 b) goes after the draft as a paragraph of its own: into an empty input as
+ * it is, otherwise after a blank line. It never replaces what is there.
+ */
+export function appendDraft(current: string, text: string): string {
+  const kept = current.trimEnd();
+  return kept ? `${kept}\n\n${text}` : text;
+}
+
+/**
+ * A message taken back into the composer (P01S04 D7 b). The files it carried were sent as its last paragraph, one
+ * `path` per line (the composer's send): they go back to the draft's attachments, the rest to its text.
+ */
+export function draftOf(message: string): ComposerDraft {
+  const pathsIn = (block: string) => {
+    const paths = block.split('\n').map((line) => /^`([^`\n]+)`$/.exec(line.trim())?.[1]);
+    return paths.every((p): p is string => !!p) ? paths : undefined;
+  };
+  const whole = pathsIn(message);
+  if (whole) return { text: '', attachments: whole };
+  const cut = message.lastIndexOf('\n\n');
+  const files = cut < 0 ? undefined : pathsIn(message.slice(cut + 2));
+  return files ? { text: message.slice(0, cut), attachments: files } : { text: message, attachments: [] };
 }
 
 /**

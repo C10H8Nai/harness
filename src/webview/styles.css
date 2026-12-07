@@ -504,6 +504,62 @@ textarea:focus-visible {
   min-width: 0;
 }
 
+/* Sent ahead to a busy member (P01S04 D6): hangs under that member's work, lined up with its text. */
+.followup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -6px 0 14px 36px;
+  padding: 6px 8px 6px 10px;
+  border-left: 2px solid var(--agent, var(--accent));
+  border-radius: 0 6px 6px 0;
+  background: var(--surface);
+}
+
+.followup-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.followup-who {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.followup-text {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.followup-status {
+  flex: none;
+  color: var(--warn);
+  font-size: 11px;
+}
+
+.followup-retract {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.followup-retract:hover {
+  background: var(--surface-2);
+}
+
 .msg-head {
   display: flex;
   flex-wrap: wrap;
@@ -1401,36 +1457,6 @@ kbd {
 .input-wrap.dragging {
   border-style: dashed;
   border-color: var(--accent);
-}
-
-/* Sent ahead (P01S04): first in the queue, with whom it is for. */
-.queue-item.ahead {
-  color: var(--fg);
-}
-
-.queue-badge {
-  flex: none;
-  padding: 0 5px;
-  border-radius: 4px;
-  color: var(--vscode-button-foreground);
-  background: var(--accent);
-  font-size: 11px;
-  font-weight: 600;
-}
-
-/* In a narrow sidebar both give way: the text keeps a third of the row at least. */
-.queue-item.ahead > span {
-  min-width: 33%;
-}
-
-.queue-when {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--muted);
-  font-style: normal;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .input-wrap {

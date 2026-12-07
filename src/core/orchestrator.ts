@@ -19,10 +19,12 @@ import {
   type AgentId,
   type AgentLimits,
   type Autonomy,
+  type AgentSession,
   type ChatMessage,
   type Conversation,
   type Domain,
   type Exhaustion,
+  type Followup,
   type MessageKind,
   type PlanTask,
   type Prefs,
@@ -65,6 +67,11 @@ export interface OrchestratorDeps {
   maxHandoffs: () => number;
   /** Permissions for brainstorms, discussion rounds and their synthesis (the panel's setting is for other work). */
   discussionAutonomy?: () => Autonomy;
+  /**
+   * Messages sent ahead went back unread (P01S04 D7 b): taken back, Stop, another chat loaded, one left over in a chat
+   * just loaded, a member out of quota. `conv` now holds their text for the input (`returned`): persist it.
+   */
+  onReturned?: (conv: Conversation) => void;
 }
 
 interface DispatchOpts {
@@ -97,6 +104,10 @@ interface DispatchOpts {
    * session in this chat. It is shown the chat so far, the agent's own replies included.
    */
   side?: boolean;
+  /** A side question's own session to go on with: the follow-up to a side answer (P01S04 D6). Still not kept. */
+  resume?: AgentSession;
+  /** Reads what was sent ahead during the agent's previous run (P01S04 D6). */
+  readAhead?: boolean;
 }
 
 /** Kinds of work that change the project: whoever takes over checks what the first agent already did. */
@@ -142,6 +153,12 @@ export class Orchestrator {
   private controllers = new Map<AbortController, string | undefined>();
   /** Side questions being answered (P01S04), by agent: a handoff to one of them waits for the answer. */
   private sideRuns = new Map<AgentId, Promise<ChatMessage>>();
+  /** Runs whose follow-ups were being read when Stop came (P01S04 D6): what would follow them doesn't start. */
+  private halted = new WeakSet<ChatMessage>();
+  /** The answer an agent gave right after a run to what was sent ahead meanwhile (P01S04 D6), for the handoffs. */
+  private readReplies = new WeakMap<ChatMessage, ChatMessage>();
+  /** When the latest message sent ahead was sent. */
+  private lastSent = 0;
 
   constructor(private readonly deps: OrchestratorDeps) {}
 
@@ -169,10 +186,17 @@ export class Orchestrator {
       for (const t of m.plan ?? []) if (t.status === 'running' || t.status === 'pending') t.status = 'stopped';
     }
     this.conversation = conv;
+    // Nothing runs in a chat just loaded: what was sent ahead and never read (a reload, a crash) goes back to the input.
+    this.takeBack(conv);
     this.deps.onChange();
   }
 
-  stop(): void {
+  /**
+   * `closing`: the window goes away. Messages sent ahead and not read yet then stay with the chat, to go back to the
+   * input when it is restored; otherwise they go back now (P01S04 D7 b).
+   */
+  stop(closing = false): void {
+    if (!closing) this.takeBack(this.conversation);
     for (const ac of this.controllers.keys()) ac.abort();
     for (const m of this.conversation.messages) if (m.status === 'routing') m.status = 'stopped';
     this.deps.onChange();
@@ -293,22 +317,97 @@ export class Orchestrator {
   }
 
   /**
-   * A side question (P01S04): an idle member answers now, next to the work going on in this chat. Read-only whatever
-   * the chat allows, in a CLI session of its own, and nobody its answer mentions takes the turn.
+   * A side question (P01S04): idle members answer now, next to the work going on in this chat. Read-only whatever the
+   * chat allows, each in a CLI session of its own, and nobody their answers mention takes the turn. `id`: the message
+   * sent ahead, when busy recipients have copies of it hanging (D7 a): they will read it as a reply to this one.
    */
-  async ask(text: string, prefs: Prefs, agent: AgentId): Promise<void> {
+  async ask(text: string, prefs: Prefs, agents: AgentId[], id?: string): Promise<void> {
+    const conv = this.conversation;
     const user = this.add({ role: 'user', parts: [{ type: 'text', text }], status: 'done' });
-    const userIdx = this.conversation.messages.indexOf(user);
+    const userIdx = conv.messages.indexOf(user);
+    const copies = (conv.followups ?? []).filter((f) => id && f.id === id);
+    for (const f of copies) f.posted = user.id;
     this.mentionNotices(parseMentions(text).agents, user.id);
-    const route = this.deps.router.forAgent(agent, text, { ...this.routeContext(prefs, userIdx), autonomy: 'readonly' });
-    route.reason = t().reasons.side;
-    // The owner answering aside is still the owner (P01S08): a retry stays with them.
-    const picked = this.ownerOf(text, prefs, [agent]) === agent;
+    const ctx = { ...this.routeContext(prefs, userIdx), autonomy: 'readonly' as const };
     try {
-      await this.side(agent, this.dispatch({ route, task: ceoTask(text, false), kind: 'answer', replyTo: user.id, contextUntil: userIdx - 1, seenAfter: userIdx, side: true, ...(picked && { picked: true }) }));
+      await Promise.all(
+        agents.map((agent) => {
+          const route = this.deps.router.forAgent(agent, text, ctx);
+          route.reason = t().reasons.side;
+          // The owner answering aside is still the owner (P01S08): a retry stays with them.
+          const picked = this.ownerOf(text, prefs, [agent]) === agent;
+          const task = ceoTask(text, agents.length + copies.length > 1);
+          return this.side(agent, this.dispatch({ route, task, kind: 'answer', replyTo: user.id, contextUntil: userIdx - 1, seenAfter: userIdx, side: true, ...(picked && { picked: true }) }));
+        }),
+      );
     } finally {
       this.settle();
     }
+  }
+
+  // ---------- Messages sent ahead to busy members (P01S04 D6, D7) ----------
+
+  /** A message sent ahead whose recipient the router is still choosing: shown meanwhile; Stop or "take back" return it. */
+  hold(id: string, text: string): void {
+    // Strictly increasing: two sent within the same millisecond still keep their order.
+    this.lastSent = Math.max(Date.now(), this.lastSent + 1);
+    (this.conversation.followups ??= []).push({ id, text, createdAt: this.lastSent });
+    this.deps.onChange();
+  }
+
+  /**
+   * Ends a hold once the router has chosen: when the message was sent, to keep its place among the others. Undefined
+   * when it went back meanwhile (taken back, stopped, chat replaced).
+   */
+  release(id: string): number | undefined {
+    const conv = this.conversation;
+    const i = (conv.followups ?? []).findIndex((f) => f.id === id && !f.agent && !f.back);
+    if (i < 0) return undefined;
+    const [held] = conv.followups!.splice(i, 1);
+    tidy(conv);
+    return held.createdAt;
+  }
+
+  /** A message sent ahead is waiting for the router: what is queued behind it waits too. */
+  get holding(): boolean {
+    return !!this.conversation.followups?.some((f) => !f.agent && !f.back);
+  }
+
+  /**
+   * Hangs a message sent ahead (at `createdAt`) under the run `agent` is busy with (D6), to be read right after that
+   * run, with its session and permissions. False when the agent isn't running anything in this chat.
+   */
+  hang(id: string, text: string, agent: AgentId, createdAt: number): boolean {
+    const work = this.currentWork(agent);
+    if (!work) return false;
+    const list = (this.conversation.followups ??= []);
+    // In the order sent, also after the router took its time placing an earlier one.
+    const at = list.findIndex((f) => f.createdAt > createdAt);
+    list.splice(at < 0 ? list.length : at, 0, { id, text, agent, work: work.id, createdAt });
+    this.deps.onChange();
+    return true;
+  }
+
+  /** Takes back a message sent ahead before it is read (D7 b), every copy of it. False when none is left. */
+  retract(id: string): boolean {
+    const conv = this.conversation;
+    const mine = (conv.followups ?? []).filter((f) => f.id === id && !f.back);
+    this.giveBack(conv, mine);
+    return mine.length > 0;
+  }
+
+  /** Text taken back, for the input, in the order it went back. */
+  get returned(): { id: string; text: string }[] {
+    return (this.conversation.followups ?? []).filter((f) => f.back).map(({ id, text }) => ({ id, text }));
+  }
+
+  /** The input has these texts now: they leave the chat. False when none of them was waiting. */
+  received(ids: string[]): boolean {
+    const conv = this.conversation;
+    const before = conv.followups?.length ?? 0;
+    conv.followups = conv.followups?.filter((f) => !(f.back && ids.includes(f.id)));
+    tidy(conv);
+    return (conv.followups?.length ?? 0) < before;
   }
 
   /**
@@ -443,7 +542,7 @@ export class Orchestrator {
     route.domain = domain;
     // Discussions follow the current setting: lowering it applies to reruns of earlier answers too.
     if (target.kind === 'brainstorm' || target.kind === 'debate') route.autonomy = this.discussionAutonomy();
-    else if (target.route && (target.kind === 'review' || target.kind === 'report')) route.autonomy = target.route.autonomy;
+    else if (target.route && (target.readAhead || target.kind === 'review' || target.kind === 'report')) route.autonomy = target.route.autonomy;
     if (target.side) route.autonomy = 'readonly';
     const last = this.conversation.messages.length - 1;
     const instruction = from && WORK_KINDS.has(target.kind) ? prompts().takeover(agentName(from)) : stronger ? prompts().stronger : prompts().retry;
@@ -555,6 +654,7 @@ export class Orchestrator {
 
   /** `scope`: the moderator, and whoever takes over from them, come from these agents (still in the chat). */
   private async synthesize(round: string, question: ChatMessage, answers: ChatMessage[], prefs: Prefs, scope?: AgentId[]): Promise<void> {
+    if (answers.some((m) => this.halted.has(m))) return;
     const ok = answers.filter((m) => m.status === 'done' && messageText(m));
     if (ok.length < 2) return;
     const ctx = this.routeContext(prefs, this.conversation.messages.length);
@@ -633,6 +733,7 @@ export class Orchestrator {
       ...(picked ? { picked: true } : { failover: { prefs, ...(scoped && { exclude: AGENT_IDS.filter((a) => !team.includes(a)) }) } }),
     });
     const tasks = this.takePlan(plan, this.stillIn(ctx));
+    if (this.halted.has(plan)) return stopTasks(tasks);
     // A colleague may have taken the plan over from a lead out of quota.
     if (tasks?.length) await this.teamLoop(plan, tasks, user, plan.agent ?? lead, prefs, 1);
   }
@@ -679,6 +780,7 @@ export class Orchestrator {
         ...(picked ? { picked: true } : { failover: { prefs } }),
       });
       const tasks = this.takePlan(plan, this.stillIn(ctx));
+      if (this.halted.has(plan)) return stopTasks(tasks);
       if (tasks?.length) await this.teamLoop(plan, tasks, goal, plan.agent ?? lead, prefs, iteration);
     } finally {
       this.settle();
@@ -731,9 +833,13 @@ export class Orchestrator {
         // The hand-picked lead checks the work; if they can't, the done tasks stay and the CEO picks again (P01S08).
         const picked = pickedFor(prefs, 'lead');
         if (picked && !this.roleReady(picked, 'lead', planMsg.id)) return;
+        const checker = picked ?? this.leadFor(ctx, lead) ?? lead;
+        // A lead answering a side question meanwhile (P01S04) finishes that first: one run at a time.
+        await this.sideRuns.get(checker);
+        if (ac.signal.aborted) return;
         const report = await this.dispatch({
           route: this.deps.router.finish(
-            picked ?? this.leadFor(ctx, lead) ?? lead,
+            checker,
             { ...heuristicAssessment(''), tier: discussionTier(messageText(goal), prefs.profile), domain: 'planning', reason: t().reasons.leadCheck(iteration) },
             ctx,
             'system',
@@ -834,15 +940,22 @@ export class Orchestrator {
       for (const t of tasks) if (t.status === 'pending' && t.dependsOn.some((d) => failed(byId.get(d)!))) t.status = 'skipped';
       // One task per agent at a time: each agent has a single native session.
       const busy = new Set(tasks.filter((t) => t.status === 'running').map((t) => t.agent));
+      // Nor next to a side answer of theirs, or the follow-ups read after it (P01S04): their task waits for it.
+      const aside = new Set<Promise<ChatMessage>>();
       for (const t of tasks) {
         if (t.status !== 'pending' || busy.has(t.agent) || !t.dependsOn.every((d) => byId.get(d)!.status === 'done')) continue;
+        const side = this.sideRuns.get(t.agent);
+        if (side) {
+          aside.add(side);
+          continue;
+        }
         busy.add(t.agent);
         t.status = 'running';
         active.set(t.id, run(t).finally(() => active.delete(t.id)));
       }
       this.deps.onChange();
-      if (!active.size) break;
-      await Promise.race(active.values());
+      if (!active.size && !aside.size) break;
+      await Promise.race([...active.values(), ...aside]);
     }
     // Whatever is still pending waits on a dependency cycle.
     for (const t of tasks) if (t.status === 'pending') t.status = 'skipped';
@@ -857,11 +970,12 @@ export class Orchestrator {
    */
   private async relay(replies: ChatMessage[], prefs: Prefs): Promise<void> {
     const max = this.deps.maxHandoffs();
-    if (max <= 0) return;
+    // Stopped while the follow-ups sent ahead to one of them were read (P01S04 D6): nobody takes the turn.
+    if (max <= 0 || replies.some((m) => this.halted.has(m))) return;
     const ac = this.track(); // keeps the chat "running" between rounds and lets Stop end the relay
     try {
       for (let round = 0; ; round++) {
-        const asks = this.handoffs(replies);
+        const asks = this.handoffs(this.andReadReplies(replies));
         if (!asks.size || ac.signal.aborted) return;
         const notices = t().notices;
         const waiting = [...asks].map(([agent, from]) => notices.calledBy(agentName(agent), senders(from))).join(', ');
@@ -876,6 +990,14 @@ export class Orchestrator {
     } finally {
       this.controllers.delete(ac);
     }
+  }
+
+  /** Replies with the answers given right after them to what was sent ahead meanwhile (P01S04 D6): those hand on too. */
+  private andReadReplies(replies: ChatMessage[]): ChatMessage[] {
+    return replies.flatMap((m) => {
+      const next = this.readReplies.get(m);
+      return next ? [m, ...this.andReadReplies([next])] : [m];
+    });
   }
 
   /** Colleagues addressed in these replies who haven't seen them yet, each with the replies that address them. */
@@ -952,14 +1074,17 @@ export class Orchestrator {
       prompt: o.prompt,
       picked: o.picked,
       side: o.side,
+      readAhead: o.readAhead,
       status: 'streaming' as const,
       createdAt: Date.now(),
     });
     this.deps.onChange();
 
     const ac = this.track(msg.id);
+    // The CLI session this run went on with or started: the follow-up to a side answer goes on with it.
+    let ran: string | undefined;
     try {
-      let session = o.ephemeral || o.side ? undefined : conv.sessions[route.agent];
+      let session = o.ephemeral ? undefined : o.side ? o.resume : conv.sessions[route.agent];
       for (let attempt = 0; attempt < 2; attempt++) {
         const context = o.ephemeral ? '' : this.contextFor(route.agent, session?.seen ?? -1, o.contextUntil, o.excludeIds ?? [], o.side);
         // The brief only reaches new sessions: one that began under other names hears the new ones once.
@@ -987,10 +1112,11 @@ export class Orchestrator {
         // A stale native session (deleted, other machine): start fresh once.
         if (!outcome.ok && session && !ac.signal.aborted && !msg.parts.length && /session|conversation|thread|not found|no such/i.test(outcome.error ?? '')) {
           this.deps.log.info(`${route.agent}: session ${session.id} unusable (${outcome.error}); starting a new one`);
-          delete conv.sessions[route.agent];
+          if (!o.side) delete conv.sessions[route.agent];
           session = undefined;
           continue;
         }
+        ran = outcome.sessionId ?? session?.id;
 
         if (outcome.sessionId && !o.ephemeral && !o.side) {
           conv.sessions[route.agent] = { id: outcome.sessionId, seen: Math.max(session?.seen ?? -1, o.seenAfter), names };
@@ -1027,6 +1153,17 @@ export class Orchestrator {
       this.deps.onChange();
       this.deps.onRunEnd(route.agent, msg.createdAt);
     }
+    // Messages sent ahead while this ran (P01S04 D6) are read now, before whoever waits on this run goes on: a team's
+    // check waits for them, and the agent never runs twice at once. Taken in the same step that ended the run, so one
+    // sent a moment later finds the agent free and is answered aside instead.
+    const unread = ac.signal.aborted ? [] : takeFollowups(conv, msg.id);
+    if (msg.outOfQuota) this.giveBack(conv, unread);
+    else if (unread.length) {
+      const reply = await this.readFollowups(o, msg, unread, ran);
+      // Stopped while reading them: nothing that would follow this run starts (a handoff, a synthesis, the plan).
+      if (reply && (reply.status === 'stopped' || this.halted.has(reply))) this.halted.add(msg);
+      else if (reply) this.readReplies.set(msg, reply);
+    }
     if (msg.outOfQuota && o.failover) return (await this.takeOver(o, msg)) ?? msg;
     // Nobody takes a hand-picked role over (P01S08): the CEO is told which role to pick again.
     if (msg.outOfQuota && o.picked) {
@@ -1035,6 +1172,86 @@ export class Orchestrator {
       this.notice(n.rolePickAgain(agentName(route.agent), why, n.roleNames[roleOfKind(o.kind)]), msg.id);
     }
     return msg;
+  }
+
+  /**
+   * The agent reads what was sent ahead to it during `work` (run as `o` describes), in one go and in the order sent: as
+   * the next turn of the same session, with that run's permissions. Each message joins the chat now, unless it is
+   * there already. Its answer, or undefined when the agent has left the chat since.
+   */
+  private async readFollowups(o: DispatchOpts, work: ChatMessage, list: Followup[], ran?: string): Promise<ChatMessage | undefined> {
+    const conv = this.conversation;
+    const agent = o.route.agent;
+    const users = list.map((f) => {
+      const shown = f.posted ? this.find(f.posted) : undefined;
+      if (shown) return shown;
+      const user = this.add({ role: 'user', parts: [{ type: 'text', text: f.text }], status: 'done' });
+      // Copies for other busy members now reply to this message too.
+      for (const g of conv.followups ?? []) if (g.id === f.id) g.posted = user.id;
+      this.mentionNotices(parseMentions(f.text).agents.filter((a) => a !== agent), user.id);
+      return user;
+    });
+    const anchor = users[users.length - 1];
+    // Members picked out of the chat since: the copy isn't delivered.
+    if (!this.deps.available().includes(agent)) {
+      this.cannotRun(agent, anchor.id);
+      return undefined;
+    }
+    // The hand-picked owner out of quota by now (P01S08): the CEO is told to pick again, nobody else reads it.
+    if (o.picked && o.kind === 'answer' && !this.roleReady(agent, 'owner', anchor.id)) return undefined;
+    const asked = ceoTask(list.map((f) => f.text).join('\n\n'), false) + prompts().followupNote;
+    const base = {
+      route: { ...o.route, reason: t().reasons.followup },
+      kind: 'answer' as const,
+      replyTo: anchor.id,
+      excludeIds: users.map((u) => u.id),
+      readAhead: true,
+      // Still the owner's (P01S08): a retry stays with them.
+      ...(o.picked && { picked: true }),
+    };
+    if (o.ephemeral) {
+      // A summary keeps no session to go on with. The follow-up is read the same way, without tools or a session, and
+      // given the summary's brief and the summary itself in place of a session.
+      const task = `${o.task}\n\n---\n\n[${agentName(agent)}]: ${messageText(work)}\n\n${asked}`;
+      return this.dispatch({ ...base, task, prompt: task, ephemeral: true, contextUntil: -1, seenAfter: -1 });
+    }
+    if (o.side) {
+      // The side answer's own session goes on: still read-only, still not kept, shown what came after that answer
+      // (replies still running included, as for a side question).
+      const last = conv.messages.length - 1;
+      const resume = ran ? { id: ran, seen: conv.messages.indexOf(work) } : undefined;
+      return this.dispatch({ ...base, task: asked, prompt: asked, side: true, resume, contextUntil: last, seenAfter: last });
+    }
+    const last = this.settledUntil();
+    return this.dispatch({ ...base, task: asked, prompt: asked, contextUntil: last, seenAfter: last });
+  }
+
+  /** The run an agent is busy with: its turn in this chat rather than a side answer, when it has both. */
+  private currentWork(agent: AgentId): ChatMessage | undefined {
+    const running = this.conversation.messages.filter((m) => m.agent === agent && (m.status === 'streaming' || m.status === 'routing'));
+    return running.filter((m) => !m.side).at(-1) ?? running.at(-1);
+  }
+
+  /** Everything sent ahead to this chat and not read yet goes back to the input. */
+  private takeBack(conv: Conversation): void {
+    this.giveBack(conv, (conv.followups ?? []).filter((f) => !f.back));
+  }
+
+  /**
+   * Messages sent ahead go back unread (D7 b), each whole and once: every copy still hanging goes too (a member out of
+   * quota sends back the copies of the others as well), and the text waits in the chat until the input has it.
+   */
+  private giveBack(conv: Conversation, list: Followup[]): void {
+    if (!list.length) return;
+    const ids = new Set(list.map((f) => f.id));
+    const kept = (conv.followups ?? []).filter((f) => f.back || !ids.has(f.id));
+    for (const f of list) {
+      if (!kept.some((g) => g.back && g.id === f.id)) kept.push({ id: f.id, text: f.text, createdAt: f.createdAt, back: true });
+    }
+    conv.followups = kept;
+    tidy(conv);
+    this.deps.onReturned?.(conv);
+    this.deps.onChange();
   }
 
   // ---------- Quota ----------
@@ -1300,6 +1517,26 @@ function finishRunSuggestion(msg: ChatMessage): void {
 export function teamBrief(agent: AgentId, cwd: string): string {
   const others = AGENT_IDS.filter((a) => a !== agent).map(agentTitle).join(', ');
   return prompts().teamBrief(agentTitle(agent), others, cwd, userName());
+}
+
+/** Removes the follow-ups hanging under this run from the chat and returns them, in the order sent. */
+function takeFollowups(conv: Conversation, work: string): Followup[] {
+  const mine = (conv.followups ?? []).filter((f) => f.work === work);
+  if (mine.length) {
+    conv.followups = conv.followups!.filter((f) => f.work !== work);
+    tidy(conv);
+  }
+  return mine;
+}
+
+/** A plan whose lead was stopped while reading what was sent ahead (P01S04 D6): none of its tasks starts. */
+function stopTasks(tasks: PlanTask[] | undefined): void {
+  for (const t of tasks ?? []) t.status = 'stopped';
+}
+
+/** No empty list in the saved chat. */
+function tidy(conv: Conversation): void {
+  if (!conv.followups?.length) delete conv.followups;
 }
 
 function ceoTask(text: string, parallel: boolean): string {

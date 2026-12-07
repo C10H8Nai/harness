@@ -33,6 +33,9 @@ export const en = {
   namesChanged: (roster: string) =>
     `(Names in this chat have changed. Now: ${roster}. Colleagues' messages are tagged with these names, and any of these @names reaches that colleague.)`,
 
+  /** After the CEO's messages sent while the agent was still working on its previous reply (P01S04 D6). */
+  followupNote: '\n(The CEO sent this while you were still working on your previous reply. Take it into account now.)',
+
   handoff: (single: string | undefined, quoted: string) =>
     [
       single ? `${single} addressed you in the team chat:` : 'Colleagues addressed you in the team chat:',

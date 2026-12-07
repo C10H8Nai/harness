@@ -224,8 +224,33 @@ export interface ChatMessage {
   picked?: boolean;
   /** A side question's answer (P01S04): read-only, in a CLI session of its own that is neither resumed nor kept. */
   side?: boolean;
+  /** Reads what the CEO sent ahead during this agent's previous run (P01S04 D6): a retry keeps that run's permissions. */
+  readAhead?: boolean;
   createdAt: number;
   endedAt?: number;
+}
+
+/**
+ * A message sent ahead to a member who is busy (P01S04 D6): it doesn't wait in the queue but hangs under that member's
+ * run and is read right after it. Kept with the chat until read, so a reload can hand it back to the input.
+ */
+export interface Followup {
+  /** The message sent: copies for several busy members share it, and are taken back together. */
+  id: string;
+  text: string;
+  /** Who reads it. None while the router is still choosing whom the message is for. */
+  agent?: AgentId;
+  /** The run it hangs under: that member's message. */
+  work?: string;
+  /** The CEO's message already in the chat (a free member answered it aside, or another recipient read it first). */
+  posted?: string;
+  /** When it was sent: copies, and one the router took a while to place, are read in this order. */
+  createdAt: number;
+  /**
+   * Taken back unread (D7 b): only its text is left, waiting for the input. Kept with the chat until the view says it
+   * has it, so a reload in between doesn't lose it.
+   */
+  back?: boolean;
 }
 
 export interface AgentSession {
@@ -243,6 +268,8 @@ export interface Conversation {
   updatedAt: number;
   messages: ChatMessage[];
   sessions: Partial<Record<AgentId, AgentSession>>;
+  /** Messages sent ahead to busy members, not read yet, in the order sent (P01S04 D6). */
+  followups?: Followup[];
 }
 
 export interface Prefs {
@@ -293,15 +320,11 @@ export interface ComposerDraft {
   attachments: string[];
 }
 
-/** A message waiting for its chat to be free. Those sent ahead (P01S04) come first and keep whom they are for. */
+/** A message waiting for its chat to be free. Those sent ahead never wait here (P01S04 D6). */
 export interface QueuedView {
   /** Given when it was queued: the view acts on this message even if the queue moved meanwhile. */
   id: string;
   text: string;
-  /** Sent ahead: it runs right after the current turn. */
-  priority?: boolean;
-  /** Whom it goes to; a message sent ahead without a mention has none while the router is choosing. */
-  to?: AgentId[];
 }
 
 export interface ViewState {
@@ -325,6 +348,8 @@ export interface ViewState {
   /** This panel came back after a reload, but its chat no longer exists: the draft in it was written for that chat. */
   chatMissing?: boolean;
   incomingDraft?: ComposerDraft;
+  /** Text taken back from the chat (P01S04 D7 b) for the input, oldest first; the view says which ones it took. */
+  returned?: { id: string; text: string }[];
 }
 
 export function messageText(m: ChatMessage): string {

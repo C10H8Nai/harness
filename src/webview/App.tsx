@@ -8,6 +8,7 @@ import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
 import { Composer, type ComposerHandle } from './components/Composer';
 import { EmptyState } from './components/EmptyState';
+import { FollowupCard } from './components/FollowupCard';
 import { Header } from './components/Header';
 import { LookStyles } from './components/Looks';
 import { MessageView, RoundHeader } from './components/MessageView';
@@ -115,6 +116,8 @@ export function App() {
   setLocale(state.locale);
   setLooks(state.looks);
   const { messages } = state.conversation;
+  // Those taken back only wait for the input to take their text.
+  const followups = (state.conversation.followups ?? []).filter((f) => !f.back);
   // The chat's members as picked here, before the host's next state confirms them.
   const agents = withMembers(state.agents, prefs);
   const review: ReviewChoice = { agents, reviewer: prefs.reviewer, pick: (reviewer) => updatePrefs(pickReviewer(prefs, reviewer)) };
@@ -139,10 +142,20 @@ export function App() {
                 <div key={m.id} id={`msg-${m.id}`}>
                   {startsRound && <RoundHeader kind={m.kind!} agents={roundAgents} />}
                   <MessageView message={m} busy={state.running || !state.trusted} review={review} outOfQuota={outOfQuota} />
+                  {followups
+                    .filter((f) => f.work === m.id)
+                    .map((f) => (
+                      <FollowupCard key={`${f.id}:${f.agent}`} followup={f} />
+                    ))}
                 </div>
               );
             })
           )}
+          {followups
+            .filter((f) => !f.agent)
+            .map((f) => (
+              <FollowupCard key={f.id} followup={f} />
+            ))}
         </div>
       </div>
       {!atBottom && messages.length > 0 && (
@@ -162,6 +175,7 @@ export function App() {
           chatMissing={state.chatMissing}
           incomingDraft={state.incomingDraft}
           suggestion={pageSuggestion(state)}
+          returned={state.returned}
         />
       ) : (
         <TrustNotice workspace={state.workspace} />

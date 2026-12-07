@@ -5,108 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { prompts } from '../core/prompts';
-import { Router } from '../core/router';
-import { AGENT_IDS, messageText, type AgentAdapter, type AgentId, type Autonomy, type Prefs } from '../core/types';
-import { ChatSession } from '../host/session';
+import { messageText } from '../core/types';
 import { until } from './session-host';
+import { notices, PREFS, send, team, texts, tick } from './stand-in-team';
 
 process.env.CODEX_HOME = mkdtempSync(join(tmpdir(), 'harness-priority-'));
-const pkg = require('../../package.json');
-const defaults = pkg.contributes.configuration.properties;
-
-const PREFS: Prefs = { mode: 'auto', profile: 'balanced', autonomy: 'full', autopilot: false };
-
-interface Run {
-  agent: AgentId;
-  prompt: string;
-  classifier: boolean;
-  autonomy: Autonomy;
-  sessionId?: string;
-}
-
-const stopped = (signal: AbortSignal) => new Promise<void>((r) => (signal.aborted ? r() : signal.addEventListener('abort', () => r())));
-
-/**
- * Chats whose agents are stand-ins: every run is recorded, none starts a CLI. `hold(agent)` keeps the agent's next run
- * going until released (or stopped); `holdRouter()` does the same for the classifier, which sees every task as team work.
- */
-function team(
-  opts: {
-    classifier?: 'llm' | 'heuristic';
-    replies?: Partial<Record<AgentId, (prompt: string) => string>>;
-    /** Shown by the agent's runs before they wait for their release. */
-    partial?: Partial<Record<AgentId, string>>;
-  } = {},
-) {
-  const runs: Run[] = [];
-  const gates = new Map<AgentId | 'router', Promise<void>>();
-  let sessions = 0;
-  /** Agents switched off in the settings (or uninstalled) since. */
-  const off = new Set<AgentId>();
-  const adapters = Object.fromEntries(
-    AGENT_IDS.map((id) => [
-      id,
-      {
-        id,
-        detect: async () => ({ id, installed: true }),
-        async run(req, onEvent, signal) {
-          const classifier = !!req.jsonSchema;
-          runs.push({ agent: id, prompt: req.prompt, classifier, autonomy: req.autonomy, sessionId: req.sessionId });
-          if (!classifier && opts.partial?.[id]) onEvent({ kind: 'text', delta: opts.partial[id]! });
-          const key = classifier ? 'router' : id;
-          const gate = gates.get(key);
-          gates.delete(key);
-          if (gate) await Promise.race([gate, stopped(signal)]);
-          if (signal.aborted) return { ok: false, text: '', error: 'stopped' };
-          if (classifier) return { ok: true, text: '', structured: { tier: 'standard', domain: /essay/.test(req.prompt) ? 'writing' : 'code', needsChanges: false, team: true, reason: 'router' } };
-          const text = opts.replies?.[id]?.(req.prompt) ?? `${id}: done`;
-          onEvent({ kind: 'text', delta: text });
-          return { ok: true, text, sessionId: req.sessionId ?? `${id}-${++sessions}` };
-        },
-      } satisfies AgentAdapter,
-    ]),
-  ) as unknown as Record<AgentId, AgentAdapter>;
-  const router = new Router(
-    () => ({ classifier: opts.classifier ?? 'heuristic', affinity: defaults['harness.routing.affinity'].default, models: defaults['harness.models'].default, strengths: {} }),
-    adapters,
-    () => tmpdir(),
-  );
-  const chat = (prefs: Prefs = PREFS) =>
-    new ChatSession(
-      'panel',
-      prefs,
-      {
-        adapters,
-        router,
-        log: { info: () => {}, error: () => {} },
-        cwd: () => tmpdir(),
-        available: () => AGENT_IDS.filter((id) => !off.has(id)),
-        limits: () => ({}),
-        onLimits: () => {},
-        onExhausted: () => {},
-        onRunEnd: () => {},
-        maxIterations: () => 1,
-        maxHandoffs: () => 3,
-      },
-      { save: async () => {}, setLast: async () => {} } as any,
-      () => {},
-      () => {},
-      () => {},
-    );
-  const hold = (key: AgentId | 'router') => {
-    let open!: () => void;
-    gates.set(key, new Promise<void>((r) => (open = r)));
-    return () => open();
-  };
-  /** Agents started for work since run `from` (the classifier's runs aside). */
-  const worked = (from = 0) => runs.slice(from).filter((r) => !r.classifier).map((r) => r.agent);
-  return { runs, worked, chat, hold, off };
-}
-
-const send = (s: ChatSession, text: string, priority = false) => s.run({ type: 'send', text, prefs: s.prefs, ...(priority && { priority: true }) });
-const texts = (s: ChatSession) => s.queue.map((q) => q.text);
-const tick = () => new Promise((r) => setTimeout(r, 30));
-const notices = (s: ChatSession) => s.orch.conversation.messages.filter((m) => m.role === 'system').map(messageText);
 
 test('priority: Enter queues at the end; sent ahead, an idle member answers now, read-only, beside the running work', async () => {
   const task = (p: string) => p.split('---').at(-1)!;
@@ -162,37 +65,48 @@ test('priority: Enter queues at the end; sent ahead, an idle member answers now,
   assert.match(x.prompt, /The parser is fine/, 'which hears of the side answer it never saw');
 });
 
-test('priority: a busy recipient, or several, get the message first after this turn, by ID; members who left are told about', async () => {
+test('priority (D6): a busy recipient gets it under its work, not queued, and reads it right after; idle ones named with it answer aside', async () => {
   const t = team();
   const a = t.chat();
   const release = t.hold('claude');
   void send(a, '@claude refactor the long module');
   await until(() => t.worked().includes('claude'), 'Claude at work');
+  const work = a.orch.conversation.messages.find((m) => m.agent === 'claude')!;
   await send(a, '@codex X');
   await send(a, '@codex Y');
 
   await send(a, '@claude use a Result type instead', true);
-  await send(a, '@codex @gemini both have a look', true);
+  assert.deepEqual(texts(a), ['@codex X', '@codex Y'], 'the queue keeps the plain ones only');
   assert.deepEqual(
-    a.queue.map((q) => [q.text, q.priority ?? false, q.to]),
-    [
-      ['@claude use a Result type instead', true, ['claude']],
-      ['@codex @gemini both have a look', true, ['codex', 'gemini']],
-      ['@codex X', false, undefined],
-      ['@codex Y', false, undefined],
-    ],
-    'sent ahead, in the order sent, before the waiting ones',
+    a.orch.conversation.followups?.map((f) => [f.text, f.agent, f.work]),
+    [['@claude use a Result type instead', 'claude', work.id]],
+    'hanging under Claude\'s work',
   );
-  assert.deepEqual(t.worked(), ['claude'], 'nobody started: the busy one and the pair wait whole');
+  assert.deepEqual(t.worked(), ['claude'], 'no run started for it');
 
-  a.setPrefs({ ...PREFS, agents: ['claude', 'codex'] });
+  await send(a, '@codex @gemini both have a look', true);
+  assert.deepEqual([...t.worked()].sort(), ['claude', 'codex', 'gemini'], 'both idle: answered at once');
+  const asked = a.orch.conversation.messages.filter((m) => m.role === 'user' && messageText(m) === '@codex @gemini both have a look');
+  assert.equal(asked.length, 1, 'one message for both');
+  const sides = a.orch.conversation.messages.filter((m) => m.side);
+  assert.deepEqual(sides.map((m) => [m.replyTo, m.status]), [[asked[0].id, 'done'], [asked[0].id, 'done']]);
+  assert.ok(t.runs.filter((r) => r.agent !== 'claude' && !r.classifier).every((r) => r.autonomy === 'readonly'), 'read-only');
+  assert.deepEqual(texts(a), ['@codex X', '@codex Y']);
+
   release();
   await until(() => !a.orch.running && !a.queue.length, 'the queue ran');
-  assert.deepEqual(t.worked(), ['claude', 'claude', 'codex', 'codex', 'codex'], 'the correction, the pair without Gemini, X, Y');
-  assert.match(t.runs.filter((r) => r.agent === 'claude')[1].prompt, /use a Result type instead/);
+  assert.deepEqual(t.worked().slice(3), ['claude', 'codex', 'codex'], 'the correction right after the turn, then X, Y');
+  const read = t.runs.filter((r) => r.agent === 'claude')[1];
+  assert.match(read.prompt, /use a Result type instead/);
+  assert.ok(read.sessionId && read.sessionId === a.orch.conversation.sessions.claude?.id, 'Claude\'s own session');
+  assert.equal(read.autonomy, 'full', 'with the permissions of its turn');
   const users = a.orch.conversation.messages.filter((m) => m.role === 'user').map(messageText);
-  assert.deepEqual(users, ['@claude refactor the long module', '@claude use a Result type instead', '@codex @gemini both have a look', '@codex X', '@codex Y']);
-  assert.ok(notices(a).some((n) => /gemini/i.test(n)), 'Gemini left the chat: said so');
+  assert.deepEqual(
+    users,
+    ['@claude refactor the long module', '@codex @gemini both have a look', '@claude use a Result type instead', '@codex X', '@codex Y'],
+    'in the chat once read, before X and Y',
+  );
+  assert.equal(a.orch.conversation.followups, undefined);
 });
 
 test('priority: everyone named and gone, the message is skipped with the reason and the queue goes on', async () => {
@@ -210,7 +124,8 @@ test('priority: everyone named and gone, the message is skipped with the reason 
   void send(a, '@codex first', true); // idle Codex: a side question, held
   await until(() => t.worked().filter((x) => x === 'codex').length === 1, 'Codex answering');
   await send(a, '@codex second', true);
-  assert.deepEqual(a.queue[0].to, ['codex'], 'busy now: first in line');
+  const side = a.orch.conversation.messages.find((m) => m.agent === 'codex' && m.side)!;
+  assert.deepEqual(a.orch.conversation.followups?.map((f) => [f.agent, f.work]), [['codex', side.id]], 'busy answering aside: it hangs under that answer');
   a.setPrefs({ ...PREFS, agents: ['claude', 'gemini'] });
   hold2();
   release();
@@ -219,7 +134,7 @@ test('priority: everyone named and gone, the message is skipped with the reason 
   assert.ok(notices(a).filter((n) => /codex/i.test(n)).length >= 2, 'both told why');
 });
 
-test('priority: without a mention the router picks one member, never a team plan; cancelling or stopping starts nobody', async () => {
+test('priority: without a mention the router picks one member, never a team plan; taking back or stopping starts nobody', async () => {
   const t = team({ classifier: 'llm' });
   const a = t.chat({ ...PREFS, agents: ['claude', 'codex'] });
   const release = t.hold('claude');
@@ -231,16 +146,18 @@ test('priority: without a mention the router picks one member, never a team plan
   assert.equal(t.runs.filter((r) => !r.classifier).at(-1)!.autonomy, 'readonly');
   assert.ok(!t.runs.some((r) => /team-plan/.test(r.prompt)), 'the router said team: no plan');
 
-  // Removed while the router chooses.
+  // Taken back while the router chooses.
   const router = t.hold('router');
   const pending = send(a, 'and the error handling?', true);
   await until(() => t.runs.filter((r) => r.classifier).length === 2, 'router asked');
-  assert.deepEqual(a.queue.map((q) => [q.text, q.priority, q.to]), [['and the error handling?', true, undefined]], 'shown first while choosing');
-  await a.run({ type: 'unqueue', index: 0 });
+  assert.deepEqual(a.orch.conversation.followups?.map((f) => [f.text, f.agent]), [['and the error handling?', undefined]], 'shown while choosing');
+  assert.deepEqual(texts(a), [], 'not in the queue');
+  await a.run({ type: 'retract', id: a.orch.conversation.followups![0].id });
   router();
   await pending;
   await tick();
-  assert.deepEqual(t.worked(), ['claude', 'codex'], 'removed: nobody starts');
+  assert.deepEqual(t.worked(), ['claude', 'codex'], 'taken back: nobody starts');
+  assert.deepEqual(a.orch.returned.map((r) => r.text), ['and the error handling?'], 'back to the input');
 
   // Stopped while the router chooses.
   t.hold('router');
@@ -252,6 +169,7 @@ test('priority: without a mention the router picks one member, never a team plan
   await tick();
   assert.deepEqual(t.worked(), ['claude', 'codex'], 'stopped: nobody starts');
   assert.ok(!a.orch.conversation.messages.some((m) => m.role === 'user' && messageText(m) === 'one more thing'));
+  assert.deepEqual(a.orch.returned.map((r) => r.text), ['and the error handling?', 'one more thing'], 'back to the input too');
   release();
 });
 
@@ -283,7 +201,7 @@ test('priority: a name outside the chat is refused on the spot; an idle chat, or
   await until(() => !a.orch.running && !a.queue.length, 'A done');
 });
 
-test('priority: the router\'s pick, busy, waits first in line and then goes to that one without routing again', async () => {
+test('priority (D6): the router\'s pick, busy, gets it under its work and reads it after its turn without routing again', async () => {
   const t = team({ classifier: 'llm' });
   const a = t.chat({ ...PREFS, agents: ['claude', 'codex'] });
   const release = t.hold('claude');
@@ -291,14 +209,8 @@ test('priority: the router\'s pick, busy, waits first in line and then goes to t
   await until(() => t.worked().includes('claude'), 'Claude at work');
   await send(a, '@codex X');
   await send(a, 'polish the essay wording', true);
-  assert.deepEqual(
-    a.queue.map((q) => [q.text, q.to]),
-    [
-      ['polish the essay wording', ['claude']],
-      ['@codex X', undefined],
-    ],
-    'writing: Claude, busy',
-  );
+  assert.deepEqual(texts(a), ['@codex X'], 'not in the queue');
+  assert.deepEqual(a.orch.conversation.followups?.map((f) => f.agent), ['claude'], 'writing: Claude, busy');
   const routed = t.runs.filter((r) => r.classifier).length;
   release();
   await until(() => !a.orch.running && !a.queue.length, 'the queue ran');
@@ -306,7 +218,7 @@ test('priority: the router\'s pick, busy, waits first in line and then goes to t
   assert.equal(t.runs.filter((r) => r.classifier).length, routed, 'not routed again');
   const turn = t.runs.filter((r) => r.agent === 'claude' && !r.classifier)[1];
   assert.match(turn.prompt, /polish the essay wording/);
-  assert.equal(turn.autonomy, 'full', 'its turn, with the chat\'s permissions');
+  assert.equal(turn.autonomy, 'full', 'with the permissions of Claude\'s turn');
 });
 
 test('priority: recipients switched off meanwhile are skipped with the reason, not replaced', async () => {
@@ -318,20 +230,20 @@ test('priority: recipients switched off meanwhile are skipped with the reason, n
   const hold = t.hold('codex');
   void send(a, '@codex first', true);
   await until(() => t.worked().includes('codex'), 'Codex answering aside');
-  await send(a, '@codex @gemini both have a look', true);
-  assert.deepEqual(a.queue[0].to, ['codex', 'gemini']);
+  await send(a, '@codex @claude both have a look', true);
+  assert.deepEqual(a.orch.conversation.followups?.map((f) => f.agent), ['claude', 'codex'], 'both busy: a copy each');
   t.off.add('codex');
-  t.off.add('gemini');
+  t.off.add('claude');
   hold();
   release();
   await until(() => !a.orch.running && !a.queue.length, 'the queue ran');
   assert.deepEqual(t.worked(), ['claude', 'codex'], 'nobody else took it');
-  assert.ok(notices(a).some((n) => /codex/i.test(n) && /gemini/i.test(n)), 'both named in the reason');
+  assert.ok(notices(a).some((n) => /codex/i.test(n)) && notices(a).some((n) => /claude/i.test(n)), 'each one\'s reason');
 });
 
 // ---------- Review, round 1 ----------
 
-test('priority (review 1): removed while the router chooses, the plain message behind it still runs', async () => {
+test('priority (review 1): taken back while the router chooses, the plain message behind it still runs', async () => {
   const t = team({ classifier: 'llm' });
   const a = t.chat({ ...PREFS, agents: ['claude', 'codex'] });
   const release = t.hold('claude');
@@ -341,7 +253,7 @@ test('priority (review 1): removed while the router chooses, the plain message b
   const router = t.hold('router');
   const pending = send(a, 'and the error handling?', true);
   await until(() => t.runs.some((r) => r.classifier), 'router asked');
-  await a.run({ type: 'unqueue', index: 0 });
+  await a.run({ type: 'retract', id: a.orch.conversation.followups![0].id });
   release();
   await until(() => a.orch.conversation.messages.find((m) => m.agent === 'claude')?.status === 'done', 'Claude done');
   await tick();
@@ -374,34 +286,42 @@ test('priority (review 2): a handoff to someone answering aside waits for that a
   assert.match(turn.prompt, /please review/);
 });
 
-test('priority (review 3): everyone sent ahead means those in the chat then, the moderator included', async () => {
+test('priority (D7 a): everyone sent ahead means those in the chat then: the idle answer aside, the busy read it after their turn', async () => {
   const t = team();
   const a = t.chat({ ...PREFS, agents: ['codex', 'gemini'] });
   const release = t.hold('codex');
   void send(a, '@codex long work');
   await until(() => t.worked().includes('codex'), 'Codex at work');
   await send(a, '@all compare the two parsers', true);
-  assert.deepEqual(a.queue.map((q) => q.to), [['codex', 'gemini']]);
+  const asked = a.orch.conversation.messages.find((m) => m.role === 'user' && messageText(m) === '@all compare the two parsers')!;
+  assert.deepEqual(a.orch.conversation.followups?.map((f) => [f.agent, f.posted]), [['codex', asked.id]], 'Codex, busy, has it hanging');
+  assert.equal(t.runs.find((r) => r.agent === 'gemini')!.autonomy, 'readonly', 'Gemini, idle, answered aside');
+  assert.deepEqual(texts(a), []);
   a.setPrefs({ ...PREFS, agents: ['claude', 'codex', 'gemini'] });
   release();
-  await until(() => !a.orch.running && !a.queue.length, 'done');
-  assert.ok(a.orch.conversation.messages.some((m) => m.kind === 'synthesis' && m.status === 'done'), 'summarized');
-  assert.ok(!t.worked().includes('claude'), 'Claude joined later: neither asked nor the moderator');
+  await until(() => !a.orch.running, 'done');
+  assert.deepEqual(t.worked(), ['codex', 'gemini', 'codex'], 'Codex read it after its turn');
+  const reply = a.orch.conversation.messages.at(-1)!;
+  assert.deepEqual([reply.agent, reply.replyTo], ['codex', asked.id], 'replying to the same message');
+  assert.equal(a.orch.conversation.messages.filter((m) => messageText(m) === '@all compare the two parsers').length, 1, 'shown once');
+  assert.ok(!t.worked().includes('claude'), 'Claude joined later: not asked');
+  assert.ok(!a.orch.conversation.messages.some((m) => m.kind === 'synthesis'), 'no brainstorm: each answers on their own');
 });
 
-test('priority (review 4): two names are several even when one is not in the chat: first in line, not answered aside', async () => {
+test('priority (review 4, D7 a): two names, one outside the chat: the member answers aside, the other is told about', async () => {
   const t = team();
   const a = t.chat({ ...PREFS, agents: ['claude', 'codex'] });
   const release = t.hold('claude');
   void send(a, '@claude long work');
   await until(() => t.worked().includes('claude'), 'Claude at work');
   await send(a, '@codex @gemini both have a look', true);
-  assert.deepEqual(a.queue.map((q) => q.to), [['codex']]);
-  assert.deepEqual(t.worked(), ['claude'], 'Codex did not answer aside');
-  release();
-  await until(() => !a.orch.running && !a.queue.length, 'done');
   assert.deepEqual(t.worked(), ['claude', 'codex']);
+  assert.equal(t.runs.at(-1)!.autonomy, 'readonly', 'Codex, idle, answered aside');
+  assert.deepEqual(texts(a), []);
   assert.ok(notices(a).some((n) => /gemini/i.test(n)), 'Gemini is not in this chat: said so');
+  release();
+  await until(() => !a.orch.running, 'done');
+  assert.deepEqual(t.worked(), ['claude', 'codex'], 'nothing left for after the turn');
 });
 
 test('priority (review 5): a side question sees what a reply still running has shown so far', async () => {
@@ -457,18 +377,13 @@ test('priority (D5): a queued message sent ahead follows the same rules; the oth
   assert.match(x.prompt, /@codex X/);
   assert.equal(x.autonomy, 'readonly', 'Codex is idle: answered aside');
 
+  const y = a.queue.find((q) => q.text === '@claude Y')!.id;
   await ahead('@claude Y');
-  assert.deepEqual(
-    a.queue.map((q) => [q.text, q.priority ?? false, q.to]),
-    [
-      ['@claude Y', true, ['claude']],
-      ['Z: debug the failing test', false, undefined],
-      ['@claude V', false, undefined],
-    ],
-    'Claude is busy: Y first in line',
-  );
-  await ahead('@claude Y');
-  assert.deepEqual(texts(a), ['@claude Y', 'Z: debug the failing test', '@claude V'], 'already ahead: nothing changes');
+  assert.deepEqual(texts(a), ['Z: debug the failing test', '@claude V'], 'Claude is busy: Y left the queue');
+  assert.deepEqual(a.orch.conversation.followups?.map((f) => [f.text, f.agent]), [['@claude Y', 'claude']], 'hanging under Claude\'s work');
+  await a.run({ type: 'sendQueued', id: y });
+  assert.deepEqual(texts(a), ['Z: debug the failing test', '@claude V'], 'clicked again: nothing changes');
+  assert.equal(a.orch.conversation.followups?.length, 1);
 
   // No mention: the router picks (code work: Codex, idle), who answers it once, aside.
   const codex = t.runs.filter((r) => r.agent === 'codex').length;
@@ -477,7 +392,7 @@ test('priority (D5): a queued message sent ahead follows the same rules; the oth
   assert.equal(z.length, codex + 1);
   assert.match(z.at(-1)!.prompt, /Z: debug the failing test/);
   assert.equal(z.at(-1)!.autonomy, 'readonly');
-  assert.deepEqual(texts(a), ['@claude Y', '@claude V'], 'the others keep their order');
+  assert.deepEqual(texts(a), ['@claude V'], 'the others keep their order');
 
   const before = t.worked().length;
   release();
@@ -501,15 +416,9 @@ test('priority (D5): the arrow acts on the message it sits on, even if the queue
   await until(() => t.worked().filter((x) => x === 'codex').length === 1, 'A left the queue and runs');
   assert.deepEqual(texts(a), ['@codex B', '@codex C']);
   await a.run({ type: 'sendQueued', id: b.id }); // the click on B's arrow, rendered before A left
-  assert.deepEqual(
-    a.queue.map((q) => [q.text, q.priority ?? false]),
-    [
-      ['@codex B', true],
-      ['@codex C', false],
-    ],
-    'B, the one clicked, goes first (Codex is busy with A)',
-  );
-  const gone = a.queue[1].id;
+  assert.deepEqual(texts(a), ['@codex C'], 'B, the one clicked, left the queue');
+  assert.deepEqual(a.orch.conversation.followups?.map((f) => [f.text, f.agent]), [['@codex B', 'codex']], 'Codex is busy with A: B hangs under it');
+  const gone = a.queue[0].id;
   holdCodex();
   await until(() => !a.orch.running && !a.queue.length, 'the queue ran');
   await a.run({ type: 'sendQueued', id: gone });

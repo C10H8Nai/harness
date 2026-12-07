@@ -159,14 +159,17 @@ export const en = {
     sendMenu: 'Send options',
     sendModes: {
       normal: { label: 'Send', title: 'If someone is busy, it waits at the end of this chat’s queue' },
-      priority: { label: 'Send ahead', title: 'An idle recipient answers now, read-only; a busy one gets it first, right after this turn' },
+      priority: { label: 'Send ahead', title: 'An idle recipient answers now, read-only; a busy one gets it without queueing and reads it as soon as the current work is done' },
     },
     sendAheadNow: 'Send ahead (Enter). Alt+Enter sends the usual way',
     queuedAhead: 'Send this one ahead',
-    ahead: 'Ahead',
-    aheadNext: 'runs right after this turn',
+    /** A message sent ahead to a busy member, hanging under that member's work (P01S04 D6). */
+    followup: 'Sent ahead',
+    readAfterTurn: 'Read after this turn',
     aheadRouting: 'choosing who answers…',
     suggestionHint: 'Press Tab to use the suggestion, then edit it or send it with Enter',
+    retract: 'Take back',
+    retractTitle: 'Take it back to the input before it is read',
     mode: 'Mode',
     autopilot: 'Autopilot',
     autopilotOn:
@@ -330,6 +333,7 @@ export const en = {
     continued: 'continuing the agent’s work',
     mention: 'by mention',
     side: 'side question while the chat is busy: read-only',
+    followup: 'sent ahead during the previous turn: read right after it',
     heuristic: 'text heuristics',
   },
 
