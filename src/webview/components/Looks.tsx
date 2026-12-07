@@ -5,6 +5,9 @@ import {
   initials,
   lookOf,
   nameProblem,
+  tagProblem,
+  titleProblem,
+  USER_TAG,
   NAME_MAX,
   type LookChange,
   type LookOwner,
@@ -101,8 +104,9 @@ function problemText(problem: NameProblem | undefined): string | undefined {
   const p = t().looks.problems;
   if (!problem) return undefined;
   if (problem.kind === "chars") return p.chars;
+  if (problem.kind === "titleChars") return p.titleChars;
   if (problem.kind === "long") return p.long(NAME_MAX);
-  if (problem.kind === "reserved") return p.reserved;
+  if (problem.kind === "reserved") return p.reserved(problem.title);
   if (problem.kind === "yours") return p.yours;
   return p.taken(problem.by === "all" ? "@all" : agentName(problem.by));
 }
@@ -126,13 +130,21 @@ function LookCard({
   const [alias, setAlias] = useState<string>();
   // The host's copy wins once it changes (a reset, or the other view).
   useEffect(() => setName(savedName), [savedName]);
+  // The user's title: CEO until they pick one; empty means they cleared it and the chat uses their name.
+  const savedTitle = look.title ?? USER_TAG;
+  const [title, setTitle] = useState(savedTitle);
+  useEffect(() => setTitle(savedTitle), [savedTitle]);
 
+  // Emptied, the user's name may leave them a tag an agent already answers to.
   const nameError = name.trim()
     ? problemText(nameProblem(owner, name.trim()))
-    : undefined;
+    : isUser && look.name
+      ? problemText(tagProblem({ ...look, name: undefined }))
+      : undefined;
   const aliasError = alias?.trim()
     ? problemText(nameProblem(owner, alias.trim()))
     : undefined;
+  const titleError = isUser ? problemText(titleProblem(title.trim())) : undefined;
   // Only what changed: the host applies it to the latest look, so quick edits don't undo each other.
   const send = (change: LookChange) =>
     post({ type: "look", agent: owner, change });
@@ -142,6 +154,14 @@ function LookCard({
     if (nameError) return;
     setName(next || (isUser ? "" : defaultName(owner)));
     if (next !== savedName && (next || look.name)) send({ name: next || null });
+  };
+  const saveTitle = () => {
+    const next = title.trim();
+    if (titleError) return;
+    setTitle(next);
+    // Typing CEO again goes back to the default rather than keeping CEO as a title of its own.
+    const value = next === USER_TAG ? undefined : next;
+    if (value !== look.title) send({ title: value ?? null });
   };
   const addAlias = () => {
     const next = alias?.trim();
@@ -184,13 +204,29 @@ function LookCard({
       <input
         className={cx("look-input", nameError && "invalid")}
         value={name}
-        placeholder={defaultName(owner)}
+        placeholder={isUser ? "" : defaultName(owner)}
         maxLength={NAME_MAX * 2}
         onChange={(e) => setName(e.target.value)}
         onBlur={saveName}
         onKeyDown={onEnter(saveName)}
       />
       {nameError && <div className="look-error">{nameError}</div>}
+
+      {isUser && (
+        <>
+          <label className="look-label">{s.userTitle}</label>
+          <input
+            className={cx("look-input", titleError && "invalid")}
+            value={title}
+            placeholder={s.userTitleEmpty}
+            maxLength={NAME_MAX * 2}
+            onChange={(e) => setTitle(e.target.value)}
+            onBlur={saveTitle}
+            onKeyDown={onEnter(saveTitle)}
+          />
+          {titleError && <div className="look-error">{titleError}</div>}
+        </>
+      )}
 
       {!isUser && (
         <>

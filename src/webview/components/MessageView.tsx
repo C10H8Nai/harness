@@ -16,7 +16,7 @@ import {
   type ToolPart,
   messageText,
 } from '../../core/types';
-import { t } from '../../i18n';
+import { t, teamStatusLabel } from '../../i18n';
 import { usePreview } from '../previews';
 import { cx, formatDuration, formatTokens, isFileTool, messageTime, toolIcon } from '../util';
 import { post } from '../vscode';
@@ -155,7 +155,7 @@ function AgentMessage({ message: m, busy, review, outOfQuota }: Props) {
         {m.teamStatus && (
           <div className={cx('team-status', m.teamStatus.status)}>
             <i className={`codicon codicon-${TEAM_STATUS_ICONS[m.teamStatus.status]}`} />
-            <b>{s.teamStatus[m.teamStatus.status]}</b>
+            <b>{teamStatusLabel(m.teamStatus)}</b>
             {m.teamStatus.reason && <span>— {m.teamStatus.reason}</span>}
           </div>
         )}
