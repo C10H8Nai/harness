@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { exhaustedUntil } from '../core/quota';
+import { registerMembers } from '../core/roster';
 import { AGENT_LABELS, type Mode, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
@@ -88,6 +89,8 @@ export function App() {
 
   // Module-level strings read the locale at render time, so set it before anything renders.
   setLocale(state.locale);
+  // The host's roster: ids, labels and @names of the user's members.
+  registerMembers(state.extraMembers ?? []);
   const { messages } = state.conversation;
   const canReview = state.agents.filter((a) => a.installed && a.enabled).length >= 2;
   const outOfQuota = new Set(state.agents.filter((a) => exhaustedUntil(a.limits)).map((a) => a.id));

@@ -1,13 +1,32 @@
 import type { Locale } from '../i18n';
 
-export const AGENT_IDS = ['claude', 'codex', 'gemini'] as const;
-export type AgentId = (typeof AGENT_IDS)[number];
+/** The agents Harness ships with: always registered, in this order, under these labels. */
+export const BUILTIN_AGENT_IDS = ['claude', 'codex', 'gemini'] as const;
+/** A member's id: a built-in one, or a lower-case one the user registered (core/roster). */
+export type AgentId = string;
 
-export const AGENT_LABELS: Record<AgentId, string> = {
-  claude: 'Claude',
-  codex: 'Codex',
-  gemini: 'Gemini',
-};
+/**
+ * Every registered member: the built-in three, then the user's own in settings order, enabled or not.
+ * `registerMembers` (core/roster) rewrites it in place, so code that iterates it sees the current roster.
+ */
+export const AGENT_IDS: AgentId[] = [...BUILTIN_AGENT_IDS];
+
+/**
+ * Each registered member's label, kept in step with `AGENT_IDS`. A member removed from the roster since reads as its
+ * id, so the messages it left still say who wrote them.
+ */
+export const AGENT_LABELS: Record<AgentId, string> = new Proxy<Record<AgentId, string>>(
+  { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' },
+  { get: (labels, id) => (typeof id !== 'string' ? undefined : Object.hasOwn(labels, id) ? labels[id] : id) },
+);
+
+/** A member the user added, as the roster knows it. */
+export interface ExtraMember {
+  id: AgentId;
+  label: string;
+  /** The router and unnamed brainstorms may call it without anyone naming it; off by default. */
+  autoPick?: boolean;
+}
 
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export const TIERS = ['trivial', 'standard', 'hard', 'critical'] as const;
@@ -268,6 +287,8 @@ export interface ViewState {
   /** UI language, resolved by the host. */
   locale: Locale;
   telegram: TelegramView;
+  /** The user's own members, so the view knows the same roster as the host. */
+  extraMembers?: ExtraMember[];
 }
 
 export function messageText(m: ChatMessage): string {

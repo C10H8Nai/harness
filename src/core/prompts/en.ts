@@ -8,6 +8,10 @@ export const en = {
     codex: 'implementing and debugging code, backend, algorithms, tests, targeted edits, code review',
     gemini: 'multimodal work (images, graphics, design), web research, large contexts',
   } as Record<AgentId, string>,
+  /** What the classifier and the lead know about a member the user added until `harness.strengths` says more. */
+  customStrength: 'a member the user added; what it does well depends on the model it runs.',
+  /** Added to the lead's roster line of a member nobody calls unless named. */
+  namedOnly: 'Assign it only the tasks that need it: nobody calls it otherwise.',
 
   teamBrief: (self: string, others: string, cwd: string) =>
     [
