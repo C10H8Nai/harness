@@ -162,7 +162,7 @@ export const zhTW: Strings = {
     },
     mentionAll: '全部',
     mentionAllHint: '和整個團隊腦力激盪',
-    unqueue: '從佇列移除',
+    unqueue: '收回到輸入框',
     detach: '移除附件',
     autoPlaceholder: (mentions) => `交給團隊的任務。用 ${mentions.join('、')} 直接指定某個 agent`,
     chatMissing: '這段草稿原本寫給的對話已經不在了。送出的話，會發到現在這個對話裡。',
