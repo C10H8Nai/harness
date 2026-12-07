@@ -60,6 +60,7 @@ function UserMessage({ message }: { message: ChatMessage }) {
       <div className="bubble">
         <Markdown text={messageText(message)} />
       </div>
+      {message.steered?.length ? <div className="msg-steered">{t().composer.steered}</div> : null}
     </div>
   );
 }

@@ -136,7 +136,7 @@ export function App() {
                   {followups
                     .filter((f) => f.work === m.id)
                     .map((f) => (
-                      <FollowupCard key={`${f.id}:${f.agent}`} followup={f} />
+                      <FollowupCard key={`${f.id}:${f.agent}`} followup={f} locked={followups.some((g) => g.id === f.id && g.steering)} />
                     ))}
                 </div>
               );

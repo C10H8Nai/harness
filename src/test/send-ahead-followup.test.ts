@@ -5,6 +5,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { prompts } from '../core/prompts';
 import { appendDraft } from '../core/restore';
 import { messageText, type AgentId, type Conversation } from '../core/types';
 import type { ChatSession } from '../host/session';
@@ -440,4 +441,148 @@ test('followup: its answer hands the turn on like any answer', async () => {
   await until(() => !a.orch.running, 'done');
   assert.deepEqual(t.worked(), ['claude', 'claude', 'codex'], 'Codex takes the turn');
   assert.match(t.runs.find((r) => r.agent === 'codex')!.prompt, /please review the parser/);
+});
+
+// ---------- Read after the current step (P01S04C03) ----------
+
+test('steer: a busy member whose CLI takes it mid-turn reads it after the current step, and never again', async () => {
+  let stale = false;
+  // Its session gone (another machine): the resumed run fails, and the run started afresh is shown the whole chat.
+  const gone = (p: string) => (stale && !/sort the test data/.test(p) ? 'No conversation found with session ID: x' : undefined);
+  const t = team({ steer: { claude: 'adopted' }, errors: { claude: gone } });
+  const a = t.chat();
+  const release = t.hold('claude');
+  void send(a, '@claude sort the test data');
+  await until(() => t.worked().includes('claude'), 'Claude at work');
+  await send(a, '@gemini X');
+  await send(a, '@claude skip the fixtures folder', true);
+  await until(() => !a.orch.conversation.followups, 'taken into the turn');
+  const work = t.runs.find((r) => r.agent === 'claude')!;
+  assert.deepEqual(work.steered.map(task), ['[CEO]: @claude skip the fixtures folder' + prompts().steerNote], 'written into its turn');
+  const asked = a.orch.conversation.messages.at(-1)!;
+  assert.deepEqual([asked.role, messageText(asked), asked.steered], ['user', '@claude skip the fixtures folder', ['claude']], 'in the chat, marked as taken in');
+  assert.deepEqual(texts(a), ['@gemini X'], 'not in the queue');
+
+  release();
+  await until(() => !a.orch.running && !a.queue.length, 'X ran');
+  assert.deepEqual(t.worked(), ['claude', 'gemini'], 'not read again');
+  assert.match(t.runs.find((r) => r.agent === 'gemini')!.prompt, /skip the fixtures folder/, 'the others are shown it as usual');
+  await send(a, '@claude next');
+  await until(() => !a.orch.running, 'next');
+  assert.doesNotMatch(t.runs.filter((r) => r.agent === 'claude').at(-1)!.prompt, /skip the fixtures folder/, 'its session has it already');
+
+  stale = true;
+  await send(a, '@claude again');
+  await until(() => !a.orch.running, 'again');
+  const [resumed, fresh] = t.runs.filter((r) => r.agent === 'claude').slice(-2);
+  assert.ok(resumed.sessionId && !fresh.sessionId, 'the session was gone: started afresh');
+  assert.match(fresh.prompt, /skip the fixtures folder/, 'a new session is shown it again');
+});
+
+test('steer: written in the order sent, also when the router took longer to place the first', async () => {
+  const t = team({ classifier: 'llm', steer: { claude: 'adopted' } });
+  const a = t.chat({ ...PREFS, agents: ['claude', 'codex'] });
+  const release = t.hold('claude');
+  void send(a, '@claude long work');
+  await until(() => t.worked().includes('claude'), 'Claude at work');
+  const work = t.runs.find((r) => r.agent === 'claude')!;
+  const router = t.hold('router');
+  const first = send(a, 'polish the essay wording', true); // writing: the router picks Claude
+  await until(() => t.runs.some((r) => r.classifier), 'router asked');
+  const second = send(a, '@claude and keep the tone', true);
+  await tick();
+  assert.equal(work.steered.length, 0, 'the correction waits for the message before it');
+  router();
+  await Promise.all([first, second]);
+  await until(() => work.steered.length === 2, 'both written');
+  assert.deepEqual(work.steered.map((s) => s.split('\n')[0]), ['[CEO]: polish the essay wording', '[CEO]: @claude and keep the tone']);
+  release();
+  await until(() => !a.orch.running, 'done');
+  assert.deepEqual(t.worked(), ['claude'], 'neither read again');
+});
+
+test('steer: a copy being written stays when another recipient runs out of quota, who is named as sitting it out', async () => {
+  const quota = (p: string) => (/sort the test data/.test(task(p)) ? 'You have hit your usage limit reached|1900000000' : undefined);
+  const t = team({ errors: { gemini: quota }, steer: { claude: 'missed' } });
+  const a = t.chat();
+  const releaseClaude = t.hold('claude');
+  const releaseGemini = t.hold('gemini');
+  void send(a, '@claude @gemini sort the test data');
+  await until(() => t.worked().length === 2, 'both at work');
+  await send(a, '@claude @gemini add a summary', true);
+  releaseGemini();
+  await until(() => workOf(a, 'gemini') === undefined, 'Gemini out of quota');
+  assert.deepEqual(a.orch.returned, [], 'not back to the input: Claude may be reading it');
+  const asked = a.orch.conversation.messages.filter((m) => m.role === 'user' && messageText(m) === '@claude @gemini add a summary');
+  assert.equal(asked.length, 1, 'in the chat');
+  const named = a.orch.conversation.messages.find((m) => m.role === 'system' && /Gemini/.test(messageText(m)));
+  assert.equal(named?.replyTo, asked[0].id, 'Gemini named under it');
+  assert.deepEqual(hanging(a), [['@claude @gemini add a summary', 'claude']], 'Claude\'s copy goes on');
+
+  releaseClaude();
+  await until(() => !a.orch.running, 'done');
+  assert.deepEqual(t.worked(), ['claude', 'gemini', 'claude'], 'missed its turn: Claude reads it once after');
+  assert.equal(a.orch.conversation.messages.at(-1)!.replyTo, asked[0].id);
+});
+
+test('steer: a colleague taking over a run out of quota is given what that run took in mid-turn', async () => {
+  const quota = (p: string) => (/essay/.test(task(p)) ? 'You have hit your usage limit reached|1900000000' : undefined);
+  const t = team({ classifier: 'llm', steer: { claude: 'adopted' }, errors: { claude: quota } });
+  const a = t.chat({ ...PREFS, agents: ['claude', 'codex'] });
+  const release = t.hold('claude');
+  void send(a, 'polish the essay wording'); // writing: the router picks Claude
+  await until(() => t.worked().includes('claude'), 'Claude at work');
+  await send(a, '@claude use British spelling', true);
+  await until(() => a.orch.conversation.messages.some((m) => m.steered), 'taken in');
+  release();
+  await until(() => !a.orch.running, 'done');
+  assert.deepEqual(t.worked(), ['claude', 'codex'], 'Codex takes over');
+  const brief = task(t.runs.find((r) => r.agent === 'codex')!.prompt);
+  const [i, j] = [brief.indexOf('polish the essay wording'), brief.indexOf('use British spelling')];
+  assert.ok(i >= 0 && j > i, 'the task, then the correction');
+});
+
+test('steer: missed this turn, it is read once right after it, before the queue; no taking it back while written', async () => {
+  const t = team({ steer: { claude: 'missed' } });
+  const a = t.chat();
+  const release = t.hold('claude');
+  void send(a, '@claude sort the test data');
+  await until(() => t.worked().includes('claude'), 'Claude at work');
+  await send(a, '@gemini X');
+  await send(a, '@claude skip the fixtures folder', true);
+  const [f] = a.orch.conversation.followups!;
+  assert.equal(f.steering, true, 'read after this step');
+  await a.run({ type: 'retract', id: f.id });
+  assert.deepEqual(hanging(a), [['@claude skip the fixtures folder', 'claude']], 'the CLI may be reading it: it stays');
+  assert.deepEqual(a.orch.returned, []);
+
+  release();
+  await until(() => !a.orch.running && !a.queue.length, 'X ran');
+  assert.deepEqual(t.worked(), ['claude', 'claude', 'gemini'], 'read once after the turn, before X');
+  const [work, read] = t.runs.filter((r) => r.agent === 'claude');
+  assert.match(task(read.prompt), /skip the fixtures folder/);
+  assert.equal(read.sessionId, work.answeredIn, 'its own session, resumed');
+  assert.ok(!a.orch.conversation.messages.some((m) => m.steered), 'not marked as taken in');
+  assert.deepEqual(t.overlaps, []);
+});
+
+test('steer: sent to everyone, busy Claude takes its copy mid-turn, busy Gemini reads its own after its turn', async () => {
+  const t = team({ steer: { claude: 'adopted' } });
+  const a = t.chat();
+  const releaseClaude = t.hold('claude');
+  const releaseGemini = t.hold('gemini');
+  void send(a, '@claude @gemini sort the test data');
+  await until(() => t.worked().length === 2, 'both at work');
+  await send(a, '@all confirm the test folder path', true);
+  await until(() => a.orch.conversation.messages.some((m) => m.steered), 'Claude took it in');
+  const asked = a.orch.conversation.messages.filter((m) => m.role === 'user' && messageText(m) === '@all confirm the test folder path');
+  assert.equal(asked.length, 1, 'one message in the chat');
+  assert.deepEqual(asked[0].steered, ['claude']);
+  assert.deepEqual(a.orch.conversation.followups?.map((f) => [f.agent, f.posted]), [['gemini', asked[0].id]], 'Gemini\'s copy still hangs');
+
+  releaseClaude();
+  releaseGemini();
+  await until(() => !a.orch.running, 'done');
+  assert.deepEqual(t.worked(), ['claude', 'gemini', 'codex', 'gemini'], 'Codex aside, Gemini reads after its turn, Claude not again');
+  assert.equal(users(a).filter((u) => u === '@all confirm the test folder path').length, 1, 'never shown twice');
 });

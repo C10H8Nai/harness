@@ -496,8 +496,26 @@ textarea:focus-visible {
   cursor: pointer;
 }
 
-.followup-retract:hover {
+.followup-retract:hover:not(:disabled) {
   background: var(--surface-2);
+}
+
+.followup-retract:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Under a CEO message a member took into the turn it was running (P01S04C03). */
+.msg.user:has(.msg-steered) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.msg-steered {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: right;
 }
 
 .msg-head {

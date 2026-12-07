@@ -18,6 +18,8 @@ export interface Run {
   ephemeral?: boolean;
   /** The CLI session the run ended in. */
   answeredIn?: string;
+  /** Messages written into the run while it worked (P01S04C03). */
+  steered: string[];
 }
 
 const stopped = (signal: AbortSignal) => new Promise<void>((r) => (signal.aborted ? r() : signal.addEventListener('abort', () => r())));
@@ -35,6 +37,10 @@ export function team(
     partial?: Partial<Record<AgentId, string>>;
     /** The error a run ends with instead of a reply (none: it succeeds). */
     errors?: Partial<Record<AgentId, (prompt: string) => string | undefined>>;
+    /**
+     * The agent's runs take messages mid-turn (P01S04C03): each is taken in at once, or missed once the run ends.
+     */
+    steer?: Partial<Record<AgentId, 'adopted' | 'missed'>>;
   } = {},
 ) {
   const runs: Run[] = [];
@@ -52,8 +58,16 @@ export function team(
         detect: async () => ({ id, installed: true }),
         async run(req, onEvent, signal) {
           const classifier = !!req.jsonSchema;
-          const run: Run = { agent: id, prompt: req.prompt, classifier, autonomy: req.autonomy, sessionId: req.sessionId, ephemeral: req.ephemeral };
+          const run: Run = { agent: id, prompt: req.prompt, classifier, autonomy: req.autonomy, sessionId: req.sessionId, ephemeral: req.ephemeral, steered: [] };
           runs.push(run);
+          const missed: (() => void)[] = [];
+          const steer = opts.steer?.[id];
+          if (steer && req.inbox) {
+            req.inbox.write = (text) => {
+              run.steered.push(text);
+              return steer === 'adopted' ? Promise.resolve('adopted') : new Promise((r) => missed.push(() => r('missed')));
+            };
+          }
           if (!classifier && opts.partial?.[id]) onEvent({ kind: 'text', delta: opts.partial[id]! });
           const key = classifier ? 'router' : id;
           const held = gates.get(key);
@@ -67,6 +81,9 @@ export function team(
             if (gate) await Promise.race([gate, stopped(signal)]);
           } finally {
             if (!classifier) live.set(id, live.get(id)! - 1);
+            // Like a CLI's process: gone before what it missed is reported.
+            if (req.inbox) req.inbox.write = undefined;
+            for (const m of missed) m();
           }
           if (signal.aborted) return { ok: false, text: '', error: 'stopped' };
           const error = classifier ? undefined : opts.errors?.[id]?.(req.prompt);
