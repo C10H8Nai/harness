@@ -83,6 +83,7 @@ function UserMessage({ message }: { message: ChatMessage }) {
             </div>
           )}
         </div>
+        {message.steered?.length ? <div className="msg-steered">{t().composer.steered}</div> : null}
       </div>
       {(name || avatar) && (
         <div className="avatar">

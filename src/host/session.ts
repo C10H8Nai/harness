@@ -4,7 +4,7 @@ import { chatMembers } from '../core/members';
 import { withValidPrefs } from '../core/restore';
 import { withoutRoles } from '../core/roles';
 import { newConversation, Orchestrator, type OrchestratorDeps } from '../core/orchestrator';
-import type { ComposerDraft, Conversation, Prefs } from '../core/types';
+import type { AgentId, ComposerDraft, Conversation, Prefs } from '../core/types';
 import type { ToHost } from '../protocol';
 import type { ConversationStore } from './store';
 
@@ -21,6 +21,8 @@ export class ChatSession {
   webview?: vscode.Webview;
   chatMissing = false;
   incomingDraft?: ComposerDraft;
+  /** Settles once the latest message sent ahead is written into the turns that take it (P01S04C03). */
+  private placed: Promise<void> = Promise.resolve();
   private pendingSave?: Conversation;
   private saveTimer?: NodeJS.Timeout;
   private closing = false;
@@ -132,22 +134,35 @@ export class ChatSession {
    */
   private async sendAhead(text: string, prefs: Prefs): Promise<void> {
     const id = randomUUID();
-    this.orch.hold(id, text);
-    this.persist();
-    this.changed();
-    const r = await this.orch.recipients(text, prefs);
-    // Taken back, stopped, or another chat loaded while the router was choosing: the text is back in the input.
-    const sent = this.orch.release(id);
-    if (sent === undefined || !r) {
-      this.next();
-      return this.changed();
+    // Written into turns in the order sent (P01S04C03): a correction sent while the router still places the message
+    // before it must not reach the agent first. `busy`: its busy recipients once found, none if it doesn't get that far.
+    let found!: (busy: AgentId[]) => void;
+    const busy = new Promise<AgentId[]>((r) => (found = r));
+    this.placed = Promise.all([busy, this.placed]).then(([agents]) => {
+      // A busy one whose CLI takes messages mid-turn reads it after its current step instead.
+      for (const agent of agents) void this.orch.steer(id, agent).then((how) => how !== 'unsupported' && this.persist());
+    });
+    try {
+      this.orch.hold(id, text);
+      this.persist();
+      this.changed();
+      const r = await this.orch.recipients(text, prefs);
+      // Taken back, stopped, or another chat loaded while the router was choosing: the text is back in the input.
+      const sent = this.orch.release(id);
+      if (sent === undefined || !r) {
+        this.next();
+        return this.changed();
+      }
+      // Busy recipients get it under their work; the others answer aside, read-only, also when the work ended while the
+      // router was choosing: what was sent ahead keeps its rules.
+      const idle = r.to.filter((agent) => !this.orch.hang(id, text, agent, sent));
+      found(r.to.filter((agent) => !idle.includes(agent)));
+      this.persist();
+      this.changed();
+      if (idle.length) await this.orch.ask(text, prefs, idle, id);
+    } finally {
+      found([]);
     }
-    // Busy recipients get it under their work; the others answer aside, read-only, also when the work ended while the
-    // router was choosing: what was sent ahead keeps its rules.
-    const idle = r.to.filter((agent) => !this.orch.hang(id, text, agent, sent));
-    this.persist();
-    this.changed();
-    if (idle.length) return this.orch.ask(text, prefs, idle, id);
   }
 
   /** Starts the next queued message once the chat is free; a message sent ahead still waiting for the router goes first. */

@@ -32,6 +32,7 @@ import {
   type Profile,
   type Role,
   type RouteInfo,
+  type RunInbox,
   type Tier,
   type ToolPart,
 } from './types';
@@ -170,6 +171,8 @@ export class Orchestrator {
   private readReplies = new WeakMap<ChatMessage, ChatMessage>();
   /** When the latest message sent ahead was sent. */
   private lastSent = 0;
+  /** Runs in progress that can take a message mid-turn (P01S04C03), by their message. */
+  private inboxes = new Map<string, RunInbox>();
 
   constructor(private readonly deps: OrchestratorDeps) {}
 
@@ -402,12 +405,42 @@ export class Orchestrator {
     return true;
   }
 
-  /** Takes back a message sent ahead before it is read (D7 b), every copy of it. False when none is left. */
+  /**
+   * Takes back a message sent ahead before it is read (D7 b), every copy of it. False when none is left, or while a
+   * copy is being written into a turn (P01S04C03): the CLI may be reading it.
+   */
   retract(id: string): boolean {
     const conv = this.conversation;
     const mine = (conv.followups ?? []).filter((f) => f.id === id && !f.back);
+    if (mine.some((f) => f.steering)) return false;
     this.giveBack(conv, mine);
     return mine.length > 0;
+  }
+
+  /**
+   * Writes a message sent ahead and hanging under `agent`'s run into that run's turn (P01S04C03): the agent reads it
+   * after the step it is on. `adopted`: it did, so the message joins the chat as part of that turn and isn't read
+   * again. `missed`: the turn ended first, and the run's process is gone; the message hangs on, to be read right after
+   * the run (D6). `unsupported`: this run can't take messages mid-turn; it is read after the run, as before.
+   */
+  async steer(id: string, agent: AgentId): Promise<'adopted' | 'missed' | 'unsupported'> {
+    const conv = this.conversation;
+    const f = conv.followups?.find((g) => g.id === id && g.agent === agent && !g.back);
+    const write = f?.work ? this.inboxes.get(f.work)?.write : undefined;
+    if (!f || !write) return 'unsupported';
+    f.steering = true;
+    this.deps.onChange();
+    const how = await write(ceoTask(f.text, false) + prompts().steerNote);
+    // Gone meanwhile: taken back with Stop, read after the run, or the chat replaced.
+    if (!conv.followups?.includes(f)) return how;
+    delete f.steering;
+    if (how === 'adopted') {
+      (this.post(f, agent).steered ??= []).push(agent);
+      conv.followups = conv.followups.filter((g) => g !== f);
+      tidy(conv);
+    }
+    this.deps.onChange();
+    return how;
   }
 
   /** Text taken back, for the input, in the order it went back. */
@@ -1102,6 +1135,10 @@ export class Orchestrator {
     const ac = this.track(msg.id);
     // The CLI session this run went on with or started: the follow-up to a side answer goes on with it.
     let ran: string | undefined;
+    // A turn in this chat's own session can take what is sent ahead mid-turn (P01S04C03); a side answer or a one-shot
+    // call reads it after, as before.
+    const inbox: RunInbox | undefined = o.ephemeral || o.side ? undefined : {};
+    if (inbox) this.inboxes.set(msg.id, inbox);
     try {
       let session = o.ephemeral ? undefined : o.side ? o.resume : conv.sessions[route.agent];
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -1124,6 +1161,7 @@ export class Orchestrator {
             sessionId: session?.id,
             systemPrompt: o.ephemeral ? prompts().suggestionHint : teamBrief(route.agent, this.deps.cwd()),
             ephemeral: o.ephemeral,
+            inbox,
           },
           (ev) => this.apply(msg, ev),
           ac.signal,
@@ -1167,6 +1205,7 @@ export class Orchestrator {
       finishRunSuggestion(msg);
       this.controllers.delete(ac);
       delete msg.reconnectNotice;
+      this.inboxes.delete(msg.id);
       for (const p of msg.parts) if (p.type === 'tool' && p.status === 'running') p.status = msg.status === 'done' ? 'ok' : 'error';
       msg.endedAt = Date.now();
       conv.updatedAt = Date.now();
@@ -1177,7 +1216,7 @@ export class Orchestrator {
     // check waits for them, and the agent never runs twice at once. Taken in the same step that ended the run, so one
     // sent a moment later finds the agent free and is answered aside instead.
     const unread = ac.signal.aborted ? [] : takeFollowups(conv, msg.id);
-    if (msg.outOfQuota) this.giveBack(conv, unread);
+    if (msg.outOfQuota) this.unreadable(conv, route.agent, unread);
     else if (unread.length) {
       const reply = await this.readFollowups(o, msg, unread, ran);
       // Stopped while reading them: nothing that would follow this run starts (a handoff, a synthesis, the plan).
@@ -1202,15 +1241,7 @@ export class Orchestrator {
   private async readFollowups(o: DispatchOpts, work: ChatMessage, list: Followup[], ran?: string): Promise<ChatMessage | undefined> {
     const conv = this.conversation;
     const agent = o.route.agent;
-    const users = list.map((f) => {
-      const shown = f.posted ? this.find(f.posted) : undefined;
-      if (shown) return shown;
-      const user = this.add({ role: 'user', parts: [{ type: 'text', text: f.text }], status: 'done' });
-      // Copies for other busy members now reply to this message too.
-      for (const g of conv.followups ?? []) if (g.id === f.id) g.posted = user.id;
-      this.mentionNotices(parseMentions(f.text).agents.filter((a) => a !== agent), user.id);
-      return user;
-    });
+    const users = list.map((f) => this.post(f, agent));
     const anchor = users[users.length - 1];
     // Members picked out of the chat since: the copy isn't delivered.
     if (!this.deps.available().includes(agent)) {
@@ -1244,6 +1275,28 @@ export class Orchestrator {
     }
     const last = this.settledUntil();
     return this.dispatch({ ...base, task: asked, prompt: asked, contextUntil: last, seenAfter: last });
+  }
+
+  /** The CEO message a copy sent ahead stands for, in the chat once: added for the first copy read (by `reader`). */
+  private post(f: Followup, reader: AgentId): ChatMessage {
+    const shown = f.posted ? this.find(f.posted) : undefined;
+    if (shown) return shown;
+    const user = this.add({ role: 'user', parts: [{ type: 'text', text: f.text }], status: 'done' });
+    // Copies for other busy members now reply to this message too.
+    for (const g of this.conversation.followups ?? []) if (g.id === f.id) g.posted = user.id;
+    this.mentionNotices(parseMentions(f.text).agents.filter((a) => a !== reader), user.id);
+    return user;
+  }
+
+  /**
+   * What hangs under the run of a member who ran out of quota can't be read: the message goes back to the input whole
+   * (D7 b). Not one with a copy being written into another member's turn (P01S04C03), which can't be taken back: it
+   * stays in the chat for the others, and this member is named under it as sitting it out.
+   */
+  private unreadable(conv: Conversation, agent: AgentId, list: Followup[]): void {
+    const writing = new Set((conv.followups ?? []).filter((f) => f.steering).map((f) => f.id));
+    for (const f of list.filter((g) => writing.has(g.id))) this.notice(t().notices.sittingOut(agentName(agent)), this.post(f, agent).id);
+    this.giveBack(conv, list.filter((g) => !writing.has(g.id)));
   }
 
   /** The run an agent is busy with: its turn in this chat rather than a side answer, when it has both. */
@@ -1291,7 +1344,11 @@ export class Orchestrator {
     }
     this.notice(notices.takeover(agentName(from), until, agentName(agent)), failed.id);
     const route = this.deps.router.finish(agent, { ...heuristicAssessment(''), tier: o.route.tier, domain, reason: t().reasons.takeover(agentName(from)) }, ctx, o.route.via, true);
-    const task = WORK_KINDS.has(o.kind) ? `${prompts().takeover(agentName(from))}\n\n${o.task}` : o.task;
+    // What the CEO steered the failed run with (P01S04C03) comes after its brief, in the order sent.
+    const msgs = this.conversation.messages;
+    const steered = msgs.slice(msgs.indexOf(failed) + 1).filter((m) => m.role === 'user' && m.steered?.includes(from));
+    const brief = WORK_KINDS.has(o.kind) ? `${prompts().takeover(agentName(from))}\n\n${o.task}` : o.task;
+    const task = steered.length ? `${brief}\n\n${ceoTask(steered.map(messageText).join('\n\n'), false)}` : brief;
     return this.dispatch({ ...o, route, task, message: undefined, failover: { ...o.failover!, exclude } });
   }
 
@@ -1391,6 +1448,8 @@ export class Orchestrator {
       if (exclude.includes(m.id) || m.role === 'system' || (m.status !== 'done' && !live)) continue;
       // The agent's own replies already live in its native session (synthesis runs and side questions don't, so keep those).
       if (m.agent === agent && m.kind !== 'synthesis' && !m.side && !side) continue;
+      // So does what it took in mid-turn (P01S04C03); a session started afresh (the old one gone) is shown it again.
+      if (m.steered?.includes(agent) && !side && seen >= 0) continue;
       const entry = formatForContext(m, live);
       if (!entry) continue;
       budget -= entry.length;

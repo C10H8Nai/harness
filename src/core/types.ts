@@ -102,6 +102,17 @@ export interface RunRequest {
   ephemeral?: boolean;
   /** No tools at all (the router's classifier). A CLI that cannot drop its tools runs read-only. */
   noTools?: boolean;
+  /** Takes messages for the turn in progress (P01S04C03); an adapter that can't leaves it alone. */
+  inbox?: RunInbox;
+}
+
+/**
+ * Messages written into a run while it works (P01S04C03). The adapter sets `write` once its CLI can take them and
+ * clears it when the run ends: `adopted` when the CLI took the message into this turn, `missed` when the turn ended
+ * first (resolved only once the process is gone, so nothing of it still runs).
+ */
+export interface RunInbox {
+  write?: (text: string) => Promise<'adopted' | 'missed'>;
 }
 
 /** Normalised stream events emitted by every adapter. */
@@ -247,6 +258,11 @@ export interface ChatMessage {
   side?: boolean;
   /** Reads what the CEO sent ahead during this agent's previous run (P01S04 D6): a retry keeps that run's permissions. */
   readAhead?: boolean;
+  /**
+   * A CEO message these members took into the turn they were running (P01S04C03): their sessions have it, so it isn't
+   * shown to them again as chat context.
+   */
+  steered?: AgentId[];
   createdAt: number;
   endedAt?: number;
 }
@@ -267,6 +283,11 @@ export interface Followup {
   posted?: string;
   /** When it was sent: copies, and one the router took a while to place, are read in this order. */
   createdAt: number;
+  /**
+   * Written into the member's turn in progress, waiting to hear whether it was taken in after the current step
+   * (P01S04C03). Can't be taken back meanwhile: the CLI may be reading it.
+   */
+  steering?: boolean;
   /**
    * Taken back unread (D7 b): only its text is left, waiting for the input. Kept with the chat until the view says it
    * has it, so a reload in between doesn't lose it.

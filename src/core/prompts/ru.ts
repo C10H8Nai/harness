@@ -60,6 +60,9 @@ export const ru: Prompts = {
   get followupNote() {
     return `\n(${ceo('nom', true)} отправил это, пока вы ещё работали над предыдущим ответом. Учтите это сейчас.)`;
   },
+  get steerNote() {
+    return `\n(${ceo('nom', true)} отправил это, пока вы работаете над этим ответом. Учтите это со следующего шага, в этом же ответе.)`;
+  },
 
   handoff: (single, quoted) =>
     [

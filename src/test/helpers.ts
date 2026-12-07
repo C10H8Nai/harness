@@ -37,7 +37,10 @@ const replay = () => {
   const code = fs.existsSync(base + '.exit') ? Number(fs.readFileSync(base + '.exit', 'utf8').trim()) : 0;
   process.stdout.write(text, () => (stderr ? process.stderr.write(stderr, () => process.exit(code)) : process.exit(code)));
 };
-if (o.stdin) {
+// A Claude run that takes messages mid-turn (\`--input-format stream-json\`, P01S04C03) keeps stdin open until its
+// result: there the first line is the whole prompt.
+if (o.stdin && args.includes('--input-format')) require('node:readline').createInterface({ input: process.stdin }).once('line', replay);
+else if (o.stdin) {
   process.stdin.on('data', () => {});
   process.stdin.on('end', replay);
   process.stdin.on('error', replay);

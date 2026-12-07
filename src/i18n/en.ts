@@ -168,13 +168,21 @@ export const en = {
     send: 'Send (Enter)',
     sendMenu: 'Send options',
     sendModes: {
-      normal: { label: 'Send', title: 'If someone is busy, it waits at the end of this chat’s queue' },
-      priority: { label: 'Send ahead', title: 'An idle recipient answers now, read-only; a busy one gets it without queueing and reads it as soon as the current work is done' },
+      normal: { label: 'Queue', title: 'If someone is busy, it waits at the end of this chat’s queue' },
+      priority: {
+        label: 'Steer',
+        title:
+          'A busy recipient gets it without queueing, reads it after the current step and adjusts within the same turn (members that can’t yet read it after that turn); an idle one answers now, read-only',
+      },
     },
-    sendAheadNow: 'Send ahead (Enter). Alt+Enter sends the usual way',
-    queuedAhead: 'Send this one ahead',
-    /** A message sent ahead to a busy member, hanging under that member's work (P01S04 D6). */
-    followup: 'Sent ahead',
+    sendAheadNow: 'Steer (Enter). Alt+Enter queues it',
+    queuedAhead: 'Steer with this one',
+    /** A message steering a busy member, hanging under that member's work (P01S04 D6, D8). */
+    followup: 'Steer',
+    /** Written into the member's turn in progress; the CLI hasn't confirmed it yet (P01S04C03). */
+    readAfterStep: 'Read after this step',
+    /** On the CEO's message: the member took it into the turn it was running (P01S04C03). */
+    steered: 'Taken into this turn',
     readAfterTurn: 'Read after this turn',
     aheadRouting: 'choosing who answers…',
     suggestionHint: 'Press Tab to use the suggestion, then edit it or send it with Enter',
@@ -350,7 +358,7 @@ export const en = {
     continued: 'continuing the agent’s work',
     mention: 'by mention',
     side: 'side question while the chat is busy: read-only',
-    followup: 'sent ahead during the previous turn: read right after it',
+    followup: 'steered during the previous turn: read right after it',
     heuristic: 'text heuristics',
   },
 

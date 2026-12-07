@@ -64,6 +64,10 @@ export const en = {
   get followupNote() {
     return `\n(${ceo(true)} sent this while you were still working on your previous reply. Take it into account now.)`;
   },
+  /** After a CEO message written into the turn in progress, read after the current step (P01S04C03). */
+  get steerNote() {
+    return `\n(${ceo(true)} sent this while you are working on this reply. Take it into account from your next step on, in this same reply.)`;
+  },
 
   handoff: (single: string | undefined, quoted: string) =>
     [

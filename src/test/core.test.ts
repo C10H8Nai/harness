@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import test from 'node:test';
@@ -14,7 +14,7 @@ import { prompts } from '../core/prompts';
 import { exhaustedUntil, quotaError } from '../core/quota';
 import { manualMembers, registerMembers } from '../core/roster';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
-import { AGENT_IDS, AGENT_LABELS, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type Autonomy, type Prefs, type RunRequest } from '../core/types';
+import { AGENT_IDS, AGENT_LABELS, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type Autonomy, type Prefs, type RunInbox, type RunRequest } from '../core/types';
 
 const pkg = require('../../package.json');
 const props = pkg.contributes.configuration.properties;
@@ -433,6 +433,51 @@ test('claude adapter: replays a recorded stream', async () => {
   assert.ok(events.some((e) => e.kind === 'tool' && e.name === 'Read' && e.detail === 'package.json'));
   assert.ok(events.some((e) => e.kind === 'tool_done' && e.ok));
   assert.ok(events.some((e) => e.kind === 'limits'));
+});
+
+test('claude adapter: a message written mid-turn counts only when echoed before the result (P01S04C03)', async () => {
+  // Replays the recorded run: its first step, then the echo of the message written after it, then the rest once a
+  // second message comes, which it never echoes. Left running, it would answer that one in another turn.
+  const dir = mkdtempSync(join(tmpdir(), 'harness-steer-'));
+  const bin = join(dir, 'cli');
+  const lines = readFileSync(join(__dirname, '../src/test/fixtures/claude-steer.jsonl'), 'utf8').trim().split('\n');
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env node
+const lines = ${JSON.stringify(lines)};
+const got = [];
+require('node:readline').createInterface({ input: process.stdin }).on('line', (l) => {
+  got.push(JSON.parse(l));
+  require('node:fs').writeFileSync(${JSON.stringify(join(dir, 'stdin.json'))}, JSON.stringify(got));
+  if (got.length === 1) console.log(lines.slice(0, 4).join('\\n'));
+  if (got.length === 2) console.log(lines[4]);
+  if (got.length === 3) {
+    console.log(lines.slice(5).join('\\n'));
+    setTimeout(() => (console.log(JSON.stringify({ type: 'result', subtype: 'success', result: 'another turn' })), process.exit(0)), 3000);
+  }
+});
+`,
+  );
+  chmodSync(bin, 0o755);
+  if (process.platform === 'win32') writeFileSync(`${bin}.cmd`, '@node "%~dp0cli" %*\r\n');
+  const box: RunInbox = {};
+  const events: AgentEvent[] = [];
+  const started = Date.now();
+  const run = new ClaudeAdapter(() => bin).run({ prompt: 'read the files', cwd: dir, autonomy: 'full', inbox: box }, (e) => events.push(e), new AbortController().signal);
+  while (!events.some((e) => e.kind === 'tool_done')) await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(await box.write!('Change of plan: skip 2.txt for now. Read 3.txt next, then 2.txt.'), 'adopted', 'echoed after its step');
+  const late = box.write!('one more');
+  const out = await run;
+  assert.equal(await late, 'missed', 'the turn ended first');
+  assert.ok(out.ok, out.error);
+  assert.match(out.text, /^I read the three files in the order you changed to/, 'the turn\'s result stands');
+  assert.ok(Date.now() - started < 2500, 'the process was ended, not left to start another turn');
+  assert.equal(box.write, undefined, 'nothing is written after the run');
+  const got = JSON.parse(readFileSync(join(dir, 'stdin.json'), 'utf8'));
+  assert.deepEqual(got[0], { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'read the files' }] }, parent_tool_use_id: null, session_id: '' });
+  assert.equal(got.length, 3);
+  assert.equal(events.filter((e) => e.kind === 'text' && /another turn/.test(e.delta)).length, 0);
 });
 
 test('codex adapter: replays a recorded stream', async () => {

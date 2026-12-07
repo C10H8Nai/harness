@@ -2,8 +2,8 @@ import { homedir } from 'node:os';
 import { relative, isAbsolute } from 'node:path';
 import { t } from '../../i18n';
 import { prompts } from '../prompts';
-import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, LimitWindow, RunOutcome, RunRequest, Usage } from '../types';
-import { type Logger, nullLogger, resolveBinary, runJsonl, runText, truncate, tryParseJson } from '../proc';
+import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, LimitWindow, RunInbox, RunOutcome, RunRequest, Usage } from '../types';
+import { type Logger, nullLogger, resolveBinary, runJsonl, runText, type StdinPipe, truncate, tryParseJson } from '../proc';
 import { localTime } from '../quota';
 
 const READONLY_COMMANDS = ['git status', 'git diff', 'git log', 'git show', 'git branch', 'ls', 'find', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'tree', 'pwd'];
@@ -69,9 +69,21 @@ export class ClaudeAdapter implements AgentAdapter {
 
     const prompt = req.autonomy === 'readonly' && !req.noTools ? req.prompt + readonlyHint(chrome) : req.prompt;
     const state = new StreamState(req.cwd, onEvent);
-    const res = await runJsonl(path, args, { cwd: req.cwd, stdin: prompt, signal, log: this.log }, (line) =>
-      state.handle(tryParseJson(line)),
+    const inbox = req.inbox && new Inbox(req.inbox);
+    if (inbox) args.push('--input-format', 'stream-json', '--replay-user-messages');
+    const res = await runJsonl(
+      path,
+      args,
+      { cwd: req.cwd, stdin: inbox ? userLine(prompt) : prompt, onStdin: inbox?.open, signal, log: this.log },
+      (line) => {
+        // The turn is over: whatever a process ended for that reason still prints doesn't change its result.
+        if (inbox?.over) return;
+        const ev = tryParseJson(line);
+        inbox?.handle(ev);
+        state.handle(ev);
+      },
     );
+    inbox?.close();
 
     if (res.aborted) return { ok: false, text: state.text, sessionId: state.sessionId, error: t().cli.stopped };
     const r = state.result;
@@ -162,6 +174,65 @@ export function parseClaudeModels(msg: any): string[] {
   // "default" is the account's own choice: the menu already has "Auto" for letting something else decide.
   const values = models.map((m) => m?.value).filter((v): v is string => typeof v === 'string' && v !== 'default');
   return [...new Set(values)];
+}
+
+/**
+ * Messages written into the turn in progress (P01S04C03), as stream-json user messages. With `--replay-user-messages`
+ * the CLI echoes every message it takes in (`isReplay`), the prompt too: one echoed before this turn's `result` is
+ * part of the turn. Once the turn is over stdin closes, so the CLI exits. A message written but not echoed by then
+ * would start another turn in the same process, so the process ends instead, and the message counts as missed only
+ * once that process is gone: whoever reads it next can't run alongside it.
+ */
+class Inbox {
+  private pipe?: StdinPipe;
+  private pending: { text: string; done: (how: 'adopted' | 'missed') => void }[] = [];
+  over = false;
+
+  constructor(private readonly box: RunInbox) {}
+
+  readonly open = (pipe: StdinPipe): void => {
+    this.pipe = pipe;
+    this.box.write = (text) =>
+      new Promise((done) => {
+        if (this.over || !pipe.write(userLine(text))) return done('missed');
+        this.pending.push({ text: text.trim(), done });
+      });
+  };
+
+  handle(ev: any): void {
+    if (this.over || !ev || typeof ev !== 'object' || ev.parent_tool_use_id) return;
+    if (ev.type === 'user' && ev.isReplay === true) {
+      const text = replayText(ev.message?.content);
+      const i = this.pending.findIndex((p) => p.text === text);
+      if (i >= 0) this.pending.splice(i, 1)[0].done('adopted');
+    } else if (ev.type === 'result') {
+      this.over = true;
+      this.pipe?.end();
+      if (this.pending.length) this.pipe?.kill();
+    }
+  }
+
+  /** The process is gone: what it didn't take in missed this turn. */
+  close(): void {
+    this.over = true;
+    this.box.write = undefined;
+    for (const p of this.pending.splice(0)) p.done('missed');
+  }
+}
+
+/** A user message for `--input-format stream-json`. */
+function userLine(text: string): string {
+  return `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] }, parent_tool_use_id: null, session_id: '' })}\n`;
+}
+
+function replayText(content: unknown): string {
+  if (typeof content === 'string') return content.trim();
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((b) => b?.type === 'text' && typeof b.text === 'string')
+    .map((b) => b.text)
+    .join('')
+    .trim();
 }
 
 class StreamState {
