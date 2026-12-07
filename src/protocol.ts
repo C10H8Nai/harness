@@ -18,7 +18,7 @@ export type ToHost =
   | { type: 'rerun'; id: string; stronger: boolean }
   | { type: 'debate'; round: string }
   | { type: 'continueTeam'; id: string }
-  | { type: 'unqueue'; index: number }
+  | { type: 'unqueue'; id: string }
   /** A queued message sent ahead after all (P01S04 D5): same rules as "Send ahead". */
   | { type: 'sendQueued'; id: string }
   /** A message sent ahead taken back before it is read (P01S04 D7 b): every copy of it goes, the text returns to the input. */

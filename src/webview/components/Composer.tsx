@@ -203,7 +203,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
       <QueueList
         queue={queue}
         onPromote={(id) => post({ type: 'sendQueued', id })}
-        onRemove={(index) => post({ type: 'unqueue', index })}
+        onRemove={(id) => post({ type: 'unqueue', id })}
       />
 
       {note && (

@@ -104,7 +104,7 @@ export const ru: Strings = {
     },
     mentionAll: 'Все',
     mentionAllHint: 'брейншторм всей командой',
-    unqueue: 'Убрать из очереди',
+    unqueue: 'Вернуть в поле ввода',
     chatMissing: 'Чата, для которого писался этот черновик, больше нет. Отправленный, он попадёт в чат, открытый сейчас.',
     placeholders: {
       auto: 'Задача для команды. @claude, @codex, @gemini — обратиться напрямую',

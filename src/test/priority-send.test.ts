@@ -424,3 +424,21 @@ test('priority (D5): the arrow acts on the message it sits on, even if the queue
   await a.run({ type: 'sendQueued', id: gone });
   assert.equal(t.worked().length, 4, 'a message no longer queued is left alone');
 });
+
+test('priority (D9): the close button takes a queued message back to the input, by ID; it never runs', async () => {
+  const t = team();
+  const a = t.chat();
+  const release = t.hold('claude');
+  void send(a, '@claude long work');
+  await until(() => t.worked().includes('claude'), 'Claude at work');
+  await send(a, '@codex X');
+  await send(a, '@gemini Y');
+  const y = a.queue[1];
+  await a.run({ type: 'unqueue', id: y.id });
+  await a.run({ type: 'unqueue', id: y.id }); // a second click on an item already gone
+  assert.deepEqual(texts(a), ['@codex X']);
+  assert.deepEqual(a.orch.returned.map((r) => r.text), ['@gemini Y'], 'back to the input, once');
+  release();
+  await until(() => !a.orch.running && !a.queue.length, 'done');
+  assert.deepEqual(t.worked(), ['claude', 'codex'], 'Y never ran');
+});
