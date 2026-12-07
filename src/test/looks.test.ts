@@ -106,6 +106,17 @@ test('looks: the user picks a title; cleared, their name stands in, then a plain
     // The rename notice names the user's tag even with no name, and the language behind it.
     assert.match(rosterLine(prompts().userTag), /^Пользователь; /);
     assert.notEqual(rosterKey(undefined, 'User'), rosterKey(undefined, 'Пользователь'));
+    // Chinese leaves a space only between Han characters and a Latin word.
+    setLocale('zh-tw');
+    assert.equal(prompts().userTag, '使用者');
+    assert.match(prompts().synthesis('q', 'a'), /\*\*給使用者的問題\*\*/);
+    setLooks({ user: { name: '萘伊', title: '老闆' } });
+    assert.match(teamBrief('claude', '/tmp/p'), /使用者是老闆（萘伊）：.*\n.*老闆的訊息則是 \[老闆\]: …。/);
+    assert.match(teamBrief('claude', '/tmp/p'), /先簡短向老闆確認/);
+    assert.equal(t().notices.stopQueued, '老闆有新訊息，優先處理。');
+    assert.equal(teamStatusLabel({ status: 'blocked', reason: '', who: 'Project Lead' }), '需要 Project Lead 決定');
+    setLooks({ user: { title: 'Project Lead' } });
+    assert.match(teamBrief('claude', '/tmp/p'), /先簡短向 Project Lead 確認/);
   } finally {
     setLocale('en');
     setLooks({});

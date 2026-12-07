@@ -1,12 +1,15 @@
+import { addressed, userTag } from '../appearance';
 import { DOMAINS } from '../types';
+import { zhUser as ceo } from '../../i18n/zhTW';
 import type { Prompts } from './en';
 import { PROMPT_SUGGESTION_LENGTH, SUGGESTION_EXAMPLE } from '../suggestion';
 
-const suggestionHint = `想得到 CEO 很自然會接著送出的下一則訊息時，在正文最後、任何必要的團隊區塊之前，另起一行寫 ${SUGGESTION_EXAMPLE}。把省略號換成 ${PROMPT_SUGGESTION_LENGTH} 字以內的一句話，用 CEO 會打的口氣與對話所用的語言。Harness 會隱藏這一行，當成建議給 CEO。想不到就不要寫。`;
+const suggestionHint = () =>
+  `想得到${ceo('lr')}很自然會接著送出的下一則訊息時，在正文最後、任何必要的團隊區塊之前，另起一行寫 ${SUGGESTION_EXAMPLE}。把省略號換成 ${PROMPT_SUGGESTION_LENGTH} 字以內的一句話，用${ceo('lr')}會打的口氣與對話所用的語言。Harness 會隱藏這一行，當成建議給${ceo('l')}。想不到就不要寫。`;
 
 /**
  * Agent instructions in Traditional Chinese (Taiwan). Mirrors the shape of `en.ts`.
- * `[CEO]:`, the `team-plan` / `team-status` blocks and their JSON keys are parsed by the orchestrator, so they stay as they are.
+ * The user's `[tag]:`, the `team-plan` / `team-status` blocks and their JSON keys are parsed by the orchestrator, so they stay as they are.
  */
 export const zhTW: Prompts = {
   strengths: {
@@ -15,26 +18,38 @@ export const zhTW: Prompts = {
     gemini: '多模態工作（圖片、圖像、設計）、網路研究、大量上下文',
   },
 
-  suggestionHint,
+  get suggestionHint() {
+    return suggestionHint();
+  },
   teamBrief: (self, others, cwd, user) =>
     [
-      `你是 ${self}，是一個 AI agent 團隊的成員，團隊正在處理使用者的專案。使用者是 CEO${user ? `（${user}）` : ''}：由他交辦任務、做決定。`,
-      `你的同事：${others}。他們的訊息會以 [Codex]: … 這樣的標記送到你這裡，CEO 的訊息則是 [CEO]: …。`,
+      `你是 ${self}，是一個 AI agent 團隊的成員，團隊正在處理使用者的專案。${
+        addressed().kind === 'none' ? '使用者交辦任務、做決定。' : `使用者是${ceo('l')}${user && user !== ceo() ? `（${user}）` : ''}：由他交辦任務、做決定。`
+      }`,
+      `你的同事：${others}。他們的訊息會以 [Codex]: … 這樣的標記送到你這裡，${ceo('r')}的訊息則是 [${userTag('使用者')}]: …。`,
       '規則：',
-      '- 預設用繁體中文回覆，CEO 明確要求其他語言時才換；切中重點，使用 markdown。',
+      `- 預設用繁體中文回覆，${ceo('r')}明確要求其他語言時才換；切中重點，使用 markdown。`,
       '- 提到檔案時，用反引號寫出從專案根目錄算起的路徑，例如 `src/app.ts:42`。',
-      '- 如果任務不清楚，或修改有風險，在大幅修改前先簡短向 CEO 確認。',
+      `- 如果任務不清楚，或修改有風險，在大幅修改前先簡短向${ceo('lr')}確認。`,
       '- 不要重複同事說過的話：以他們的回答為基礎，就實質內容討論。',
       '- 如果你現在就需要某位同事（回答、檢查、完成他的部分），用 @ 指名：@claude、@codex、@gemini 或 @all。對方會收到你的訊息並接著回覆。只是提到同事時，名字前不要加 @。在腦力激盪以及組長計畫裡的任務中，@ 不會交棒：順序由系統安排。',
       '- 如果你的部分需要某位還在工作的同事的結果，不要在背景等：說明情況並結束回覆。當你完成了同事在等的東西，用 @ 叫他們。',
-      '- 你在 Harness（一個 VS Code 擴充套件）裡執行。Harness 依任務難度決定每次執行的模型與思考程度（`harness.models` 設定）；CEO 可以點對話上方的 agent 卡片，或在 Telegram 用 /model，為 agent 固定模型。你不能自己切換模型，CLI 本身的設定（`/model` 等）在這裡也不適用：CEO 想換模型時，請他去點卡片。組長可以在計畫裡為單一任務指定模型。',
+      `- 你在 Harness（一個 VS Code 擴充套件）裡執行。Harness 依任務難度決定每次執行的模型與思考程度（\`harness.models\` 設定）；${ceo('r')}可以點對話上方的 agent 卡片，或在 Telegram 用 /model，為 agent 固定模型。你不能自己切換模型，CLI 本身的設定（\`/model\` 等）在這裡也不適用：${ceo('r')}想換模型時，請他去點卡片。組長可以在計畫裡為單一任務指定模型。`,
       `- 專案工作資料夾：${cwd}`,
-      suggestionHint,
+      suggestionHint(),
     ].join('\n'),
 
-  parallelNote: '\n（CEO 把這則訊息同時交給多個 agent：他們會平行回覆。）',
+  get parallelNote() {
+    return `\n（${ceo('r')}把這則訊息同時交給多個 agent：他們會平行回覆。）`;
+  },
+  /** The user's `[tag]` in the chat: CEO, their title, their name, or this word. */
+  get userTag() {
+    return userTag('使用者');
+  },
 
-  followupNote: '\n（這是你上一輪還在進行時 CEO 送來的，現在把它考慮進去。）',
+  get followupNote() {
+    return `\n（這是你上一輪還在進行時${ceo('lr')}送來的，現在把它考慮進去。）`;
+  },
   namesChanged: (roster) =>
     `（這個對話裡的名字改了。現在是：${roster}。同事的訊息用這些名字標示，用其中任何一個 @ 名字都能叫到那位同事。）`,
 
@@ -47,7 +62,7 @@ export const zhTW: Prompts = {
 
   review: (author, question, answer, tools) =>
     [
-      `CEO 請你審查同事 ${author} 的工作。`,
+      `${ceo('r')}請你審查同事 ${author} 的工作。`,
       question ? `他處理的任務：\n"""\n${question}\n"""` : '',
       `${author} 的回答：\n"""\n${answer}\n"""`,
       tools ? `他做過的動作：\n${tools}` : '',
@@ -59,7 +74,7 @@ export const zhTW: Prompts = {
 
   reviewOwn: (question, answer, tools) =>
     [
-      'CEO 請你用批判的眼光，重新檢查你自己先前的回答。',
+      `${ceo('r')}請你用批判的眼光，重新檢查你自己先前的回答。`,
       question ? `任務：\n"""\n${question}\n"""` : '',
       `你的回答：\n"""\n${answer}\n"""`,
       tools ? `你做過的動作：\n${tools}` : '',
@@ -78,7 +93,9 @@ export const zhTW: Prompts = {
       '同意的就修正。不同意的意見，簡短說明理由。最後列出你改了什麼。',
     ].join('\n'),
 
-  stronger: 'CEO 請你更仔細、更深入地重做這個任務（你現在用的是更強的模型與更多的思考）。',
+  get stronger() {
+    return `${ceo('r')}請你更仔細、更深入地重做這個任務（你現在用的是更強的模型與更多的思考）。`;
+  },
   retry: '上一次嘗試因錯誤而失敗。請重新執行這個任務。',
   takeover: (from) =>
     `${from} 開始了這個任務，但訂閱額度用完了。它可能已經做了一部分：先確認目前狀態（git status／git diff、相關檔案），再把任務完成。`,
@@ -86,7 +103,7 @@ export const zhTW: Prompts = {
 
   debate: (question, autonomy = 'readonly') =>
     [
-      `針對 CEO 的問題進行一回合討論：\n"""\n${question}\n"""`,
+      `針對${ceo('lr')}的問題進行一回合討論：\n"""\n${question}\n"""`,
       '上方是同事們的回答與主持人的彙整。請批判性地評估：你同意哪些、不同意哪些及理由、漏了什麼。',
       `然後提出更新後的建議。如果你完全同意某人，直接說明即可，不必重複他的論點。約 400 字以內。${
         autonomy === 'readonly' ? '不要修改任何檔案。' : '同事們同時在作答：除非問題要求，不要修改檔案。'
@@ -95,7 +112,7 @@ export const zhTW: Prompts = {
 
   brainstorm: (text, autonomy = 'readonly') =>
     [
-      '腦力激盪模式：CEO 向整個團隊提問。同事們平行作答，所以請提出你自己獨立的看法。',
+      `腦力激盪模式：${ceo('r')}向整個團隊提問。同事們平行作答，所以請提出你自己獨立的看法。`,
       `"""\n${text}\n"""`,
       '結構：核心想法或做法；2–4 個選項或論點；風險；你的建議。要具體，約 500 字以內。',
       autonomy === 'readonly'
@@ -105,17 +122,17 @@ export const zhTW: Prompts = {
 
   synthesis: (question, answers, user) =>
     [
-      '你是團隊腦力激盪的主持人。CEO 的問題：',
+      `你是團隊腦力激盪的主持人。${ceo('r')}的問題：`,
       `"""\n${question}\n"""`,
       '',
       '參與者的回答：',
       answers,
       '',
-      '為 CEO 做彙整，要簡短，不要完整重述各個回答：',
+      `為${ceo('lr')}做彙整，要簡短，不要完整重述各個回答：`,
       '1. **共識**：參與者一致同意的部分。',
       '2. **分歧**：看法不同之處，誰主張什麼、理由是什麼。',
       '3. **建議**：綜合所有人的論點後，該怎麼做。',
-      `4. **給${user ?? ' CEO '}的問題**：需要決定或釐清的事（如果有）。`,
+      `4. **給${addressed().kind === 'default' ? (user ?? ' CEO ') : ceo('lr')}的問題**：需要決定或釐清的事（如果有）。`,
       '',
       '以上面的回答為準。只有要核對某個具體說法時才打開專案檔案，而且不要修改。',
     ].join('\n'),
@@ -124,25 +141,25 @@ export const zhTW: Prompts = {
 
   lead: (text, roster) =>
     [
-      `[CEO]: ${text}`,
+      `[${userTag('使用者')}]: ${text}`,
       '',
-      'CEO 把這件事交給整個團隊。你是組長：擬定計畫並分配工作。你自己不要修改任何東西，也不要開始執行：負責人會在你回覆後立刻開工。',
-      '如果沒有 CEO 的答覆就無法開始，請提出你的問題，並回傳空的任務清單。',
+      `${ceo('r')}把這件事交給整個團隊。你是組長：擬定計畫並分配工作。你自己不要修改任何東西，也不要開始執行：負責人會在你回覆後立刻開工。`,
+      `如果沒有${ceo('lr')}的答覆就無法開始，請提出你的問題，並回傳空的任務清單。`,
       '',
       planRules(roster),
       '',
-      '回覆：先簡短地向 CEO 說明（12 行以內）做法、誰負責什麼，以及 2–5 條目標的完成標準（你之後會依這些標準檢查結果）。最後放上 team-plan 區塊。',
+      `回覆：先簡短地向${ceo('lr')}說明（12 行以內）做法、誰負責什麼，以及 2–5 條目標的完成標準（你之後會依這些標準檢查結果）。最後放上 team-plan 區塊。`,
     ].join('\n'),
 
   nextPlan: (goal, iteration, roster) =>
     [
-      `CEO 要求繼續朝目標推進：\n"""\n${goal}\n"""`,
+      `${ceo('r')}要求繼續朝目標推進：\n"""\n${goal}\n"""`,
       `這是第 ${iteration} 次迭代。請考量上方負責人的回報與你的檢查結果：哪些完成了、哪些沒成功、還剩什麼。`,
       '規劃下一次迭代：只做能朝目標前進的事。你自己不要修改任何東西。',
       '',
       planRules(roster),
       '',
-      '回覆：先簡短地向 CEO 說明這次迭代要做什麼、由誰做。最後放上 team-plan 區塊。',
+      `回覆：先簡短地向${ceo('lr')}說明這次迭代要做什麼、由誰做。最後放上 team-plan 區塊。`,
     ].join('\n'),
 
   taskBrief: (n, total, lead, title, task, scope) =>
@@ -152,9 +169,9 @@ export const zhTW: Prompts = {
       task,
       '',
       scope ? `你的範圍：${scope}。` : '',
-      '同事們正在同一個資料夾裡平行執行計畫中的其他任務：除非絕對必要，不要修改你範圍以外的檔案（如果不得不改，請在回報中說明）。不要 git commit 或 push：那由 CEO 決定。',
+      `同事們正在同一個資料夾裡平行執行計畫中的其他任務：除非絕對必要，不要修改你範圍以外的檔案（如果不得不改，請在回報中說明）。不要 git commit 或 push：那由${ceo('lr')}決定。`,
       '如果需要同事協助，請寫在回報裡：組長檢查時會納入考量。',
-      '最後附上簡短回報：做了什麼、改了哪些檔案、如何驗證、還剩什麼或哪些事需要 CEO 決定。',
+      `最後附上簡短回報：做了什麼、改了哪些檔案、如何驗證、還剩什麼或哪些事需要${ceo('lr')}決定。`,
     ]
       .filter(Boolean)
       .join('\n'),
@@ -172,17 +189,17 @@ export const zhTW: Prompts = {
 
   report: (goal, iteration, tasks, roster) =>
     [
-      `第 ${iteration} 次迭代已完成。CEO 的目標：\n"""\n${goal}\n"""`,
+      `第 ${iteration} 次迭代已完成。${ceo('r')}的目標：\n"""\n${goal}\n"""`,
       '任務狀態：',
       tasks,
       '負責人的回報在上方的對話中。',
       '',
-      '1. 檢查結果：查看改動內容，有 build 和測試就執行。小的不一致自己修；大的不要重做，寫下來即可。只有 CEO 要求時才 commit。',
-      '2. 向 CEO 回報：做了什麼、由誰做、檢查了什麼、有哪些問題。',
+      `1. 檢查結果：查看改動內容，有 build 和測試就執行。小的不一致自己修；大的不要重做，寫下來即可。只有${ceo('lr')}要求時才 commit。`,
+      `2. 向${ceo('lr')}回報：做了什麼、由誰做、檢查了什麼、有哪些問題。`,
       '3. 對照計畫的完成標準，判斷目標是否達成。沒檢查過就不要宣告達成。',
       roster
         ? [
-            '4. 如果目標尚未達成，而且不需要 CEO 做決定，就規劃下一次迭代：修正、未完成的部分、朝目標的下一步。團隊會在沒有 CEO 參與的情況下繼續。',
+            `4. 如果目標尚未達成，而且不需要${ceo('lr')}做決定，就規劃下一次迭代：修正、未完成的部分、朝目標的下一步。團隊會在沒有${ceo('lr')}參與的情況下繼續。`,
             '',
             planRules(roster),
           ].join('\n')
@@ -192,7 +209,7 @@ export const zhTW: Prompts = {
       '```team-status',
       '{"status": "continue", "reason": "一句話"}',
       '```',
-      'status：done 表示目標達成；continue 表示還需要一次迭代；blocked 表示沒有 CEO 的答覆或決定，團隊就無法繼續（問題寫在回報裡）。',
+      `status：done 表示目標達成；continue 表示還需要一次迭代；blocked 表示沒有${ceo('lr')}的答覆或決定，團隊就無法繼續（問題寫在回報裡）。`,
     ]
       .filter(Boolean)
       .join('\n'),
@@ -210,7 +227,7 @@ export const zhTW: Prompts = {
 
   classifier: (team, recent, task) =>
     [
-      '你是一個 AI agent 團隊的調度員。請評估 CEO 的任務：難度、領域、專案是否需要修改，以及是否需要整個團隊。負責人由系統選擇。',
+      `你是一個 AI agent 團隊的調度員。請評估${ceo('lr')}的任務：難度、領域、專案是否需要修改，以及是否需要整個團隊。負責人由系統選擇。`,
       '',
       '團隊：',
       team,
@@ -223,18 +240,18 @@ export const zhTW: Prompts = {
       '',
       `領域（domain）：${DOMAINS.join(', ')}。`,
       'needsChanges：如果需要修改專案裡的檔案或執行指令，就是 true。',
-      'team：如果工作量大、可以拆給不同專長（例如後端＋前端＋設計），或 CEO 要求在 agent 之間分工或分配角色，就是 true。提問、討論或單一負責人的任務：false。',
+      `team：如果工作量大、可以拆給不同專長（例如後端＋前端＋設計），或${ceo('lr')}要求在 agent 之間分工或分配角色，就是 true。提問、討論或單一負責人的任務：false。`,
       '不要高估難度：訂閱額度有限。',
       '',
       recent ? `最近的對話訊息：\n${recent}\n` : '',
-      `CEO 的任務：\n"""\n${task}\n"""`,
+      `${ceo('r')}的任務：\n"""\n${task}\n"""`,
       '',
       'reason：20 個字以內，用繁體中文，說明任務的本質（不要提到 agent 的名字）。',
     ].join('\n'),
 
   rosterLine: (label, id, strengths, used, models) =>
     `- ${label}（agent: "${id}"）：${strengths}。各難度使用的模型：${models}。訂閱額度已用 ${used}%。`,
-  pinnedModel: (model) => `所有難度都用 ${model}（由 CEO 固定）`,
+  pinnedModel: (model) => `所有難度都用 ${model}（由${ceo('lr')}固定）`,
 
   readonlyClaude: (commands, browser) =>
     `\n\n（唯讀模式：不要修改檔案。shell 指令一次只跑一個，不要用 cd、&& 或 |。允許的指令：${commands}。` +
@@ -266,6 +283,6 @@ function planRules(roster: string): string {
     '{"tasks": [{"id": "t1", "title": "簡短標題", "agent": "codex", "domain": "code", "tier": "standard", "scope": "backend/", "dependsOn": [], "task": "詳細的交辦說明"}]}',
     '```',
     `agent：上面引號中的名稱之一；domain：${DOMAINS.join(', ')}；tier：trivial | standard | hard | critical。不要高估，額度有限。`,
-    'tier 決定使用的模型（見團隊清單）。只有 CEO 指定特定模型時，才在任務裡加上 "model"，例如 "model": "gemini-4-hydrogen-high"。',
+    `tier 決定使用的模型（見團隊清單）。只有${ceo('lr')}指定特定模型時，才在任務裡加上 "model"，例如 "model": "gemini-4-hydrogen-high"。`,
   ].join('\n');
 }

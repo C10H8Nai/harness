@@ -1,6 +1,24 @@
+import { addressed } from '../core/appearance';
 import type { Strings } from './en';
 
 /** Traditional Chinese (Taiwan). Mirrors the shape of `en.ts`. */
+
+/**
+ * The user in Harness's Chinese: CEO until they pick a title, then the title (or their name), else 使用者. `pad` asks
+ * for the space Chinese leaves between Han characters and a Latin word, on the left (l) or the right (r): only a title
+ * that starts or ends with a Latin letter or a digit gets it, so 老闆 sits flush and Project Lead keeps its spaces.
+ */
+export function zhUser(pad: '' | 'l' | 'r' | 'lr' = ''): string {
+  const a = addressed();
+  return zhPad(a.kind === 'default' ? 'CEO' : a.kind === 'named' ? a.text : '使用者', pad);
+}
+
+function zhPad(text: string, pad: string): string {
+  const latin = (c: string | undefined) => !!c && /[\p{Script=Latin}\p{N}]/u.test(c);
+  const chars = [...text];
+  return `${pad.includes('l') && latin(chars[0]) ? ' ' : ''}${text}${pad.includes('r') && latin(chars[chars.length - 1]) ? ' ' : ''}`;
+}
+
 export const zhTW: Strings = {
   dateLocale: 'zh-TW',
   newChat: '新對話',
@@ -68,7 +86,9 @@ export const zhTW: Strings = {
     title: '角色設定',
     hint: '只改 Harness 面板裡的名字和頭像，不會動到各家 CLI 的設定。改完立刻生效。',
     name: '名字（也用來 @ 點名）',
-    userName: '你的名字（agent 會這樣稱呼你）',
+    userName: '你的名字',
+    userTitle: '稱謂',
+    userTitleEmpty: '空白時用你的名字',
     you: '你',
     aliases: '其他叫法',
     addAlias: '新增叫法',
@@ -83,7 +103,8 @@ export const zhTW: Strings = {
       chars: '只能用文字、數字、- 和 _，不然 @ 點不到',
       long: (max) => `最多 ${max} 個字`,
       taken: (who) => `@ 這個名字已經會叫到 ${who}`,
-      reserved: '對話裡「CEO」是你的稱呼，agent 不能用',
+      reserved: (title) => `「${title}」保留給你，agent 不能用`,
+      titleChars: '不能有換行、[、] 或 @',
       yours: '這是你的名字',
     },
     autoModel: '自動',
@@ -199,6 +220,7 @@ export const zhTW: Strings = {
       continue: '還需要一次迭代',
       blocked: '需要 CEO 決定',
     },
+    blockedBy: (who) => (who ? `需要${zhPad(who, 'lr')}決定` : '需要使用者決定'),
     taskStatus: {
       pending: '等待中',
       running: '進行中',
@@ -287,11 +309,13 @@ export const zhTW: Strings = {
     noTaskDone: '這次迭代沒有任何任務成功，團隊已停止。原因見上方訊息。',
     autopilotStopped: (why) => `Autopilot 已停止：${why}`,
     stopIterations: (max) => `已達迭代次數上限（${max}）。按「再迭代一次」可繼續。`,
-    stopQueued: 'CEO 有新訊息，優先處理。',
+    get stopQueued() {
+      return `${zhUser('r')}有新訊息，優先處理。`;
+    },
     stopQuota: '訂閱額度快用完了。',
     stopNoPlan: '組長沒有規劃下一次迭代。請按「再迭代一次」。',
-    handoffLimit: (max, waiting) => `agent 已連續交棒 ${max} 次，接下來由 CEO 決定。等待回覆的有：${waiting}。提及某個 agent 即可繼續。`,
-    handoffDeferred: (waiting) => `交棒延後：CEO 有新訊息。等待回覆的有：${waiting}。`,
+    handoffLimit: (max, waiting) => `agent 已連續交棒 ${max} 次，接下來由${zhUser('lr')}決定。等待回覆的有：${waiting}。提及某個 agent 即可繼續。`,
+    handoffDeferred: (waiting) => `交棒延後：${zhUser('r')}有新訊息。等待回覆的有：${waiting}。`,
     calledBy: (agent, from) => `${agent}（由 ${from} 呼叫）`,
     busy: '（忙碌中）',
     leftOut: '（本頁未參與）',
@@ -307,7 +331,9 @@ export const zhTW: Strings = {
     review: (author) => `審查 ${author} 的回答`,
     reviewOwn: '重新檢查自己的回答',
     fix: (reviewer) => `依 ${reviewer} 的審查修正`,
-    stronger: 'CEO 要求加強重做',
+    get stronger() {
+      return `${zhUser('r')}要求加強重做`;
+    },
     retry: '發生錯誤後重試',
     takeover: (from) => `接替額度用完的 ${from}`,
     debate: '討論回合',

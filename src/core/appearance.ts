@@ -43,7 +43,7 @@ const TITLE_BAD = /[[\]@\r\n]/;
  * What the prompts and Harness's own words call a user with neither a title nor a name, one word per locale.
  * An agent can't take these names while the chat uses them.
  */
-export const USER_FALLBACKS = ['User', 'Пользователь'];
+export const USER_FALLBACKS = ['User', 'Пользователь', '使用者'];
 
 /** Built-in @names; the CEO's names for the agents come on top of them. */
 const BUILT_IN_MENTIONS: Record<string, AgentId | 'all'> = {
