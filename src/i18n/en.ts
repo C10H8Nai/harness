@@ -1,4 +1,11 @@
+import { addressed } from '../core/appearance';
 import type { AgentId, Autonomy, Domain, MessageKind, Mode, Profile, TaskStatus, TeamStatus, Tier } from '../core/types';
+
+/** The user in Harness's own words: "the CEO" until they pick a title; their title or name as it is. */
+function ceo(): string {
+  const a = addressed();
+  return a.kind === 'default' ? 'the CEO' : a.kind === 'named' ? a.text : 'the user';
+}
 
 type Labeled = { label: string; title: string };
 
@@ -68,7 +75,9 @@ export const en = {
     title: 'Team look',
     hint: "Names and pictures change only in this panel; the CLIs and their own settings stay as they are.",
     name: 'Name (also for @)',
-    userName: 'Your name (agents call you this)',
+    userName: 'Your name',
+    userTitle: 'Title',
+    userTitleEmpty: 'Empty: your name is used',
     you: 'You',
     aliases: 'Other names',
     addAlias: 'Add a name',
@@ -83,7 +92,8 @@ export const en = {
       chars: 'Letters, digits, - and _ only, or @ won’t reach it',
       long: (max: number) => `At most ${max} characters`,
       taken: (who: string) => `@ with this name already calls ${who}`,
-      reserved: 'The chat calls you CEO: an agent can’t take that name',
+      reserved: (title: string) => `${title} is kept for you: an agent can’t take that name`,
+      titleChars: 'No line breaks, [, ] or @',
       yours: 'That’s your name',
     },
     autoModel: 'auto',
@@ -167,6 +177,8 @@ export const en = {
       continue: 'Another iteration needed',
       blocked: 'CEO decision needed',
     } as Record<TeamStatus['status'], string>,
+    /** `blocked` for a report written once the user had a title; empty: they had neither a title nor a name. */
+    blockedBy: (who: string) => (who ? `${who}’s decision needed` : 'User decision needed'),
     taskStatus: {
       pending: 'waiting',
       running: 'in progress',
@@ -244,12 +256,14 @@ export const en = {
     noTaskDone: 'No task of the iteration succeeded, so the team stopped. The reasons are in the messages above.',
     autopilotStopped: (why: string) => `Autopilot stopped: ${why}`,
     stopIterations: (max: number) => `the iteration limit (${max}) is reached. Click “Another iteration” to continue.`,
-    stopQueued: 'the CEO has a new message, it goes first.',
+    get stopQueued() {
+      return `${ceo()} has a new message, it goes first.`;
+    },
     stopQuota: 'subscription limits are nearly used up.',
     stopNoPlan: 'the lead didn’t plan the next iteration. Click “Another iteration”.',
     handoffLimit: (max: number, waiting: string) =>
-      `Agents handed the turn to each other ${max} times in a row, so the CEO decides next. Waiting for an answer: ${waiting}. Mention an agent to continue.`,
-    handoffDeferred: (waiting: string) => `Handoff postponed: the CEO has a new message. Waiting for an answer: ${waiting}.`,
+      `Agents handed the turn to each other ${max} times in a row, so ${ceo()} decides next. Waiting for an answer: ${waiting}. Mention an agent to continue.`,
+    handoffDeferred: (waiting: string) => `Handoff postponed: ${ceo()} has a new message. Waiting for an answer: ${waiting}.`,
     calledBy: (agent: string, from: string) => `${agent} (called by ${from})`,
     busy: ' (busy)',
     noHandoff: (agents: string) => `Not handing the turn over: ${agents} unavailable right now.`,
@@ -264,7 +278,9 @@ export const en = {
   reasons: {
     review: (author: string) => `review of ${author}’s answer`,
     fix: (reviewer: string) => `fixes after ${reviewer}’s review`,
-    stronger: 'the CEO asked for a stronger run',
+    get stronger() {
+      return `${ceo()} asked for a stronger run`;
+    },
     retry: 'retry after an error',
     takeover: (from: string) => `instead of ${from}, who ran out of quota`,
     debate: 'discussion round',

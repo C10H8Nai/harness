@@ -152,6 +152,8 @@ export type TaskStatus = 'pending' | 'running' | 'done' | 'error' | 'stopped' | 
 export interface TeamStatus {
   status: 'done' | 'continue' | 'blocked';
   reason: string;
+  /** Who `blocked` waits for, as the chat addressed the user then; missing from before they picked a title (CEO). */
+  who?: string;
 }
 
 /** One assignment from the lead's team plan. */

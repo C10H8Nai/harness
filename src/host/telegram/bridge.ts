@@ -16,7 +16,8 @@ import {
   type ToolPart,
   type ViewState,
 } from '../../core/types';
-import { formatDuration, formatReset, formatTokens, t } from '../../i18n';
+import { prompts } from '../../core/prompts';
+import { formatDuration, formatReset, formatTokens, t, teamStatusLabel } from '../../i18n';
 import type { ToHost } from '../../protocol';
 import { TelegramError, type Keyboard, type TelegramApi, type TgCallback, type TgMessage, type TgUpdate } from './api';
 import { chunkMarkdown, escapeHtml, markdownToHtml, preview } from './format';
@@ -456,7 +457,7 @@ export class TelegramBridge {
         this.sent.set(m.id, { ids: [], sig: '', history: true });
         return;
       }
-      this.push(m.id, [`👤 <b>CEO</b>: ${markdownToHtml(text)}`], { silent: true });
+      this.push(m.id, [`👤 <b>${escapeHtml(prompts().userTag)}</b>: ${markdownToHtml(text)}`], { silent: true });
       return;
     }
     if (m.role === 'system') {
@@ -516,7 +517,7 @@ export class TelegramBridge {
       .filter(Boolean)
       .join(' · ');
     const tail = [
-      m.teamStatus ? `${TEAM_ICONS[m.teamStatus.status]} <b>${ms.teamStatus[m.teamStatus.status]}</b>${m.teamStatus.reason ? ` — ${escapeHtml(m.teamStatus.reason)}` : ''}` : '',
+      m.teamStatus ? `${TEAM_ICONS[m.teamStatus.status]} <b>${escapeHtml(teamStatusLabel(m.teamStatus))}</b>${m.teamStatus.reason ? ` — ${escapeHtml(m.teamStatus.reason)}` : ''}` : '',
       m.status === 'error' ? `❌ ${escapeHtml(m.error || ms.error)}` : '',
       m.status === 'stopped' ? `⏹ ${ms.stopped}` : '',
       stats ? `<i>${stats}</i>` : '',

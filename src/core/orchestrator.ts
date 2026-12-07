@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { formatReset, t } from '../i18n';
-import { agentName, agentTitle, mentionTarget, rosterKey, rosterLine, userName } from './appearance';
+import { addressed, agentName, agentTitle, mentionMatch, rosterKey, rosterLine, userName, userTagAt } from './appearance';
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
 import { prompts } from './prompts';
 import type { Logger } from './proc';
@@ -94,7 +94,11 @@ export function parseMentions(text: string): { agents: AgentId[]; all: boolean }
   for (const m of text.matchAll(/(?<![\p{Lu}\p{Ll}\p{Lt}\p{N}])@([\p{L}\p{N}_-]+)/gu)) {
     // A domain goes on with a dot: `客服@team.example` is an address, not a call to the team.
     if (/^\.[A-Za-z0-9]/.test(text.slice(m.index + m[0].length))) continue;
-    const target = mentionTarget(m[1]);
+    const hit = mentionMatch(m[1]);
+    // The user's whole title reaching past an agent's name (`@Claude Code`, `@小林老師`) calls the user, not the agent.
+    const own = userTagAt(text.slice(m.index + 1));
+    if (own && (!hit || own >= hit.length)) continue;
+    const target = hit?.target;
     if (target === 'all') all = true;
     else if (target) agents.add(target);
   }
@@ -523,7 +527,9 @@ export class Orchestrator {
       return wanted && ok(wanted) ? wanted : this.deps.router.pickAgent({ domain }, { ...ctx, busy: new Set() });
     });
     const status = parseStatus(raw);
-    if (status) msg.teamStatus = status;
+    const a = addressed();
+    // The badge keeps how the user was addressed when it was written: a title picked later doesn't rewrite old reports.
+    if (status) msg.teamStatus = a.kind === 'default' ? status : { ...status, who: a.kind === 'named' ? a.text : '' };
     for (const p of msg.parts) if (p.type === 'text') p.text = stripPlanBlock(p.text);
     if (tasks?.length) msg.plan = tasks;
     else if (!tasks && raw.includes('```team-plan')) this.notice(t().notices.planUnparsed(msg.kind === 'plan'), msg.id);
@@ -775,8 +781,9 @@ export class Orchestrator {
       for (let attempt = 0; attempt < 2; attempt++) {
         const context = o.ephemeral ? '' : this.contextFor(route.agent, session?.seen ?? -1, o.contextUntil, o.excludeIds ?? []);
         // The brief only reaches new sessions: one that began under other names hears the new ones once.
-        const names = rosterKey();
-        const renamed = session && (session.names ?? rosterKey({})) !== names ? prompts().namesChanged(rosterLine()) : '';
+        const tag = prompts().userTag;
+        const names = rosterKey(undefined, tag);
+        const renamed = session && (session.names ?? rosterKey({})) !== names ? prompts().namesChanged(rosterLine(tag)) : '';
         const head = [renamed, context].filter(Boolean).join('\n\n');
         const prompt = head ? `${head}\n\n---\n\n${o.task}` : o.task;
         const outcome = await this.deps.adapters[route.agent].run(
@@ -953,7 +960,7 @@ export class Orchestrator {
     const recent = this.conversation.messages
       .slice(Math.max(0, beforeIdx - 4), beforeIdx)
       .filter((m) => m.status === 'done' && m.role !== 'system')
-      .map((m) => `[${m.role === 'user' ? 'CEO' : agentName(m.agent!)}]: ${truncate(messageText(m).replace(/\s+/g, ' '), 300)}`)
+      .map((m) => `[${m.role === 'user' ? prompts().userTag : agentName(m.agent!)}]: ${truncate(messageText(m).replace(/\s+/g, ' '), 300)}`)
       .join('\n');
     return {
       available: this.deps.available(),
@@ -1022,7 +1029,7 @@ export function teamBrief(agent: AgentId, cwd: string): string {
 }
 
 function ceoTask(text: string, parallel: boolean): string {
-  return `[CEO]: ${text}${parallel ? prompts().parallelNote : ''}`;
+  return `[${prompts().userTag}]: ${text}${parallel ? prompts().parallelNote : ''}`;
 }
 
 function handoffTask(from: ChatMessage[]): string {
@@ -1093,7 +1100,7 @@ function formatForContext(m: ChatMessage): string {
   const label = agentName(m.agent!);
   const who =
     m.role === 'user'
-      ? 'CEO'
+      ? prompts().userTag
       : m.kind === 'synthesis'
         ? c.synthesis(label)
         : m.kind === 'plan'

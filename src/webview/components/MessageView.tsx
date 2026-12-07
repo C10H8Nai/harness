@@ -13,7 +13,7 @@ import {
   type ToolPart,
   messageText,
 } from '../../core/types';
-import { t } from '../../i18n';
+import { t, teamStatusLabel } from '../../i18n';
 import { cx, formatDuration, formatTokens, isFileTool, toolIcon } from '../util';
 import { post } from '../vscode';
 import { AvatarFace } from './Looks';
@@ -116,7 +116,7 @@ function AgentMessage({ message: m, busy, canReview, outOfQuota }: Props) {
         {m.teamStatus && (
           <div className={cx('team-status', m.teamStatus.status)}>
             <i className={`codicon codicon-${TEAM_STATUS_ICONS[m.teamStatus.status]}`} />
-            <b>{s.teamStatus[m.teamStatus.status]}</b>
+            <b>{teamStatusLabel(m.teamStatus)}</b>
             {m.teamStatus.reason && <span>— {m.teamStatus.reason}</span>}
           </div>
         )}

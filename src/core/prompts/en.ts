@@ -1,4 +1,16 @@
+import { addressed, userTag } from '../appearance';
 import { DOMAINS, type AgentId, type TaskStatus } from '../types';
+
+/**
+ * The user in these prompts: "the CEO" until they pick a title, then the title (or their name) as a name. Read at
+ * the moment a prompt is built, so a new title applies from the next run on.
+ */
+function ceo(capital = false): string {
+  const a = addressed();
+  if (a.kind === 'named') return a.text;
+  return `${capital ? 'The' : 'the'} ${a.kind === 'default' ? 'CEO' : 'user'}`;
+}
+const ceos = (capital = false) => `${ceo(capital)}'s`;
 
 /** Agent instructions. Callers format the data (quotes, lists); these are the words around it. `ru.ts` mirrors this shape. */
 export const en = {
@@ -11,20 +23,28 @@ export const en = {
 
   teamBrief: (self: string, others: string, cwd: string, user?: string) =>
     [
-      `You are ${self}, a member of a team of AI agents working on the user's project. The user is the CEO${user ? `, ${user}` : ''}: they set tasks and make decisions.`,
-      `Your colleagues: ${others}. Their messages reach you tagged like [Codex]: …, the CEO's messages as [CEO]: ….`,
+      `You are ${self}, a member of a team of AI agents working on the user's project. ${
+        addressed().kind === 'none' ? 'The user sets tasks and makes decisions.' : `The user is ${ceo()}${user && user !== ceo() ? `, ${user}` : ''}: they set tasks and make decisions.`
+      }`,
+      `Your colleagues: ${others}. Their messages reach you tagged like [Codex]: …, ${ceos()} messages as [${userTag('User')}]: ….`,
       'Rules:',
-      "- Reply in the CEO's language, to the point, in markdown.",
+      `- Reply in ${ceos()} language, to the point, in markdown.`,
       '- When referring to files, write the path from the project root in backticks, e.g. `src/app.ts:42`.',
-      '- If the task is unclear or a change is risky, briefly check with the CEO before making large edits.',
+      `- If the task is unclear or a change is risky, briefly check with ${ceo()} before making large edits.`,
       "- Don't repeat what colleagues said: build on their answers and argue on substance.",
       '- If you need a colleague right now (to answer, to check, to do their part), address them with @: @claude, @codex, @gemini or @all. They get your message and reply next. When you merely refer to a colleague, write the name without @. In brainstorms and in tasks from the lead\'s plan, @ doesn\'t pass the turn: the system sets the order there.',
       "- If your part needs the result of a colleague who is still working, don't wait for it in the background: say so and end your reply. Once you finish what colleagues are waiting for, call them with @.",
-      "- You run inside Harness (a VS Code extension). Harness picks each run's model and effort by the task's complexity (the `harness.models` setting); the CEO can pin a model to an agent by clicking the agent's card at the top of the chat, or with /model in Telegram. You can't switch models yourself, and the CLIs' own settings (`/model` etc.) don't apply here: if the CEO asks for another model, point them to the card. The lead can set a model for one task in the plan.",
+      `- You run inside Harness (a VS Code extension). Harness picks each run's model and effort by the task's complexity (the \`harness.models\` setting); ${ceo()} can pin a model to an agent by clicking the agent's card at the top of the chat, or with /model in Telegram. You can't switch models yourself, and the CLIs' own settings (\`/model\` etc.) don't apply here: if ${ceo()} asks for another model, point them to the card. The lead can set a model for one task in the plan.`,
       `- Project working folder: ${cwd}`,
     ].join('\n'),
 
-  parallelNote: '\n(The CEO addressed this message to several agents: they reply in parallel.)',
+  get parallelNote() {
+    return `\n(${ceo(true)} addressed this message to several agents: they reply in parallel.)`;
+  },
+  /** The user's `[tag]` in the chat: CEO, their title, their name, or this word. */
+  get userTag() {
+    return userTag('User');
+  },
   namesChanged: (roster: string) =>
     `(Names in this chat have changed. Now: ${roster}. Colleagues' messages are tagged with these names, and any of these @names reaches that colleague.)`,
 
@@ -37,7 +57,7 @@ export const en = {
 
   review: (author: string, question: string | undefined, answer: string, tools: string) =>
     [
-      `The CEO asks you to review the work of your colleague ${author}.`,
+      `${ceo(true)} asks you to review the work of your colleague ${author}.`,
       question ? `The task they worked on:\n"""\n${question}\n"""` : '',
       `${author}'s answer:\n"""\n${answer}\n"""`,
       tools ? `Their actions:\n${tools}` : '',
@@ -56,7 +76,9 @@ export const en = {
       'Fix what you agree with. If you disagree with a remark, briefly explain why. At the end, list what you changed.',
     ].join('\n'),
 
-  stronger: 'The CEO asks you to redo this task more thoroughly and in more depth (you now have a stronger model and more reasoning).',
+  get stronger() {
+    return `${ceo(true)} asks you to redo this task more thoroughly and in more depth (you now have a stronger model and more reasoning).`;
+  },
   retry: 'The previous attempt failed with an error. Do the task again.',
   takeover: (from: string) =>
     `${from} started this task but ran out of its subscription quota. It may have done part of the work: check the current state (git status / git diff, the files involved), then finish the task.`,
@@ -64,14 +86,14 @@ export const en = {
 
   debate: (question: string) =>
     [
-      `Discussion round on the CEO's question:\n"""\n${question}\n"""`,
+      `Discussion round on ${ceos()} question:\n"""\n${question}\n"""`,
       "Above are your colleagues' answers and the moderator's summary. Assess them critically: what you agree with, what you don't and why, what was missed.",
       "Then give an updated recommendation. If you fully agree with someone, say so without repeating their arguments. Up to ~250 words. Don't change any files.",
     ].join('\n'),
 
   brainstorm: (text: string) =>
     [
-      'Brainstorm mode: the CEO asks the whole team. Colleagues answer in parallel, so give your own independent view.',
+      `Brainstorm mode: ${ceo()} asks the whole team. Colleagues answer in parallel, so give your own independent view.`,
       `"""\n${text}\n"""`,
       'Structure: the key idea or approach; 2–4 options or arguments; risks; your recommendation. Be specific, up to ~300 words.',
       'You may read the project files but not change them.',
@@ -79,42 +101,42 @@ export const en = {
 
   synthesis: (question: string, answers: string, user?: string) =>
     [
-      "You are the moderator of a team brainstorm. The CEO's question:",
+      `You are the moderator of a team brainstorm. ${ceos(true)} question:`,
       `"""\n${question}\n"""`,
       '',
       "Participants' answers:",
       answers,
       '',
-      'Sum them up for the CEO, briefly and without retelling the answers in full:',
+      `Sum them up for ${ceo()}, briefly and without retelling the answers in full:`,
       '1. **Consensus**: what the participants agree on.',
       '2. **Disagreements**: where views diverged, who proposes what and why.',
       "3. **Recommendation**: what to do, weighing everyone's arguments.",
-      `4. **Questions for ${user ?? 'the CEO'}**: what needs a decision or clarification (if anything).`,
+      `4. **Questions for ${addressed().kind === 'default' ? (user ?? ceo()) : ceo()}**: what needs a decision or clarification (if anything).`,
     ].join('\n'),
 
   newMessages: 'New messages in the team chat since your last reply:',
 
   lead: (text: string, roster: string) =>
     [
-      `[CEO]: ${text}`,
+      `[${userTag('User')}]: ${text}`,
       '',
-      "The CEO gave this to the whole team. You are the lead: make a plan and split the work. Don't change anything yourself and don't start executing: the assignees start right after your reply.",
-      "If work can't start without the CEO's answer, ask your questions and return an empty task list.",
+      `${ceo(true)} gave this to the whole team. You are the lead: make a plan and split the work. Don't change anything yourself and don't start executing: the assignees start right after your reply.`,
+      `If work can't start without ${ceos()} answer, ask your questions and return an empty task list.`,
       '',
       planRules(roster),
       '',
-      'Reply: first, briefly for the CEO (up to 12 lines), the approach, who is responsible for what, and 2–5 done criteria for the goal (you will check the result against them). At the very end, the team-plan block.',
+      `Reply: first, briefly for ${ceo()} (up to 12 lines), the approach, who is responsible for what, and 2–5 done criteria for the goal (you will check the result against them). At the very end, the team-plan block.`,
     ].join('\n'),
 
   nextPlan: (goal: string, iteration: number, roster: string) =>
     [
-      `The CEO asks to keep working toward the goal:\n"""\n${goal}\n"""`,
+      `${ceo(true)} asks to keep working toward the goal:\n"""\n${goal}\n"""`,
       `This is iteration ${iteration}. Take into account the assignees' reports and your check above: what's done, what didn't work, what remains.`,
       "Plan the next iteration: only what moves toward the goal. Don't change anything yourself.",
       '',
       planRules(roster),
       '',
-      'Reply: first, briefly for the CEO, what we do in this iteration and who does it. At the very end, the team-plan block.',
+      `Reply: first, briefly for ${ceo()}, what we do in this iteration and who does it. At the very end, the team-plan block.`,
     ].join('\n'),
 
   taskBrief: (n: number, total: number, lead: string, title: string, task: string, scope?: string) =>
@@ -124,9 +146,9 @@ export const en = {
       task,
       '',
       scope ? `Your scope: ${scope}.` : '',
-      "Colleagues are doing other tasks of the plan in parallel in the same folder: don't change files outside your scope unless absolutely necessary (if you had to, say so in your report). Don't git commit or push: that's the CEO's call.",
+      `Colleagues are doing other tasks of the plan in parallel in the same folder: don't change files outside your scope unless absolutely necessary (if you had to, say so in your report). Don't git commit or push: that's ${ceos()} call.`,
       'If you need a colleague\'s help, say so in your report: the lead will take it into account during the check.',
-      'At the end, a short report: what was done, which files changed, how to verify, what remains or needs the CEO\'s decision.',
+      `At the end, a short report: what was done, which files changed, how to verify, what remains or needs ${ceos()} decision.`,
     ]
       .filter(Boolean)
       .join('\n'),
@@ -144,17 +166,17 @@ export const en = {
 
   report: (goal: string, iteration: number, tasks: string, roster?: string) =>
     [
-      `Iteration ${iteration} is complete. The CEO's goal:\n"""\n${goal}\n"""`,
+      `Iteration ${iteration} is complete. ${ceos(true)} goal:\n"""\n${goal}\n"""`,
       'Task statuses:',
       tasks,
       "The assignees' reports are above in the chat.",
       '',
-      "1. Check the result: look at the changes, run the build and the tests if there are any. Fix small inconsistencies yourself; don't redo big ones, describe them. Commit only if the CEO asked for it.",
-      '2. Report for the CEO: what was done and by whom, what was checked, problems.',
+      `1. Check the result: look at the changes, run the build and the tests if there are any. Fix small inconsistencies yourself; don't redo big ones, describe them. Commit only if ${ceo()} asked for it.`,
+      `2. Report for ${ceo()}: what was done and by whom, what was checked, problems.`,
       "3. Judge against the plan's done criteria whether the goal is reached. Don't declare it reached until you've checked.",
       roster
         ? [
-            "4. If the goal isn't reached and no CEO decision is needed, plan the next iteration: fixes, unfinished parts, the next step toward the goal. The team will continue without the CEO.",
+            `4. If the goal isn't reached and no ${addressed().kind === 'default' ? 'CEO decision' : `decision from ${ceo()}`} is needed, plan the next iteration: fixes, unfinished parts, the next step toward the goal. The team will continue without ${ceo()}.`,
             '',
             planRules(roster),
           ].join('\n')
@@ -164,7 +186,7 @@ export const en = {
       '```team-status',
       '{"status": "continue", "reason": "one sentence"}',
       '```',
-      "status: done means the goal is reached; continue means another iteration is needed; blocked means the team can't go on without the CEO's answer or decision (questions go in the report).",
+      `status: done means the goal is reached; continue means another iteration is needed; blocked means the team can't go on without ${ceos()} answer or decision (questions go in the report).`,
     ]
       .filter(Boolean)
       .join('\n'),
@@ -182,7 +204,7 @@ export const en = {
 
   classifier: (team: string, recent: string, task: string) =>
     [
-      'You are the dispatcher of a team of AI agents. Assess the CEO\'s task: complexity, area, whether the project needs changes, and whether the whole team is needed. The system will choose the assignee.',
+      `You are the dispatcher of a team of AI agents. Assess ${ceos()} task: complexity, area, whether the project needs changes, and whether the whole team is needed. The system will choose the assignee.`,
       '',
       'Team:',
       team,
@@ -195,18 +217,18 @@ export const en = {
       '',
       `Areas (domain): ${DOMAINS.join(', ')}.`,
       'needsChanges: true if files need to change or commands need to run in the project.',
-      'team: true if the work is large and splits into parts for different specialists (e.g. backend + frontend + design), or the CEO asks to divide the work or roles among the agents. A question, a discussion or a task for one assignee: false.',
+      `team: true if the work is large and splits into parts for different specialists (e.g. backend + frontend + design), or ${ceo()} asks to divide the work or roles among the agents. A question, a discussion or a task for one assignee: false.`,
       "Don't overrate complexity: subscription limits are finite.",
       '',
       recent ? `Recent chat messages:\n${recent}\n` : '',
-      `The CEO's task:\n"""\n${task}\n"""`,
+      `${ceos(true)} task:\n"""\n${task}\n"""`,
       '',
       "reason: up to 12 words, in English, about the essence of the task (don't name agents).",
     ].join('\n'),
 
   rosterLine: (label: string, id: string, strengths: string, used: number, models: string) =>
     `- ${label} (agent: "${id}"): ${strengths} Models by tier: ${models}. Subscription limit used: ${used}%.`,
-  pinnedModel: (model: string) => `${model} for every tier (pinned by the CEO)`,
+  pinnedModel: (model: string) => `${model} for every tier (pinned by ${ceo()})`,
 
   /** Appended to Claude's prompt in read-only mode: its allowlist only matches plain commands. */
   readonlyClaude: (commands: string, browser: boolean) =>
@@ -242,6 +264,6 @@ function planRules(roster: string): string {
     '{"tasks": [{"id": "t1", "title": "Short title", "agent": "codex", "domain": "code", "tier": "standard", "scope": "backend/", "dependsOn": [], "task": "Detailed brief"}]}',
     '```',
     `agent: one of the quoted names above; domain: ${DOMAINS.join(', ')}; tier: trivial | standard | hard | critical. Don't overrate it, limits are finite.`,
-    'The tier picks the model (see the team list). Add "model" to a task only when the CEO asked for a specific model, e.g. "model": "gemini-3.8-flash-high".',
+    `The tier picks the model (see the team list). Add "model" to a task only when ${ceo()} asked for a specific model, e.g. "model": "gemini-3.8-flash-high".`,
   ].join('\n');
 }

@@ -1,3 +1,4 @@
+import type { TeamStatus } from '../core/types';
 import { en, type Strings } from './en';
 import { ru } from './ru';
 
@@ -47,4 +48,10 @@ export function formatDuration(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
   if (s < 60) return t().time.seconds(s);
   return t().time.minutes(Math.floor(s / 60), s % 60);
+}
+
+/** The badge on a lead's report. `blocked` names whom it waits for as the chat addressed the user when it was written. */
+export function teamStatusLabel(status: TeamStatus): string {
+  const s = t().message;
+  return status.status === 'blocked' && status.who !== undefined ? s.blockedBy(status.who) : s.teamStatus[status.status];
 }

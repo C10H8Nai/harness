@@ -216,6 +216,12 @@ test('telegram bridge: link a chat with a one-time code, then watch and steer th
     tg.say('/new');
     await until(() => texts().slice(before).includes('🆕 Новый чат'), 'new chat announced');
     await until(() => last()?.conversation.messages.length === 0, 'the views show the new chat');
+
+    // With a title, the phone shows it instead of CEO, escaped for Telegram's HTML.
+    webview.send({ type: 'look', agent: 'user', change: { title: 'R&D <Lead>' } });
+    await until(() => last()?.looks?.user?.title === 'R&D <Lead>' || undefined, 'title saved');
+    webview.send({ type: 'send', text: '@claude ещё раз', prefs: last()!.prefs });
+    await until(() => texts().includes('👤 <b>R&amp;D &lt;Lead&gt;</b>: @claude ещё раз') || undefined, 'mirrored under the title');
   } finally {
     for (const d of context.subscriptions) d.dispose?.();
     await tg.close();

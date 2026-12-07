@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
+import { setLooks } from '../core/appearance';
 import type { ViewState } from '../core/types';
 import { activate } from '../extension';
 import * as vscode from './vscode-mock';
@@ -266,6 +267,9 @@ test('autopilot: the team keeps iterating until the lead says the goal is reache
   try {
     webview.send({ type: 'ready' });
     await until(() => (last()?.agents.every((a) => a.installed) ? last() : undefined), 'agents detected');
+    // The user goes by a title: the reports keep the one they had when written.
+    webview.send({ type: 'look', agent: 'user', change: { title: '老闆' } });
+    await until(() => last()?.looks?.user?.title === '老闆' || undefined, 'title saved');
     webview.send({ type: 'send', text: 'Сделайте API и макеты', prefs: TEAM_PREFS });
     const s = await until(() => {
       const st = last();
@@ -287,6 +291,7 @@ test('autopilot: the team keeps iterating until the lead says the goal is reache
     );
     const [first, second] = msgs.filter((m) => m.kind === 'report');
     assert.equal(first.teamStatus?.status, 'continue');
+    assert.equal(first.teamStatus?.who, '老闆');
     assert.deepEqual(first.plan?.map((t) => [t.id, t.status]), [['b1', 'done']]);
     assert.ok(!first.parts.some((p: any) => p.type === 'text' && p.text.includes('```team-')), 'blocks are hidden');
     assert.ok(msgs[5].subtitle?.startsWith('итерация 2 · 1/1'));
@@ -295,6 +300,7 @@ test('autopilot: the team keeps iterating until the lead says the goal is reache
     assert.ok(msgs.slice(1).every((m) => m.goal === msgs[0].id));
     assert.ok(!s.conversation.messages.some((m) => m.role === 'system'), 'no stop notices');
   } finally {
+    setLooks({});
     dispose();
   }
 });

@@ -1,4 +1,16 @@
+import { addressed } from '../core/appearance';
 import type { Strings } from './en';
+
+/**
+ * The user in Harness's own words: CEO until they pick a title. CEO doesn't decline; a title or a name would, so in
+ * the genitive it follows «пользователя» in quotes, as written.
+ */
+function ceo(form: 'nom' | 'gen' = 'nom'): string {
+  const a = addressed();
+  if (a.kind === 'default') return 'CEO';
+  const word = form === 'gen' ? 'пользователя' : 'пользователь';
+  return a.kind === 'named' ? (form === 'nom' ? a.text : `${word} «${a.text}»`) : word;
+}
 
 export const ru: Strings = {
   dateLocale: 'ru-RU',
@@ -64,7 +76,9 @@ export const ru: Strings = {
     title: 'Облик команды',
     hint: 'Имена и картинки меняются только в этой панели; CLI и их собственные настройки остаются как есть.',
     name: 'Имя (и для @)',
-    userName: 'Ваше имя (так к вам обращаются агенты)',
+    userName: 'Ваше имя',
+    userTitle: 'Обращение',
+    userTitleEmpty: 'Пусто — используется ваше имя',
     you: 'Вы',
     aliases: 'Другие имена',
     addAlias: 'Добавить имя',
@@ -79,7 +93,8 @@ export const ru: Strings = {
       chars: 'Только буквы, цифры, - и _, иначе @ не сработает',
       long: (max) => `Не больше ${max} символов`,
       taken: (who) => `@ с этим именем уже зовёт ${who}`,
-      reserved: 'В чате так зовут вас (CEO): агенту это имя нельзя',
+      reserved: (title) => `${title} закреплено за вами: агенту это имя нельзя`,
+      titleChars: 'Без переносов строк, [, ] и @',
       yours: 'Это ваше имя',
     },
     autoModel: 'авто',
@@ -162,6 +177,7 @@ export const ru: Strings = {
       continue: 'Нужна ещё итерация',
       blocked: 'Нужно решение CEO',
     },
+    blockedBy: (who) => (who ? `Нужно решение пользователя «${who}»` : 'Нужно решение пользователя'),
     taskStatus: {
       pending: 'ждёт очереди',
       running: 'в работе',
@@ -239,12 +255,14 @@ export const ru: Strings = {
     noTaskDone: 'Ни одна задача итерации не выполнена — команда остановилась. Причины — в сообщениях выше.',
     autopilotStopped: (why) => `Автопилот остановлен: ${why}`,
     stopIterations: (max) => `достигнут лимит итераций (${max}). Нажмите «Ещё итерация», чтобы продолжить.`,
-    stopQueued: 'у CEO новое сообщение — сначала оно.',
+    get stopQueued() {
+      return `у ${ceo('gen')} новое сообщение — сначала оно.`;
+    },
     stopQuota: 'лимиты подписок почти исчерпаны.',
     stopNoPlan: 'лид не дал план следующей итерации. Нажмите «Ещё итерация».',
     handoffLimit: (max, waiting) =>
-      `Агенты передали ход друг другу ${max} раз подряд — дальше решает CEO. Ждут ответа: ${waiting}. Упомяните агента, чтобы продолжить.`,
-    handoffDeferred: (waiting) => `Передача хода отложена: у CEO новое сообщение. Ждут ответа: ${waiting}.`,
+      `Агенты передали ход друг другу ${max} раз подряд — дальше решает ${ceo()}. Ждут ответа: ${waiting}. Упомяните агента, чтобы продолжить.`,
+    handoffDeferred: (waiting) => `Передача хода отложена: у ${ceo('gen')} новое сообщение. Ждут ответа: ${waiting}.`,
     calledBy: (agent, from) => `${agent} (зовёт ${from})`,
     busy: ' (занят)',
     noHandoff: (agents) => `Не передаю ход: ${agents} — недоступны сейчас.`,
@@ -258,7 +276,9 @@ export const ru: Strings = {
   reasons: {
     review: (author) => `ревью ответа ${author}`,
     fix: (reviewer) => `исправления по ревью ${reviewer}`,
-    stronger: 'CEO попросил сильнее',
+    get stronger() {
+      return `${ceo()} попросил сильнее`;
+    },
     retry: 'повтор после ошибки',
     takeover: (from) => `вместо ${from}: у него кончился лимит`,
     debate: 'раунд обсуждения',
