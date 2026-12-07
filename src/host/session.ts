@@ -81,9 +81,15 @@ export class ChatSession {
       case 'stop':
         this.queue.length = 0;
         return this.orch.stop();
-      case 'unqueue':
-        this.queue.splice(m.index, 1);
+      case 'unqueue': {
+        // Taken back (P01S04 D9): its text goes to the input like a message sent ahead (D7 b). By ID, since the queue
+        // may have moved on since the click.
+        const item = this.queue.find((q) => q.id === m.id);
+        if (!item) return;
+        this.queue.splice(this.queue.indexOf(item), 1);
+        this.orch.giveBackQueued(item.id, item.text);
         return this.changed();
+      }
       case 'sendQueued': {
         // Gone from the queue meanwhile: nothing to do.
         const item = this.queue.find((q) => q.id === m.id);

@@ -443,6 +443,11 @@ export class Orchestrator {
     return how;
   }
 
+  /** A queued message taken back (P01S04 D9): its text waits in the chat for the input, like one sent ahead (D7 b). */
+  giveBackQueued(id: string, text: string): void {
+    this.giveBack(this.conversation, [{ id, text, createdAt: Date.now() }]);
+  }
+
   /** Text taken back, for the input, in the order it went back. */
   get returned(): { id: string; text: string }[] {
     return (this.conversation.followups ?? []).filter((f) => f.back).map(({ id, text }) => ({ id, text }));

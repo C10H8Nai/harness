@@ -19,7 +19,7 @@ export type ToHost =
   | { type: 'rerun'; id: string; stronger: boolean; phone?: boolean }
   | { type: 'debate'; round: string; phone?: boolean }
   | { type: 'continueTeam'; id: string; phone?: boolean }
-  | { type: 'unqueue'; index: number }
+  | { type: 'unqueue'; id: string }
   /** Brainstorm mode's access picker writes the `harness.brainstorm.autonomy` setting. */
   | { type: 'discussionAutonomy'; autonomy: Autonomy }
   /** A queued message sent ahead after all (P01S04 D5): same rules as "Send ahead". */

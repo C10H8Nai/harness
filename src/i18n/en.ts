@@ -154,7 +154,7 @@ export const en = {
     } as Record<Autonomy, Labeled>,
     mentionAll: 'All',
     mentionAllHint: 'brainstorm with the whole team',
-    unqueue: 'Remove from the queue',
+    unqueue: 'Take it back to the input',
     detach: 'Remove the attachment',
     /** The agents' current @names, so the hint follows their names. */
     autoPlaceholder: (mentions: string[]) => `A task for the team. ${mentions.join(', ')} to address one directly`,
