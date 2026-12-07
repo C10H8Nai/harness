@@ -23,16 +23,36 @@ export function panelMemory(conversationId: string, hasMessages: boolean, prefs?
 
 /**
  * The memory VS Code passed back: anything else in the state (the draft…) is ignored, malformed values too. A malformed
- * pick of agents only drops that pick: the chat keeps its other prefs and works with everyone.
+ * pick of agents only drops that pick: the chat keeps its other prefs and works with everyone. A member removed from
+ * the settings only drops what named it (P01S10): its pinned model, its roles, its place in the pick.
  */
 export function readPanelMemory(state: unknown): PanelMemory {
   if (!state || typeof state !== 'object') return {};
   const { conversationId, newChat, prefs: saved } = state as Record<string, unknown>;
-  const prefs = saved && typeof saved === 'object' ? withValidRoles(withValidReviewer(withValidMembers(saved as Partial<Prefs>))) : saved;
+  const prefs = saved && typeof saved === 'object' ? withValidPrefs(saved as Partial<Prefs>) : saved;
   return {
     ...(typeof conversationId === 'string' && conversationId ? { conversationId } : {}),
     ...(validPrefs(prefs) && { prefs }),
     ...(newChat === true ? { newChat: true } : {}),
+  };
+}
+
+/**
+ * Prefs with every part that names an agent checked against the roster: the pick, the reviewer, the roles, the pinned
+ * models and efforts. What names a removed member goes; the rest stays. Tabs, the sidebar and new chats all use it.
+ */
+export function withValidPrefs<T extends Partial<Prefs>>(prefs: T): T {
+  return withValidRoles(withValidReviewer(withValidMembers(withKnownPins(prefs))));
+}
+
+/** Prefs without pinned models or efforts of agents no longer in the roster; a malformed map stays for `validPrefs`. */
+function withKnownPins<T extends Partial<Prefs>>(prefs: T): T {
+  const known = (map: unknown) =>
+    map && typeof map === 'object' && !Array.isArray(map) ? Object.fromEntries(Object.entries(map).filter(([id]) => AGENT_IDS.includes(id))) : map;
+  return {
+    ...prefs,
+    ...(prefs.models !== undefined && { models: known(prefs.models) }),
+    ...(prefs.efforts !== undefined && { efforts: known(prefs.efforts) }),
   };
 }
 

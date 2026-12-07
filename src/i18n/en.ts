@@ -288,6 +288,7 @@ export const en = {
 
   notices: {
     noAgents: 'No agents available. Check that the CLIs are installed and enabled in the Harness settings.',
+    membersGone: 'The members picked for this chat were removed from the settings. Pick its members again.',
     routerNoAgents: 'No agents available: check the CLI installation and the Harness settings.',
     unavailable: (agents: string) => `Unavailable: ${agents}, skipping.`,
     notMember: (agents: string) => `Not taking part in this chat: ${agents}. Add them in the Members menu under the input.`,

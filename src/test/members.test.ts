@@ -5,12 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { chatMembers, pickMembers, toggleMember, usable, validMembers, withMembers, withValidMembers } from '../core/members';
+import { setLooks } from '../core/appearance';
+import { mentionTaken, parseMentions } from '../core/orchestrator';
 import { panelMemory, readPanelMemory } from '../core/restore';
+import { registerMembers } from '../core/roster';
 import { Router } from '../core/router';
 import { AGENT_IDS, messageText, type AgentAdapter, type AgentId, type AgentView, type Prefs, type ViewState } from '../core/types';
 import { ChatSession } from '../host/session';
 import { startHost, until } from './session-host';
-import { fakeWebview, mock } from './vscode-mock';
+import { fakeWebview, memento, mock } from './vscode-mock';
 
 process.env.CODEX_HOME = mkdtempSync(join(tmpdir(), 'harness-members-'));
 const pkg = require('../../package.json');
@@ -21,16 +24,17 @@ const view = (id: AgentId, more: Partial<AgentView> = {}): AgentView => ({ id, l
 
 test('members: a malformed pick is dropped on load, the other prefs stay', () => {
   assert.deepEqual(withValidMembers(PREFS), PREFS, 'prefs saved before members existed');
-  for (const agents of [[], ['claude', 'claude'], ['claude', 'grok'], 'claude', null]) {
+  for (const agents of [['claude', 'claude'], 'claude', null]) {
     assert.deepEqual(withValidMembers({ ...PREFS, autonomy: 'full', agents } as unknown as Prefs), { ...PREFS, autonomy: 'full' }, JSON.stringify(agents));
   }
   assert.deepEqual(withValidMembers({ ...PREFS, agents: ['codex', 'claude'] }).agents, ['codex', 'claude']);
+  assert.deepEqual(withValidMembers({ ...PREFS, agents: ['claude', 'grok'] }).agents, ['claude'], 'a member no longer in the roster drops out');
   assert.ok(validMembers(['gemini']));
   assert.ok(!validMembers(['gemini', 'gemini']));
 
   const memory = panelMemory('c1', true, { ...PREFS, agents: ['claude', 'codex'] });
   assert.deepEqual(readPanelMemory(memory).prefs?.agents, ['claude', 'codex']);
-  assert.deepEqual(readPanelMemory({ ...memory, prefs: { ...PREFS, autonomy: 'full', agents: [] } }).prefs, { ...PREFS, autonomy: 'full' });
+  assert.deepEqual(readPanelMemory({ ...memory, prefs: { ...PREFS, autonomy: 'full', agents: [] } }).prefs, { ...PREFS, autonomy: 'full', agents: [] }, 'a chat whose members were all removed stays without members');
   assert.deepEqual(readPanelMemory({ ...memory, prefs: { ...PREFS, agents: ['codex', 'codex'] } }).prefs, PREFS);
   assert.equal(readPanelMemory({ ...memory, prefs: { ...PREFS, mode: 'solo', agents: ['codex'] } }).prefs, undefined, 'other bad prefs still drop the prefs');
 });
@@ -59,6 +63,37 @@ test('members: ticking keeps one usable member; agents off in the settings or no
   assert.deepEqual(chatMembers(['claude', 'gemini'], {}), ['claude', 'gemini']);
 });
 
+test('members: the user\'s members join the roster; disabled they keep a chat\'s picks, removed only theirs go (P01S10)', (t) => {
+  t.after(() => registerMembers([]));
+  // The built-in @names and the looks (the user's title, an agent's alias) are taken; the core test covers the rest.
+  setLooks({ user: { title: 'Boss' }, codex: { aliases: ['pilot'] } });
+  t.after(() => setLooks({}));
+  const problems = registerMembers([
+    { id: 'LocalQwen', label: 'Qwen' },
+    { id: 'all', label: 'Everyone' },
+    { id: 'boss', label: 'Boss' },
+    { id: 'pilot', label: 'Pilot' },
+    { id: 'oc1', label: 'Boss' },
+  ], mentionTaken);
+  assert.deepEqual(problems, [{ id: 'all', kind: 'taken' }, { id: 'boss', kind: 'taken' }, { id: 'pilot', kind: 'taken' }, { id: 'oc1', kind: 'label' }]);
+  assert.deepEqual(AGENT_IDS, ['claude', 'codex', 'gemini', 'localqwen']);
+  assert.deepEqual(parseMentions('@Qwen and @localqwen, @pilot').agents, ['codex', 'localqwen'], 'its label and its id call it; the alias still calls Codex');
+
+  // Disabled: still registered, so a reload keeps everything that names it; whether it can work is decided at dispatch.
+  const saved = { ...PREFS, agents: ['claude', 'localqwen'], reviewer: 'localqwen', roles: { owner: 'localqwen' }, models: { localqwen: 'lmstudio/qwen', claude: 'opus' } } as Prefs;
+  assert.deepEqual(readPanelMemory(panelMemory('c1', true, saved)).prefs, saved);
+
+  // Removed from the settings: only what named it goes, the rest of the chat's prefs come back.
+  registerMembers([]);
+  assert.deepEqual(readPanelMemory(panelMemory('c1', true, saved)).prefs, { ...PREFS, agents: ['claude'], models: { claude: 'opus' } });
+
+  // A chat kept to that member alone: no members now, and the same after the next reload; it never turns to everyone.
+  const once = readPanelMemory(panelMemory('c1', true, { ...PREFS, agents: ['localqwen'] })).prefs!;
+  assert.deepEqual(once.agents, []);
+  assert.deepEqual(readPanelMemory(panelMemory('c1', true, once)).prefs?.agents, []);
+  assert.deepEqual(chatMembers(['claude', 'codex', 'gemini'], once), []);
+});
+
 // ---------- A chat session with in-process agents: what it puts to work ----------
 
 interface Run {
@@ -75,7 +110,11 @@ const plan = (tasks: { id: string; agent: AgentId; domain?: string; dependsOn?: 
   })}\n\`\`\``;
 
 /** A panel chat whose agents are stand-ins: every run is recorded (the classifier's apart) and none starts a CLI. */
-function chatWith(opts: { classifier?: 'llm' | 'heuristic'; replies?: Partial<Record<AgentId, (prompt: string) => string>> } = {}) {
+function chatWith(opts: {
+  classifier?: 'llm' | 'heuristic';
+  replies?: Partial<Record<AgentId, (prompt: string) => string>>;
+  available?: () => AgentId[];
+} = {}) {
   const runs: Run[] = [];
   const gates = new Map<AgentId, Promise<void>>();
   const adapters = Object.fromEntries(
@@ -110,7 +149,7 @@ function chatWith(opts: { classifier?: 'llm' | 'heuristic'; replies?: Partial<Re
       router,
       log: { info: () => {}, error: () => {} },
       cwd: () => tmpdir(),
-      available: () => [...AGENT_IDS],
+      available: opts.available ?? (() => [...AGENT_IDS]),
       limits: () => ({}),
       onLimits: () => {},
       onExhausted: () => {},
@@ -168,6 +207,47 @@ test('members: routing, the classifier, broadcasts, discussions and team plans u
 
   await session.run({ type: 'send', text: '@claude @codex take a look', prefs: { ...PREFS, agents: ['codex', 'gemini'] } });
   assert.deepEqual(worked(from), ['codex'], 'the member named with it answers');
+});
+
+test('members: a member that waits to be named works when a chat picks it, as its owner or among its members (P01S10)', async (t) => {
+  t.after(() => registerMembers([]));
+  registerMembers([{ id: 'LocalQwen', label: 'Qwen' }, { id: 'helper', label: 'Helper' }]);
+  let off: AgentId[] = [];
+  const { session, runs, worked, notices } = chatWith({ available: () => AGENT_IDS.filter((a) => !off.includes(a)) });
+
+  // Picked as the owner: unnamed messages are its own. Disabled, the pick stays and nobody else takes over.
+  const owned: Prefs = { ...PREFS, roles: { owner: 'localqwen' } };
+  let from = runs.length;
+  await session.run({ type: 'send', text: 'Tidy the imports', prefs: owned });
+  assert.deepEqual(worked(from), ['localqwen']);
+  off = ['localqwen'];
+  for (const prefs of [owned, { ...owned, agents: ['localqwen'] }]) {
+    from = runs.length;
+    await session.run({ type: 'send', text: 'Tidy the imports again', prefs });
+    assert.deepEqual(worked(from), [], 'disabled: nobody starts');
+    assert.match(notices().at(-1)!, /^Qwen .*pick another owner/, 'the chat\'s only member too: pick another owner');
+  }
+  off = [];
+
+  // A chat kept to such members names them: unnamed messages go to them.
+  from = runs.length;
+  await session.run({ type: 'send', text: 'Tidy the imports', prefs: { ...PREFS, agents: ['localqwen', 'helper'] } });
+  assert.equal(worked(from).length, 1);
+  assert.ok(['localqwen', 'helper'].includes(worked(from)[0]));
+
+  // A chat whose members were all removed asks for a new pick and starts nobody.
+  from = runs.length;
+  await session.run({ type: 'send', text: 'Tidy the imports', prefs: { ...PREFS, agents: [] } });
+  assert.deepEqual(worked(from), []);
+  assert.equal(notices().at(-1), 'The members picked for this chat were removed from the settings. Pick its members again.');
+
+  // Removed after it answered: its old answers still say who wrote them, to the next colleague too.
+  registerMembers([{ id: 'helper', label: 'Helper' }]);
+  from = runs.length;
+  await session.run({ type: 'send', text: '@claude what did the others say?', prefs: PREFS });
+  const prompt = runs.slice(from).find((r) => r.agent === 'claude')!.prompt;
+  assert.match(prompt, /\[localqwen\]: localqwen: done/);
+  assert.ok(!prompt.includes('undefined'));
 });
 
 test('members: one member, an author left out, a handoff to someone left out', async () => {
@@ -319,4 +399,36 @@ test('members: tabs keep their own pick; a new tab starts with the last one; a r
   assert.equal(fresh.prefs.autonomy, 'full');
   assert.equal(fresh.prefs.agents, undefined);
   assert.deepEqual(excluded(fresh), []);
+
+  // A tab whose members were all removed (P01S10) stays without members; a new tab doesn't start from that.
+  const gone = restore({ newChat: true, prefs: { ...PREFS, agents: [] } });
+  await gone.done;
+  assert.deepEqual((await snapshot(gone.panel.webview)).prefs.agents, []);
+  await gone.panel.webview.send({ type: 'prefs', prefs: { ...PREFS, mode: 'team', agents: [] } });
+  assert.equal(context.globalState.get('harness.prefs').mode, 'team');
+  assert.equal(context.globalState.get('harness.prefs').agents, undefined, 'new tabs start with everyone');
+
+  // The sidebar's chat loses its members too, then moves to a tab: it keeps the empty pick, the fresh sidebar doesn't.
+  await sidebar.send({ type: 'prefs', prefs: { ...PREFS, agents: [] } });
+  const moving = mock.commands.get('harness.openInEditor')!();
+  await until(() => sidebar.posted.at(-1)?.type === 'takeDraft' || undefined, 'draft requested again');
+  await sidebar.send({ type: 'sidebarDraft', draft: { text: '', attachments: [] } });
+  await moving;
+  assert.deepEqual((await snapshot(mock.panels.at(-1)!.webview)).prefs.agents, []);
+  assert.equal((await snapshot(sidebar)).prefs.agents, undefined);
+});
+
+test('members: a member removed from the settings leaves no pinned model in the sidebar or in new chats (P01S10)', async (t) => {
+  const pins = { models: { qwen: 'old-model', claude: 'opus' }, efforts: { qwen: 'high', claude: 'max' } };
+  const globalState = memento();
+  const workspaceState = memento();
+  await globalState.update('harness.prefs', { ...PREFS, ...pins });
+  await workspaceState.update('harness.sidebarPrefs', { ...PREFS, ...pins });
+  const { sidebar, dispose } = startHost({ globalState, workspaceState });
+  t.after(dispose);
+  const restored = (await snapshot(sidebar)).prefs;
+  assert.deepEqual([restored.models, restored.efforts], [{ claude: 'opus' }, { claude: 'max' }], 'the sidebar');
+  mock.commands.get('harness.newTab')!();
+  const fresh = (await snapshot(mock.panels.at(-1)!.webview)).prefs;
+  assert.deepEqual([fresh.models, fresh.efforts], [{ claude: 'opus' }, { claude: 'max' }], 'a new chat');
 });

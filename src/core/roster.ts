@@ -78,7 +78,7 @@ export function autoPicks(agent: AgentId): boolean {
 
 /**
  * Of `available`, the members nobody calls unless named. None when `picked`, the CEO's own choice (the agents a
- * message names), holds only such members: choosing them names them. Members left alone because the others are off,
+ * message names, or the chat's own members), holds only such members: choosing them names them. Members left alone because the others are off,
  * out of quota or busy were not chosen, so they still wait to be named.
  */
 export function manualMembers(available: readonly AgentId[], picked?: readonly AgentId[]): AgentId[] {

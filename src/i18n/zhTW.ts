@@ -292,6 +292,7 @@ export const zhTW: Strings = {
 
   notices: {
     noAgents: '沒有可用的 agent。請確認 CLI 已安裝，並在 Harness 設定中啟用。',
+    membersGone: '這頁選的成員都已從設定移除，請重新選擇成員。',
     routerNoAgents: '沒有可用的 agent：請檢查 CLI 的安裝與 Harness 設定。',
     unavailable: (agents) => `無法使用：${agents}，已略過。`,
     notMember: (agents) => `本頁未參與：${agents}。可在輸入框下方的「成員」選單加回。`,

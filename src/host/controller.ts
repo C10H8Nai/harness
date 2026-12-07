@@ -11,9 +11,9 @@ import { CodexAdapter } from '../core/agents/codex';
 import { GeminiAdapter } from '../core/agents/gemini';
 import { ChatSession, type SharedDeps } from './session';
 import type { BridgeTarget } from './telegram/bridge';
-import { pickReviewer, withValidMembers, withValidReviewer } from '../core/members';
-import { withValidRoles, withoutRoles } from '../core/roles';
-import { readPanelMemory } from '../core/restore';
+import { pickReviewer, withoutEmptyPick } from '../core/members';
+import { withoutRoles } from '../core/roles';
+import { readPanelMemory, withValidPrefs } from '../core/restore';
 import type { Logger } from '../core/proc';
 import { Router, type RouterConfig } from '../core/router';
 import {
@@ -98,7 +98,7 @@ export class Controller implements vscode.Disposable {
 
     this.store = new ConversationStore(context);
     this.limits = context.globalState.get('harness.limits', {});
-    this.defaultPrefs = withoutRoles(pickReviewer(withValidMembers({ ...DEFAULT_PREFS, ...context.globalState.get<Partial<Prefs>>('harness.prefs', {}) })));
+    this.defaultPrefs = withoutRoles(pickReviewer(withoutEmptyPick(withValidPrefs({ ...DEFAULT_PREFS, ...context.globalState.get<Partial<Prefs>>('harness.prefs', {}) }))));
     this.avatarDir = vscode.Uri.joinPath(context.globalStorageUri, 'avatars');
     // Shared by every window; another window's change re-renders this one.
     this.looks = new LookStore(context.globalStorageUri.fsPath, context.globalState.get<Looks>('harness.looks'), () => this.emitAll());
@@ -121,7 +121,7 @@ export class Controller implements vscode.Disposable {
       discussionAutonomy: () => this.discussionAutonomy(),
     };
     const saved = context.workspaceState.get<Prefs>('harness.sidebarPrefs');
-    const sidebarPrefs = saved && withValidRoles(withValidReviewer(withValidMembers(saved)));
+    const sidebarPrefs = saved && withValidPrefs(saved);
     this.sidebar = this.createSession('sidebar', sidebarPrefs);
     this.target = this.sidebar;
     if (!sidebarPrefs) void context.workspaceState.update('harness.sidebarPrefs', this.sidebar.prefs);
@@ -228,11 +228,11 @@ export class Controller implements vscode.Disposable {
   // ---------- Webviews ----------
 
   private createSession(kind: 'sidebar' | 'panel', prefs = this.defaultPrefs): ChatSession {
-    const session: ChatSession = new ChatSession(kind, withValidRoles(withValidReviewer(withValidMembers(prefs))), this.sharedDeps, this.store,
+    const session: ChatSession = new ChatSession(kind, withValidPrefs(prefs), this.sharedDeps, this.store,
       () => this.scheduleEmit(session), () => this.scheduleEmit(), (value) => {
         // A new chat takes the last prefs but reviews automatically until it picks a reviewer itself, and its roles
         // start automatic until it picks its own (P01S08).
-        this.defaultPrefs = withoutRoles(pickReviewer(value));
+        this.defaultPrefs = withoutRoles(pickReviewer(withoutEmptyPick(value)));
         void this.context.globalState.update('harness.prefs', this.defaultPrefs);
         if (session.kind === 'sidebar') void this.context.workspaceState.update('harness.sidebarPrefs', value);
       });
@@ -307,8 +307,9 @@ export class Controller implements vscode.Disposable {
       }).finally(() => { this.takeDraft = undefined; this.requestDraft = undefined; });
       session.incomingDraft = draft.text || draft.attachments.length ? draft : undefined;
     }
-    // The chat moves to the tab with its roles; the fresh sidebar chat starts with every role automatic.
-    const replacement = this.createSession('sidebar', withoutRoles(session.prefs));
+    // The chat moves to the tab with its roles; the fresh sidebar chat starts with every role automatic, and with
+    // everyone if the moving chat's members were all removed.
+    const replacement = this.createSession('sidebar', withoutRoles(withoutEmptyPick(session.prefs)));
     void this.context.workspaceState.update('harness.sidebarPrefs', replacement.prefs);
     replacement.webview = session.webview;
     session.webview = undefined;
@@ -631,7 +632,7 @@ export class Controller implements vscode.Disposable {
         limits: this.limits[id],
         busy: busy.has(id),
         models: this.modelChoices(id),
-        efforts: this.adapters[id].modelEfforts?.(),
+        efforts: this.adapters[id]?.modelEfforts?.(),
       })),
       running: session.orch.running,
       queue: session.queue.map((q) => ({ id: q.id, text: q.text })),

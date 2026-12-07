@@ -1,14 +1,14 @@
 import { geminiVariant } from './geminiModels';
 import { randomUUID } from 'node:crypto';
 import { formatReset, t } from '../i18n';
-import { addressed, agentName, agentTitle, mentionMatch, mentionTarget, rosterKey, rosterLine, userName, userTagAt } from './appearance';
+import { addressed, agentName, agentTitle, mentionMatch, mentionTarget, nameProblem, rosterKey, rosterLine, userName, userTagAt } from './appearance';
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
 import { manualMembers } from './roster';
 import { prompts } from './prompts';
 import type { Logger } from './proc';
 import { truncate } from './proc';
 import { exhaustedUntil, quotaError, spentUntil } from './quota';
-import { pickedFor, roleBlocked } from './roles';
+import { ROLE_OF_MODE, pickedFor, roleBlocked } from './roles';
 import { finishSuggestion } from './suggestion';
 import { type Router, bumpTier, effectiveUsage, heuristicAssessment, quotaPenalty, shiftTier, type RouteContext } from './router';
 import {
@@ -121,8 +121,9 @@ const PER_MESSAGE_CHARS = 4_000;
 const HANDOFF_KINDS = new Set<MessageKind | undefined>(['answer', 'review', 'fix']);
 
 /** Whether `word` already calls someone (a built-in @name, a name the CEO gave, a member's): a new member can't take it. */
-export function mentionTaken(word: string): boolean {
-  return mentionTarget(word) !== undefined;
+export function mentionTaken(word: string, id?: AgentId): boolean {
+  // Also the words that stand for the user (their title, their name, CEO): `nameProblem` holds those for them.
+  return mentionTarget(word) !== undefined || (id !== undefined && !!nameProblem(id, word));
 }
 
 export function parseMentions(text: string): { agents: AgentId[]; all: boolean } {
@@ -223,7 +224,7 @@ export class Orchestrator {
 
     const available = this.deps.available();
     if (!available.length) {
-      this.notice(t().notices.noAgents, user.id);
+      this.nobody(prefs, user.id);
       return this.settle();
     }
 
@@ -251,7 +252,7 @@ export class Orchestrator {
     try {
       if (discussion) {
         // Members that wait to be named join only when named here, or when everyone is called.
-        const manual = manualMembers(available);
+        const manual = manualMembers(available, prefs.agents);
         const joining = mentions.all ? available : available.filter((a) => mentioned.includes(a) || !manual.includes(a));
         const team = mentioned.length >= 2 ? mentioned : this.healthy(joining, user.id);
         await this.brainstorm(text, user, team, prefs, to && team);
@@ -312,7 +313,7 @@ export class Orchestrator {
       why(this.add({ role: 'user', parts: [{ type: 'text', text }], status: 'done' }).id);
       return undefined;
     };
-    if (!available.length) return refuse((anchor) => this.notice(t().notices.noAgents, anchor));
+    if (!available.length) return refuse((anchor) => this.nobody(prefs, anchor));
     if (mentions.agents.length) return refuse((anchor) => this.mentionNotices(mentions.agents, anchor));
     // Auto mode with an owner picked (P01S08): the owner gets it, and the router doesn't choose.
     const owner = this.ownerOf(text, prefs);
@@ -678,7 +679,7 @@ export class Orchestrator {
     const named = parseMentions(messageText(question));
     const addressed = !named.all && named.agents.length >= 2 ? named.agents : undefined;
     if (picked && !this.roleReady(picked, 'moderator', ok[ok.length - 1].id, scope ?? addressed)) return;
-    const moderator = picked ?? this.deps.router.pickAgent({ domain: 'planning' }, { ...ctx, available: pool, busy: new Set() });
+    const moderator = picked ?? this.deps.router.pickAgent({ domain: 'planning' }, { ...ctx, available: pool, manual: manualMembers(pool, scope ?? prefs.agents), busy: new Set() });
     if (!moderator) return;
     const tier = discussionTier(messageText(question), prefs.profile);
     const last = this.conversation.messages.length - 1;
@@ -717,7 +718,7 @@ export class Orchestrator {
   ): Promise<void> {
     const userIdx = this.conversation.messages.indexOf(user);
     // A team the CEO named only of members that wait to be named may be led by one of them.
-    const ctx = { ...this.routeContext(prefs, userIdx), available: team, manual: manualMembers(team, named) };
+    const ctx = { ...this.routeContext(prefs, userIdx), available: team, manual: manualMembers(team, named ?? prefs.agents) };
     // A hand-picked lead plans, or nobody does (P01S08): the work waits for the CEO to pick again.
     const picked = pickedFor(prefs, 'lead');
     if (picked && !this.roleReady(picked, 'lead', user.id, team)) {
@@ -760,7 +761,7 @@ export class Orchestrator {
     const goal = this.find(report?.goal ?? '');
     if (!report || !goal) return;
     const team = this.healthy(this.deps.available(), report.id);
-    const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team, manual: manualMembers(team) };
+    const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team, manual: manualMembers(team, prefs.agents) };
     // Another iteration is a new request from the CEO: it takes the lead picked now (P01S08).
     const picked = pickedFor(prefs, 'lead');
     if (picked && !this.roleReady(picked, 'lead', report.id)) return this.settle();
@@ -843,7 +844,7 @@ export class Orchestrator {
         }
 
         const team = this.healthy(this.deps.available());
-        const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team, manual: manualMembers(team) };
+        const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team, manual: manualMembers(team, prefs.agents) };
         const mayPlan = prefs.autopilot && iteration < max;
         const last = this.settledUntil();
         const prompt = reportTask(messageText(goal), tasks, iteration, mayPlan ? this.deps.router.roster(ctx) : undefined);
@@ -1408,7 +1409,7 @@ export class Orchestrator {
     const available = this.deps.available();
     return {
       available,
-      manual: manualMembers(available),
+      manual: manualMembers(available, prefs.agents),
       limits: this.deps.limits(),
       busy: this.busyAgents(),
       profile: prefs.profile,
@@ -1478,6 +1479,18 @@ export class Orchestrator {
    * Can the agent hand-picked for `role` take it now (P01S08)? If not, nobody else is asked: with an `anchor`, the
    * reason goes there and tells the CEO which role to pick again. `scope`: the agents this piece of work is for.
    */
+  /**
+   * Why nobody in this chat can take a message, on `anchor`: its members were all removed (P01S10); the agent picked
+   * for this mode's role can't work, so that role is to be picked again; or no CLI can run at all.
+   */
+  private nobody(prefs: Prefs, anchor: string): void {
+    if (prefs.agents?.length === 0) return this.notice(t().notices.membersGone, anchor);
+    const role = ROLE_OF_MODE[prefs.mode];
+    const picked = pickedFor(prefs, role);
+    if (picked && !this.roleReady(picked, role, anchor)) return;
+    this.notice(t().notices.noAgents, anchor);
+  }
+
   private roleReady(agent: AgentId, role: Role, anchor?: string, scope?: readonly AgentId[]): boolean {
     const why = roleBlocked(agent, this.deps.available(), this.deps.excluded?.() ?? [], this.deps.limits()[agent], scope);
     if (why && anchor) this.notice(t().notices.rolePickAgain(agentName(agent), why, t().notices.roleNames[role]), anchor);

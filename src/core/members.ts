@@ -7,15 +7,31 @@ import { AGENT_IDS, type AgentId, type AgentView, type Prefs } from './types';
  * members existed. The settings still decide which agents may work at all: a chat only narrows that down.
  */
 
-/** A chat's pick of agents as stored: a non-empty list of known ids, each once. */
+/**
+ * A chat's pick of agents as stored: known ids, each once. Empty only when every member picked was removed from the
+ * settings (`withValidMembers` makes it so).
+ */
 export function validMembers(value: unknown): value is AgentId[] {
-  return Array.isArray(value) && value.length > 0 && new Set(value).size === value.length
+  return Array.isArray(value) && new Set(value).size === value.length
     && value.every((id) => AGENT_IDS.some((agent) => agent === id));
 }
 
-/** Prefs without a malformed pick of agents (the chat then works with everyone); everything else stays. */
+/**
+ * Prefs with the chat's pick cut down to members still in the roster: one removed from the settings drops out. A
+ * malformed pick goes away (the chat then works with everyone, as before members existed). A pick left empty stays
+ * empty, now or on a later reload: that chat was kept to members who are gone, so it must not turn to everyone.
+ */
 export function withValidMembers<T extends Partial<Prefs>>(prefs: T): T {
-  if (prefs.agents === undefined || validMembers(prefs.agents)) return prefs;
+  const picked = prefs.agents as unknown;
+  if (picked === undefined) return prefs;
+  const { agents: _, ...rest } = prefs;
+  if (!Array.isArray(picked) || new Set(picked).size !== picked.length || !picked.every((id) => typeof id === 'string')) return rest as T;
+  return { ...rest, agents: picked.filter((id) => AGENT_IDS.includes(id)) } as T;
+}
+
+/** Prefs a new chat starts from: a pick emptied by removed members stays with its own chat, so the new one works with everyone. */
+export function withoutEmptyPick<T extends Partial<Prefs>>(prefs: T): T {
+  if (prefs.agents?.length !== 0) return prefs;
   const { agents: _, ...rest } = prefs;
   return rest as T;
 }

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type * as vscode from 'vscode';
-import { chatMembers, withValidMembers, withValidReviewer } from '../core/members';
-import { withValidRoles, withoutRoles } from '../core/roles';
+import { chatMembers } from '../core/members';
+import { withValidPrefs } from '../core/restore';
+import { withoutRoles } from '../core/roles';
 import { newConversation, Orchestrator, type OrchestratorDeps } from '../core/orchestrator';
 import type { ComposerDraft, Conversation, Prefs } from '../core/types';
 import type { ToHost } from '../protocol';
@@ -55,7 +56,7 @@ export class ChatSession {
   }
 
   setPrefs(value: Prefs): void {
-    const prefs = withValidRoles(withValidReviewer(withValidMembers(value)));
+    const prefs = withValidPrefs(value);
     this.prefs = prefs;
     this.savePrefs(prefs);
     this.changed();

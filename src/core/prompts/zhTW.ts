@@ -17,6 +17,8 @@ export const zhTW: Prompts = {
     codex: '實作與除錯、後端、演算法、測試、精準的小範圍修改、code review',
     gemini: '多模態工作（圖片、圖像、設計）、網路研究、大量上下文',
   },
+  customStrength: '使用者自己加的成員；擅長什麼要看它用的模型。',
+  namedOnly: '只派需要它的工作給它：沒有指派時，不會有人叫它。',
 
   get suggestionHint() {
     return suggestionHint();

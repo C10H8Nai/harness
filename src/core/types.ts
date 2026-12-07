@@ -303,7 +303,10 @@ export interface Prefs {
   models?: Partial<Record<AgentId, string>>;
   /** Efforts the CEO pinned: every run of that agent uses it instead of the tier's effort. */
   efforts?: Partial<Record<AgentId, Effort>>;
-  /** The agents this chat works with (non-empty, known ids, each once); everyone usable when absent. */
+  /**
+   * The agents this chat works with (known ids, each once); everyone usable when absent. Empty only when every member
+   * picked here was removed from the settings: the chat then waits for a new pick rather than turning to everyone.
+   */
   agents?: AgentId[];
   /** Who reviews when the CEO presses Review on the desktop: an agent of this chat; automatic when absent. */
   reviewer?: AgentId;
