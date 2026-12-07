@@ -21,6 +21,10 @@ export type ToHost =
   | { type: 'unqueue'; index: number }
   /** A queued message sent ahead after all (P01S04 D5): same rules as "Send ahead". */
   | { type: 'sendQueued'; id: string }
+  /** A message sent ahead taken back before it is read (P01S04 D7 b): every copy of it goes, the text returns to the input. */
+  | { type: 'retract'; id: string }
+  /** The view put these taken-back texts into its input. */
+  | { type: 'returnedReceived'; ids: string[] }
   /** The draft a restored panel's note was about is gone (sent or cleared): drop the note for this view. */
   | { type: 'dropChatMissing' }
   /** The CEO says the agent has quota again (renewed or upgraded plan). */

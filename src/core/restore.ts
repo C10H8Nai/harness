@@ -52,6 +52,15 @@ export function acceptDraft(current: string, incoming?: string): string {
 }
 
 /**
+ * Text taken back from the chat (P01S04 D7 b) goes after the draft as a paragraph of its own: into an empty input as
+ * it is, otherwise after a blank line. It never replaces what is there.
+ */
+export function appendDraft(current: string, text: string): string {
+  const kept = current.trimEnd();
+  return kept ? `${kept}\n\n${text}` : text;
+}
+
+/**
  * The note under the input after a restore that couldn't find the panel's chat. It belongs to the draft written for
  * that chat, so the view keeps it next to the draft (`kept`) once the host has said so (`fromHost`): another reload,
  * a new chat or another chat picked elsewhere leave it alone. Once that draft is sent or cleared it is gone for good,

@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
 import { usable } from '../../core/members';
-import { acceptDraft, chatMissingNote } from '../../core/restore';
+import { acceptDraft, appendDraft, chatMissingNote } from '../../core/restore';
 import type { AgentView, Autonomy, Mode, Prefs, Profile, QueuedView } from '../../core/types';
 import { t } from '../../i18n';
 import { AGENT_SHORT, cx } from '../util';
@@ -22,6 +22,8 @@ interface Props {
   /** Restored after a reload without its chat: the draft was written for a chat that is gone. */
   chatMissing?: boolean;
   incomingDraft?: string;
+  /** Text taken back from the chat (P01S04 D7 b), oldest first. */
+  returned?: { id: string; text: string }[];
 }
 
 interface MentionOption {
@@ -39,7 +41,7 @@ const MODES: { id: Mode; icon: string }[] = [
 const PROFILES: Profile[] = ['eco', 'balanced', 'max'];
 const AUTONOMY: Autonomy[] = ['readonly', 'auto', 'full'];
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue, chatMissing, incomingDraft }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue, chatMissing, incomingDraft, returned }, ref) {
   const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
   // The missing-chat note travels with the draft in the view's state (read before the first render, like the draft).
   const [keptNote, setKeptNote] = useState(() => loadUiState<{ chatMissingNote: boolean }>().chatMissingNote === true);
@@ -51,6 +53,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   const [ahead, setAhead] = useState(() => loadUiState<{ sendAhead: boolean }>().sendAhead === true);
   const sendWrap = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
+  // Taken-back texts already in the input: the host's list lags until it hears back.
+  const taken = useRef(new Set<string>());
 
   useImperativeHandle(ref, () => ({
     takeDraft() {
@@ -78,6 +82,14 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     setText((current) => acceptDraft(current, incomingDraft));
     post({ type: 'draftReceived' });
   }, [incomingDraft]);
+
+  useEffect(() => {
+    const fresh = (returned ?? []).filter((r) => !taken.current.has(r.id));
+    if (!fresh.length) return;
+    for (const r of fresh) taken.current.add(r.id);
+    setText((current) => fresh.reduce((draft, r) => appendDraft(draft, r.text), current));
+    post({ type: 'returnedReceived', ids: fresh.map((r) => r.id) });
+  }, [returned]);
 
   // From here on the view keeps the note itself: the host's mark goes.
   useEffect(() => {
@@ -190,7 +202,6 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
       <div className="bar-inner">
       <QueueList
         queue={queue}
-        agents={agents}
         onPromote={(id) => post({ type: 'sendQueued', id })}
         onRemove={(index) => post({ type: 'unqueue', index })}
       />

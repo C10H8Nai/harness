@@ -400,10 +400,12 @@ export class Controller implements vscode.Disposable {
       case 'draftReceived':
         session.incomingDraft = undefined;
         return;
+      case 'returnedReceived':
+        return session.received(m.ids);
       case 'dropChatMissing':
         session.chatMissing = false;
         return this.scheduleEmit(session);
-      case 'send': case 'stop': case 'review': case 'fix': case 'rerun': case 'debate': case 'continueTeam': case 'unqueue': case 'sendQueued':
+      case 'send': case 'stop': case 'review': case 'fix': case 'rerun': case 'debate': case 'continueTeam': case 'unqueue': case 'sendQueued': case 'retract':
         return session.run(m);
       case 'prefs': return session.setPrefs(m.prefs);
       case 'newChat':
@@ -459,9 +461,11 @@ export class Controller implements vscode.Disposable {
 
   private viewState(session: ChatSession): ViewState {
     const busy = session.orch.busyAgents();
+    const returned = session.orch.returned;
     return {
       ...(session.chatMissing && { chatMissing: true }),
       ...(session.incomingDraft && { incomingDraft: session.incomingDraft }),
+      ...(returned.length && { returned }),
       conversation: session.orch.conversation,
       history: this.store.list(),
       agents: AGENT_IDS.map((id) => ({
@@ -477,7 +481,7 @@ export class Controller implements vscode.Disposable {
         models: this.modelChoices(id),
       })),
       running: session.orch.running,
-      queue: session.queue.map((q) => ({ id: q.id, text: q.text, ...(q.priority && { priority: true }), ...(q.to && { to: q.to }) })),
+      queue: session.queue.map((q) => ({ id: q.id, text: q.text })),
       prefs: session.prefs,
       workspace: vscode.workspace.workspaceFolders?.[0]?.name,
       trusted: vscode.workspace.isTrusted,
