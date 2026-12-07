@@ -5,7 +5,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { appendDraft } from '../core/restore';
+import { appendDraft, draftOf } from '../core/restore';
 import { messageText, type AgentId, type Conversation } from '../core/types';
 import type { ChatSession } from '../host/session';
 import { until } from './session-host';
@@ -440,4 +440,11 @@ test('followup: its answer hands the turn on like any answer', async () => {
   await until(() => !a.orch.running, 'done');
   assert.deepEqual(t.worked(), ['claude', 'claude', 'codex'], 'Codex takes the turn');
   assert.match(t.runs.find((r) => r.agent === 'codex')!.prompt, /please review the parser/);
+});
+
+test('followup (nai): a message taken back gives the files it carried back to the draft\'s attachments', () => {
+  assert.deepEqual(draftOf('fix this\n\n`src/a.ts`\n`shots/b.png`'), { text: 'fix this', attachments: ['src/a.ts', 'shots/b.png'] });
+  assert.deepEqual(draftOf('`src/a.ts`'), { text: '', attachments: ['src/a.ts'] }, 'files only');
+  assert.deepEqual(draftOf('see `src/a.ts` here'), { text: 'see `src/a.ts` here', attachments: [] }, 'a path in the words stays there');
+  assert.deepEqual(draftOf('line one\n\nline two'), { text: 'line one\n\nline two', attachments: [] });
 });
