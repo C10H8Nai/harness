@@ -8,6 +8,15 @@ import { Router } from '../core/router';
 import { hidePartialSuggestion, MAX_SUGGESTION_LENGTH, splitSuggestion, SUGGESTION_EXAMPLE } from '../core/suggestion';
 import { AGENT_IDS, messageText, type AgentAdapter, type AgentId, type Prefs, type RunRequest, type ViewState } from '../core/types';
 import { TelegramBridge, type Bot } from '../host/telegram/bridge';
+import { pageSuggestion } from '../webview/suggestion';
+
+test('nai: a message taken into a turn (P01S04C03) keeps the suggestion of the reply that took it in', () => {
+  const reply = { id: 'r', role: 'agent', agent: 'claude', parts: [], status: 'done', suggestion: 'Run the tests', createdAt: 0 };
+  const asked = { id: 'u', role: 'user', parts: [{ type: 'text', text: 'skip the fixtures' }], status: 'done', steered: ['claude'], createdAt: 0 };
+  const page = (messages: unknown[]) => pageSuggestion({ conversation: { messages }, running: false, queue: [] } as never);
+  assert.equal(page([reply, asked]), 'Run the tests');
+  assert.equal(page([reply, { ...asked, steered: undefined }]), undefined, 'a message of its own still waits for its answer');
+});
 
 test('only a complete, nonempty suggestion at the end of a reply is extracted', () => {
   assert.deepEqual(splitSuggestion('A reply.\r\n  <!-- NeXt \t:  Try   the\r\n other case.  -->\r\n \t'), {

@@ -12,8 +12,9 @@ import type { Part, ViewState } from '../core/types';
 export function pageSuggestion(state: Pick<ViewState, 'conversation' | 'running' | 'queue'>): string | undefined {
   // A busy page or a pending queue means the CEO's next message is already decided.
   if (state.running || state.queue.length > 0) return undefined;
-  const { messages } = state.conversation;
-  const last = messages[messages.length - 1];
+  // A message taken into a turn (P01S04C03) joins the chat while that turn runs, so it comes before the reply's end
+  // only in time: the reply that took it in still answers last.
+  const last = state.conversation.messages.filter((m) => !(m.role === 'user' && m.steered?.length)).at(-1);
   return last?.role === 'agent' && last.status === 'done' ? last.suggestion : undefined;
 }
 

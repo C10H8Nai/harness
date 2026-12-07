@@ -52,6 +52,9 @@ export const zhTW: Prompts = {
   get followupNote() {
     return `\n（這是你上一輪還在進行時${ceo('lr')}送來的，現在把它考慮進去。）`;
   },
+  get steerNote() {
+    return `\n（這是你這一輪進行中${ceo('lr')}送來的，從下一步開始照它調整，在這一輪裡完成。）`;
+  },
   namesChanged: (roster) =>
     `（這個對話裡的名字改了。現在是：${roster}。同事的訊息用這些名字標示，用其中任何一個 @ 名字都能叫到那位同事。）`,
 
