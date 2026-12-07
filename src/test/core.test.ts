@@ -8,12 +8,13 @@ import { ClaudeAdapter, parseClaudeLimits, parseClaudeUsage } from '../core/agen
 import { CodexAdapter, parseCodexModels, parseCodexRateLimits } from '../core/agents/codex';
 import { GeminiAdapter, agyError, outsideDirs, parseAgyModels } from '../core/agents/gemini';
 import { resolveLocale, setLocale, t } from '../i18n';
-import { Orchestrator, discussionTier, handoffMentions, parseMentions, teamBrief } from '../core/orchestrator';
+import { Orchestrator, discussionTier, handoffMentions, mentionTaken, parseMentions, teamBrief } from '../core/orchestrator';
 import { parsePlan, parseStatus, stripPlanBlock } from '../core/plan';
 import { prompts } from '../core/prompts';
 import { exhaustedUntil, quotaError } from '../core/quota';
+import { manualMembers, registerMembers } from '../core/roster';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
-import type { AgentAdapter, AgentEvent, AgentId, AgentLimits, Autonomy, Prefs, RunRequest } from '../core/types';
+import { AGENT_IDS, AGENT_LABELS, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type Autonomy, type Prefs, type RunRequest } from '../core/types';
 
 const pkg = require('../../package.json');
 const props = pkg.contributes.configuration.properties;
@@ -26,6 +27,104 @@ const config: RouterConfig = {
 const router = new Router(() => config, {} as never, () => tmpdir());
 const ctx = (limits: Partial<Record<AgentId, AgentLimits>> = {}) => ({ available: ['claude', 'codex'] as AgentId[], limits, busy: new Set<AgentId>() });
 const now = () => Math.floor(Date.now() / 1000);
+
+test('custom members: the roster grows by checked ids and names; one that waits to be named works only when named', async (t) => {
+  t.after(() => registerMembers([]));
+  const problems = registerMembers(
+    [
+      { id: 'LocalQwen', label: 'Qwen' },
+      { id: 'localqwen', label: 'Again' },
+      { id: 'agy', label: 'Mine' },
+      { id: 'ceo', label: 'Boss' },
+      { id: 'oc1', label: 'Local Qwen' },
+      { id: 'oc2', label: 'Codex' },
+      { id: 'local qwen', label: 'Spaced' },
+    ],
+    mentionTaken,
+  );
+  assert.deepEqual(problems, [
+    { id: 'localqwen', kind: 'taken' },
+    { id: 'agy', kind: 'taken' },
+    { id: 'ceo', kind: 'taken' },
+    { id: 'oc1', kind: 'label' },
+    { id: 'oc2', kind: 'label' },
+    { id: 'local qwen', kind: 'id' },
+  ]);
+  assert.deepEqual(AGENT_IDS, ['claude', 'codex', 'gemini', 'localqwen'], 'ids are lower-cased; clashes and bad ids stay out');
+  assert.deepEqual(parseMentions('@Qwen and @LocalQwen, and @agy').agents, ['gemini', 'localqwen']);
+
+  registerMembers([{ id: 'localqwen', label: 'Qwen' }, { id: 'helper', label: 'Helper' }], mentionTaken);
+  // The built-in three near their quota: a member without one would win every automatic pick if it could take part.
+  const spent: AgentLimits = { fiveHour: { usedPercent: 90, resetsAt: now() + 3600 }, updatedAt: now() };
+  let limits: Partial<Record<AgentId, AgentLimits>> = { claude: spent, codex: spent, gemini: spent };
+  const runs: { agent: AgentId; prompt: string }[] = [];
+  const adapters = Object.fromEntries(
+    AGENT_IDS.map((id) => [
+      id,
+      {
+        id,
+        detect: async () => ({ id, installed: true }),
+        async run(req, onEvent) {
+          runs.push({ agent: id, prompt: req.prompt });
+          // The lead names the member as the settings wrote it; the plan still reaches it.
+          const text = req.prompt.includes('team-plan') && !req.prompt.includes('team-status')
+            ? `Plan.\n\n\`\`\`team-plan\n${JSON.stringify({ tasks: [{ id: 't1', title: 't1', agent: 'LocalQwen', domain: 'code', tier: 'standard', dependsOn: [], task: 'do t1' }] })}\n\`\`\``
+            : `${id}: done`;
+          onEvent({ kind: 'text', delta: text });
+          return { ok: true, text };
+        },
+      } satisfies AgentAdapter,
+    ]),
+  );
+  const orch = new Orchestrator({
+    adapters,
+    router: new Router(() => config, adapters, () => tmpdir()),
+    log: { info: () => {}, error: () => {} },
+    cwd: () => tmpdir(),
+    available: () => [...AGENT_IDS],
+    limits: () => limits,
+    onLimits: () => {},
+    onExhausted: () => {},
+    onRunEnd: () => {},
+    onChange: () => {},
+    onSettled: () => {},
+    maxIterations: () => 1,
+    hasQueued: () => false,
+    maxHandoffs: () => 0,
+  });
+  const prefs: Prefs = { mode: 'auto', profile: 'balanced', autonomy: 'readonly', autopilot: false };
+  const custom = (from: number) => runs.slice(from).map((r) => r.agent).filter((a) => a === 'localqwen' || a === 'helper');
+
+  let from = runs.length;
+  await orch.send('Which database fits?', { ...prefs, mode: 'brainstorm' });
+  await orch.send('Fix the parser bug', prefs);
+  await orch.send('Write the release notes', prefs);
+  assert.deepEqual(custom(from), [], 'an unnamed brainstorm and the router call neither');
+  from = runs.length;
+  await orch.send('@Qwen which database fits?', { ...prefs, mode: 'brainstorm' });
+  assert.deepEqual(custom(from), ['localqwen'], 'naming one calls that one only');
+  from = runs.length;
+  await orch.send('@all which database fits?', prefs);
+  assert.deepEqual(custom(from).sort(), ['helper', 'localqwen'], 'everyone means both');
+
+  from = runs.length;
+  await orch.send('Build the board screen with tests', { ...prefs, mode: 'team' });
+  const lead = runs.slice(from).find((r) => r.prompt.includes('team-plan'))!;
+  assert.equal(lead.agent, 'claude', 'nor leads the team');
+  assert.match(lead.prompt, /- Qwen \(agent: "localqwen"\): .*Assign it only the tasks that need it/);
+  assert.deepEqual(custom(from), ['localqwen'], 'the lead assigns it by its id as written');
+
+  // Left alone because the built-in three are out of quota is not being named: nobody leads.
+  limits = Object.fromEntries(['claude', 'codex', 'gemini'].map((a) => [a, { ...spent, exhausted: { until: now() + 3600, message: 'limit' } }]));
+  from = runs.length;
+  await orch.send('Build the settings page with tests', { ...prefs, mode: 'team' });
+  assert.deepEqual(runs.slice(from).map((r) => r.agent), []);
+  assert.deepEqual(manualMembers(['localqwen', 'helper'], ['localqwen', 'helper']), [], 'a team named of them alone may be led by one');
+
+  // Removed later, its answers still say who wrote them.
+  registerMembers([]);
+  assert.equal(AGENT_LABELS.localqwen, 'localqwen');
+});
 
 test('mentions: latin and cyrillic aliases; emails are not mentions', () => {
   assert.deepEqual(parseMentions('@claude и @кодекс, гляньте'), { agents: ['claude', 'codex'], all: false });

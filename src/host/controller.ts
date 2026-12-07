@@ -28,6 +28,7 @@ import {
   type Prefs,
   type ViewState,
 } from '../core/types';
+import { extraMembers } from '../core/roster';
 import { locale, resolveLocale, setLocale, t } from '../i18n';
 import type { ToHost, ToWebview } from '../protocol';
 import { LookStore } from './looks';
@@ -167,7 +168,8 @@ export class Controller implements vscode.Disposable {
   }
 
   async refreshAgents(): Promise<void> {
-    const results = await Promise.all(AGENT_IDS.map((id) => this.adapters[id].detect()));
+    // A member without an adapter here stays registered but never shows as installed.
+    const results = await Promise.all(AGENT_IDS.filter((id) => this.adapters[id]).map((id) => this.adapters[id].detect()));
     for (const s of results) {
       this.statuses[s.id] = s;
       this.log.info(`${s.id}: ${s.installed ? `${s.version} (${s.path})` : `unavailable: ${s.error}`}`);
@@ -639,6 +641,7 @@ export class Controller implements vscode.Disposable {
       locale: locale(),
       telegram: this.telegram.view(),
       discussionAutonomy: this.discussionAutonomy(),
+      ...(extraMembers().length && { extraMembers: extraMembers() }),
     };
   }
 

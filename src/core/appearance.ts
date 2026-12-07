@@ -1,4 +1,4 @@
-import { AGENT_IDS, AGENT_LABELS, type AgentId } from './types';
+import { AGENT_IDS, AGENT_LABELS, BUILTIN_AGENT_IDS, type AgentId } from './types';
 
 /**
  * How someone looks in the chat: a display name, a color and a picture. For an agent the name is also an
@@ -118,9 +118,16 @@ export function agentTitle(agent: AgentId): string {
   return name === AGENT_LABELS[agent] ? name : `${name} (${AGENT_LABELS[agent]})`;
 }
 
-/** Every @name, lower-cased: built-in ones, then the CEO's (which can't take a built-in name of another agent). */
+/**
+ * Every @name, lower-cased: built-in ones, then the ids and names of the user's members (core/roster), then the CEO's
+ * (which can't take a name the earlier ones hold for another agent).
+ */
 function mentionNames(from: Looks = looks): Map<string, AgentId | 'all'> {
   const names = new Map(Object.entries(BUILT_IN_MENTIONS));
+  for (const agent of AGENT_IDS) {
+    if ((BUILTIN_AGENT_IDS as readonly string[]).includes(agent)) continue;
+    for (const n of [agent, AGENT_LABELS[agent]]) if (!names.has(n.toLowerCase())) names.set(n.toLowerCase(), agent);
+  }
   for (const agent of AGENT_IDS) {
     const look = from[agent];
     for (const n of [look?.name, ...(look?.aliases ?? [])]) if (n && !names.has(n.toLowerCase())) names.set(n.toLowerCase(), agent);

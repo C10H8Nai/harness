@@ -1,8 +1,9 @@
 import { geminiVariant } from './geminiModels';
 import { randomUUID } from 'node:crypto';
 import { formatReset, t } from '../i18n';
-import { addressed, agentName, agentTitle, mentionMatch, rosterKey, rosterLine, userName, userTagAt } from './appearance';
+import { addressed, agentName, agentTitle, mentionMatch, mentionTarget, rosterKey, rosterLine, userName, userTagAt } from './appearance';
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
+import { manualMembers } from './roster';
 import { prompts } from './prompts';
 import type { Logger } from './proc';
 import { truncate } from './proc';
@@ -118,6 +119,11 @@ const PER_MESSAGE_CHARS = 4_000;
 
 /** Replies whose @mentions hand the turn to a colleague. Brainstorms discuss in parallel; team runs follow the lead's plan. */
 const HANDOFF_KINDS = new Set<MessageKind | undefined>(['answer', 'review', 'fix']);
+
+/** Whether `word` already calls someone (a built-in @name, a name the CEO gave, a member's): a new member can't take it. */
+export function mentionTaken(word: string): boolean {
+  return mentionTarget(word) !== undefined;
+}
 
 export function parseMentions(text: string): { agents: AgentId[]; all: boolean } {
   const agents = new Set<AgentId>();
@@ -244,10 +250,13 @@ export class Orchestrator {
 
     try {
       if (discussion) {
-        const team = mentioned.length >= 2 ? mentioned : this.healthy(available, user.id);
+        // Members that wait to be named join only when named here, or when everyone is called.
+        const manual = manualMembers(available);
+        const joining = mentions.all ? available : available.filter((a) => mentioned.includes(a) || !manual.includes(a));
+        const team = mentioned.length >= 2 ? mentioned : this.healthy(joining, user.id);
         await this.brainstorm(text, user, team, prefs, to && team);
       } else if (teamWork && available.length >= 2) {
-        await this.teamwork(text, user, mentioned.length >= 2 ? mentioned : this.healthy(available, user.id), prefs, undefined, !!to);
+        await this.teamwork(text, user, mentioned.length >= 2 ? mentioned : this.healthy(available, user.id), prefs, undefined, !!to, mentioned.length >= 2 ? mentioned : undefined);
       } else if (mentioned.length || owner) {
         const named = owner ? [owner] : mentioned;
         const answers = await Promise.all(
@@ -703,9 +712,12 @@ export class Orchestrator {
     routed?: { placeholder: ChatMessage; route: RouteInfo },
     /** A message sent ahead (P01S04): whoever takes the plan over comes from `team` too. */
     scoped = false,
+    /** The agents the CEO's message named, when they make up the team. */
+    named?: AgentId[],
   ): Promise<void> {
     const userIdx = this.conversation.messages.indexOf(user);
-    const ctx = { ...this.routeContext(prefs, userIdx), available: team };
+    // A team the CEO named only of members that wait to be named may be led by one of them.
+    const ctx = { ...this.routeContext(prefs, userIdx), available: team, manual: manualMembers(team, named) };
     // A hand-picked lead plans, or nobody does (P01S08): the work waits for the CEO to pick again.
     const picked = pickedFor(prefs, 'lead');
     if (picked && !this.roleReady(picked, 'lead', user.id, team)) {
@@ -748,7 +760,7 @@ export class Orchestrator {
     const goal = this.find(report?.goal ?? '');
     if (!report || !goal) return;
     const team = this.healthy(this.deps.available(), report.id);
-    const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team };
+    const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team, manual: manualMembers(team) };
     // Another iteration is a new request from the CEO: it takes the lead picked now (P01S08).
     const picked = pickedFor(prefs, 'lead');
     if (picked && !this.roleReady(picked, 'lead', report.id)) return this.settle();
@@ -831,7 +843,7 @@ export class Orchestrator {
         }
 
         const team = this.healthy(this.deps.available());
-        const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team };
+        const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team, manual: manualMembers(team) };
         const mayPlan = prefs.autopilot && iteration < max;
         const last = this.settledUntil();
         const prompt = reportTask(messageText(goal), tasks, iteration, mayPlan ? this.deps.router.roster(ctx) : undefined);
@@ -1393,8 +1405,10 @@ export class Orchestrator {
       .filter((m) => m.status === 'done' && m.role !== 'system')
       .map((m) => `[${m.role === 'user' ? prompts().userTag : agentName(m.agent!)}]: ${truncate(messageText(m).replace(/\s+/g, ' '), 300)}`)
       .join('\n');
+    const available = this.deps.available();
     return {
-      available: this.deps.available(),
+      available,
+      manual: manualMembers(available),
       limits: this.deps.limits(),
       busy: this.busyAgents(),
       profile: prefs.profile,

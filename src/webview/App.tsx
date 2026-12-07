@@ -3,6 +3,7 @@ import { pickReviewer, withMembers } from '../core/members';
 import { exhaustedUntil } from '../core/quota';
 import { agentName, setLooks } from '../core/appearance';
 import { panelMemory } from '../core/restore';
+import { registerMembers } from '../core/roster';
 import { type Mode, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
@@ -115,6 +116,8 @@ export function App() {
   // Module-level strings read the locale at render time, so set it before anything renders.
   setLocale(state.locale);
   setLooks(state.looks);
+  // The host's roster: ids, labels and @names of the user's members, checked against the looks set above.
+  registerMembers(state.extraMembers ?? []);
   const { messages } = state.conversation;
   // Those taken back only wait for the input to take their text.
   const followups = (state.conversation.followups ?? []).filter((f) => !f.back);
