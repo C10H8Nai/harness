@@ -187,7 +187,8 @@ export class OpenCodeAdapter implements AgentAdapter {
     ]);
     if (version.code !== 0) return { error: version.stderr.trim() || t().cli.exited('opencode', version.code) };
     if (!/\bopencode\b/i.test(`${help.out}\n${help.stderr}`)) return { error: t().cli.notOpenCode };
-    return { version: version.out.trim() };
+    // Some builds print "opencode v2.4.5": the wizard already says OpenCode.
+    return { version: version.out.trim().replace(/^opencode\s+/i, '') };
   }
 
   /**
