@@ -16,11 +16,21 @@ export function useMenuPlacement(ref: RefObject<HTMLElement | null>): void {
     const menu = ref.current;
     const card = menu?.parentElement;
     if (!menu || !card) return;
-    const left = menuLeft(card.getBoundingClientRect(), menu.offsetWidth, document.documentElement.clientWidth);
-    menu.style.left = `${left}px`;
-    menu.style.right = 'auto';
-    // The middle capsule's rule centres its menu with a shift; the place worked out here replaces it.
-    menu.style.transform = 'none';
+    const place = () => {
+      const box = card.getBoundingClientRect();
+      // `left` counts from the menu's positioned ancestor, which need not be the card (a layout may place every
+      // card's menu within the whole row).
+      const origin = (menu.offsetParent ?? card).getBoundingClientRect().left;
+      menu.style.left = `${menuLeft(box, menu.offsetWidth, document.documentElement.clientWidth, 4, origin)}px`;
+      menu.style.right = 'auto';
+      // The middle capsule's rule centres its menu with a shift; the place worked out here replaces it.
+      menu.style.transform = 'none';
+    };
+    place();
+    // The menu widens once its lists arrive (a member's agents): a menu lined up with the card's right edge moves along.
+    const watch = new ResizeObserver(place);
+    watch.observe(menu);
+    return () => watch.disconnect();
   }, [ref]);
 }
 
