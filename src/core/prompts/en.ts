@@ -12,6 +12,14 @@ export const en = {
   customStrength: 'a member the user added; what it does well depends on the model it runs.',
   /** Added to the lead's roster line of a member nobody calls unless named. */
   namedOnly: 'Assign it only the tasks that need it: nobody calls it otherwise.',
+  /** Added to the lead's check and the moderator's summary when members the user added handed something in. */
+  customCheck: (lines: string) =>
+    [
+      'Members the user added handed in work here; the models they run can get things wrong:',
+      lines,
+      'Check what they handed in before you rely on it. If something is wrong, point it out and ask them to fix it.',
+    ].join('\n'),
+  customLine: (name: string, model?: string) => `- ${name} (model: ${model ?? 'unknown'})`,
 
   teamBrief: (self: string, others: string, cwd: string) =>
     [

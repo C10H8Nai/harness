@@ -5,7 +5,8 @@ import * as vscode from 'vscode';
 import { ClaudeAdapter } from '../core/agents/claude';
 import { CodexAdapter } from '../core/agents/codex';
 import { GeminiAdapter } from '../core/agents/gemini';
-import { Orchestrator, newConversation } from '../core/orchestrator';
+import { OpenCodeAdapter, type OpenCodeMember } from '../core/agents/opencode';
+import { Orchestrator, mentionTaken, newConversation } from '../core/orchestrator';
 import type { Logger } from '../core/proc';
 import { Router, type RouterConfig } from '../core/router';
 import {
@@ -20,7 +21,7 @@ import {
   type Prefs,
   type ViewState,
 } from '../core/types';
-import { extraMembers } from '../core/roster';
+import { extraMembers, isBuiltIn, memberKey, registerMembers, type MemberProblem } from '../core/roster';
 import { locale, resolveLocale, setLocale, t } from '../i18n';
 import type { ToHost, ToWebview } from '../protocol';
 import { ConversationStore } from './store';
@@ -34,8 +35,25 @@ const RUNS_AGENTS = new Set<ToHost['type']>(['send', 'review', 'fix', 'rerun', '
 const LIMITS_POLL_MS = 5 * 60_000;
 const LIMITS_MIN_GAP_MS = 60_000;
 
+/** A `harness.extraAgents` entry as the settings hold it: anything may be missing or of the wrong type. */
+interface ExtraAgentSetting extends OpenCodeMember {
+  id?: unknown;
+  type?: unknown;
+  label?: unknown;
+  enabled?: unknown;
+  autoPick?: unknown;
+}
+
+const MEMBER_PROBLEMS: Record<MemberProblem['kind'], string> = {
+  id: 'not a valid id (letters, digits and -, up to 20)',
+  taken: 'the id is taken by another member or an @name',
+  label: 'the name is not one @word of up to 20 characters, or it is taken',
+};
+
 export class Controller implements vscode.Disposable {
   private readonly adapters: Record<AgentId, AgentAdapter>;
+  /** The settings of each member the user added, by id: what its adapter runs with and whether it is on. */
+  private extra = new Map<AgentId, ExtraAgentSetting>();
   private readonly orch: Orchestrator;
   private readonly store: ConversationStore;
   private readonly webviews = new Set<vscode.Webview>();
@@ -66,6 +84,7 @@ export class Controller implements vscode.Disposable {
       codex: new CodexAdapter(() => cfg().get('agents.codex.path') || 'codex', logger),
       gemini: new GeminiAdapter(() => cfg().get('agents.gemini.path') || 'agy', logger),
     };
+    this.loadMembers(logger);
 
     const scratch = vscode.Uri.joinPath(context.globalStorageUri, 'scratch').fsPath;
     mkdirSync(scratch, { recursive: true });
@@ -114,11 +133,15 @@ export class Controller implements vscode.Disposable {
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration('harness.language')) applyLocale();
         if (e.affectsConfiguration('harness.telegram')) this.telegram.restart();
-        if (e.affectsConfiguration('harness.agents')) void this.refreshAgents();
+        if (e.affectsConfiguration('harness.extraAgents')) this.loadMembers(logger);
+        if (e.affectsConfiguration('harness.agents') || e.affectsConfiguration('harness.extraAgents')) void this.refreshAgents();
         else if (e.affectsConfiguration('harness')) this.scheduleEmit();
       }),
       // Agent paths are restricted settings: workspace values only apply once the folder is trusted.
-      vscode.workspace.onDidGrantWorkspaceTrust(() => void this.refreshAgents()),
+      vscode.workspace.onDidGrantWorkspaceTrust(() => {
+        this.loadMembers(logger);
+        void this.refreshAgents();
+      }),
     );
   }
 
@@ -131,22 +154,61 @@ export class Controller implements vscode.Disposable {
     void this.telegram.start();
   }
 
+  /**
+   * Registers the members in `harness.extraAgents`, in settings order, and gives each its adapter. The adapters object
+   * is shared with the router and the orchestrator, so it changes in place. An entry left out is logged with why.
+   */
+  private loadMembers(logger: Logger): void {
+    const entries = vscode.workspace.getConfiguration('harness').get<unknown>('extraAgents', []);
+    const list = (Array.isArray(entries) ? entries : []).filter((e): e is ExtraAgentSetting => !!e && typeof e === 'object');
+    const usable = list.filter((e) => {
+      if (e.type === 'opencode') return true;
+      this.log.error(`harness.extraAgents: skipped "${String(e.id)}": type ${JSON.stringify(e.type)} isn't supported`);
+      return false;
+    });
+    const problems = registerMembers(
+      usable.map((e) => ({ id: String(e.id ?? ''), label: typeof e.label === 'string' ? e.label : '', autoPick: e.autoPick === true })),
+      mentionTaken,
+    );
+    for (const p of problems) this.log.error(`harness.extraAgents: skipped "${p.id}": ${MEMBER_PROBLEMS[p.kind]}`);
+    for (const id of Object.keys(this.adapters)) if (!isBuiltIn(id)) delete this.adapters[id];
+    // The member is the entry that got in, which need not be the first with its id.
+    const skipped = new Set(problems.map((p) => p.index));
+    const extra = new Map<AgentId, ExtraAgentSetting>();
+    usable.forEach((e, i) => {
+      if (skipped.has(i)) return;
+      const id = memberKey(String(e.id ?? ''));
+      extra.set(id, e);
+      this.adapters[id] = new OpenCodeAdapter(id, () => this.extra.get(id) ?? {}, logger);
+    });
+    this.extra = extra;
+  }
+
   async refreshAgents(): Promise<void> {
-    // A member without an adapter here stays registered but never shows as installed.
-    const results = await Promise.all(AGENT_IDS.filter((id) => this.adapters[id]).map((id) => this.adapters[id].detect()));
-    for (const s of results) {
+    // A member without an adapter here stays registered but never shows as installed. A member removed or replaced
+    // while its CLI answers keeps none of the answers: they belong to an adapter no longer in use.
+    const current = (id: AgentId, adapter: AgentAdapter) => this.adapters[id] === adapter;
+    const checked = await Promise.all(
+      AGENT_IDS.filter((id) => this.adapters[id]).map(async (id) => {
+        const adapter = this.adapters[id];
+        return { adapter, status: await adapter.detect() };
+      }),
+    );
+    const results = checked.filter(({ adapter, status }) => current(status.id, adapter));
+    for (const { status: s } of results) {
       this.statuses[s.id] = s;
       this.log.info(`${s.id}: ${s.installed ? `${s.version} (${s.path})` : `unavailable: ${s.error}`}`);
     }
     this.scheduleEmit();
     await Promise.all(
       results
-        .filter((s) => s.installed)
-        .map(async (s) => {
-          this.cliModels[s.id] = await this.adapters[s.id].listModels?.().catch((e) => {
+        .filter(({ status }) => status.installed)
+        .map(async ({ adapter, status: s }) => {
+          const models = await adapter.listModels?.().catch((e) => {
             this.log.error(`${s.id}: couldn't list models: ${String(e)}`);
             return undefined;
           });
+          if (current(s.id, adapter)) this.cliModels[s.id] = models;
         }),
     );
     this.scheduleEmit();
@@ -164,14 +226,15 @@ export class Controller implements vscode.Disposable {
     const now = Date.now();
     await Promise.all(
       ids.map(async (id) => {
+        // A member removed since (even mid-run) has no adapter left to ask.
         const adapter = this.adapters[id];
-        if (!adapter.readLimits || (!force && now - (this.limitsReadAt[id] ?? 0) < LIMITS_MIN_GAP_MS)) return;
+        if (!adapter?.readLimits || (!force && now - (this.limitsReadAt[id] ?? 0) < LIMITS_MIN_GAP_MS)) return;
         this.limitsReadAt[id] = now;
         const limits = await adapter.readLimits().catch((e) => {
           this.log.error(`${id}: couldn't read limits: ${String(e)}`);
           return undefined;
         });
-        if (limits) this.updateLimits(id, limits);
+        if (limits && this.adapters[id] === adapter) this.updateLimits(id, limits);
       }),
     );
   }
@@ -353,6 +416,8 @@ export class Controller implements vscode.Disposable {
   }
 
   private isEnabled(id: AgentId): boolean {
+    // A member the user added is off until its own entry turns it on.
+    if (!isBuiltIn(id)) return this.extra.get(id)?.enabled === true;
     return vscode.workspace.getConfiguration('harness').get<boolean>(`agents.${id}.enabled`, true);
   }
 

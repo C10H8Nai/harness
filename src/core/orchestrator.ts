@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { formatReset, t } from '../i18n';
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
-import { customMention, manualMembers } from './roster';
+import { customMention, isBuiltIn, manualMembers } from './roster';
 import { prompts } from './prompts';
 import type { Logger } from './proc';
 import { truncate } from './proc';
@@ -444,10 +444,11 @@ export class Orchestrator {
       seenAfter: last,
       ephemeral: true,
       failover: { prefs },
-      task: prompts().synthesis(
-        messageText(question),
-        ok.map((m) => `\n### ${AGENT_LABELS[m.agent!]}\n${truncate(messageText(m), 6000)}`).join('\n'),
-      ),
+      task:
+        prompts().synthesis(
+          messageText(question),
+          ok.map((m) => `\n### ${AGENT_LABELS[m.agent!]}\n${truncate(messageText(m), 6000)}`).join('\n'),
+        ) + this.customCheck(ok),
     });
   }
 
@@ -573,7 +574,8 @@ export class Orchestrator {
         const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team, manual: manualMembers(team) };
         const mayPlan = prefs.autopilot && iteration < max;
         const last = this.settledUntil();
-        const prompt = reportTask(messageText(goal), tasks, iteration, mayPlan ? this.deps.router.roster(ctx) : undefined);
+        const done = tasks.map((task) => task.status === 'done' && task.messageId && this.find(task.messageId)).filter((m): m is ChatMessage => !!m);
+        const prompt = reportTask(messageText(goal), tasks, iteration, mayPlan ? this.deps.router.roster(ctx) : undefined) + this.customCheck(done);
         const notices = t().notices;
         const report = await this.dispatch({
           route: this.deps.router.finish(
@@ -816,7 +818,8 @@ export class Orchestrator {
         );
 
         // A stale native session (deleted, other machine): start fresh once.
-        if (!outcome.ok && session && !ac.signal.aborted && !msg.parts.length && /session|conversation|thread|not found|no such/i.test(outcome.error ?? '')) {
+        const lost = outcome.sessionLost ?? /session|conversation|thread|not found|no such/i.test(outcome.error ?? '');
+        if (!outcome.ok && session && !ac.signal.aborted && !msg.parts.length && lost) {
           this.deps.log.info(`${route.agent}: session ${session.id} unusable (${outcome.error}); starting a new one`);
           delete conv.sessions[route.agent];
           session = undefined;
@@ -827,6 +830,7 @@ export class Orchestrator {
           conv.sessions[route.agent] = { id: outcome.sessionId, seen: Math.max(session?.seen ?? -1, o.seenAfter) };
         }
         if (outcome.usage) msg.usage = outcome.usage;
+        if (outcome.notice) this.notice(outcome.notice, msg.id);
         if (!msg.parts.some((p) => p.type === 'text') && outcome.text) msg.parts.push({ type: 'text', text: outcome.text });
         if (ac.signal.aborted) msg.status = 'stopped';
         else if (outcome.ok) {
@@ -959,8 +963,9 @@ export class Orchestrator {
     for (let i = Math.min(until, msgs.length - 1); i > seen && budget > 0; i--) {
       const m = msgs[i];
       if (exclude.includes(m.id) || m.role === 'system' || m.status !== 'done') continue;
-      // The agent's own replies already live in its native session (synthesis runs are ephemeral, so keep those).
-      if (m.agent === agent && m.kind !== 'synthesis') continue;
+      // A resumed native session already holds the agent's own replies (synthesis runs are ephemeral, so keep those).
+      // A new one, first or after the old one was lost, holds nothing: they go in like everyone else's.
+      if (m.agent === agent && m.kind !== 'synthesis' && seen >= 0) continue;
       const entry = formatForContext(m);
       if (!entry) continue;
       budget -= entry.length;
@@ -1008,6 +1013,18 @@ export class Orchestrator {
     this.conversation.updatedAt = Date.now();
     this.deps.onChange();
     return msg;
+  }
+
+  /**
+   * Members the user added may run models that get things wrong (P01S10 D10): whoever checks the work or sums up the
+   * answers is told who of them handed something in, on which model, and to check it.
+   */
+  private customCheck(done: ChatMessage[]): string {
+    const last = new Map(done.filter((m) => m.status === 'done' && m.agent && !isBuiltIn(m.agent)).map((m) => [m.agent!, m]));
+    if (!last.size) return '';
+    const p = prompts();
+    const lines = [...last.values()].map((m) => p.customLine(AGENT_LABELS[m.agent!], m.route?.resolvedModel ?? m.route?.model));
+    return `\n\n${p.customCheck(lines.join('\n'))}`;
   }
 
   private notice(text: string, replyTo?: string): void {

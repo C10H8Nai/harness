@@ -1,0 +1,375 @@
+import { createHash } from 'node:crypto';
+import { readFile, readdir } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { isAbsolute, join, relative, resolve } from 'node:path';
+import { t } from '../../i18n';
+import type { AgentAdapter, AgentEvent, AgentId, AgentLimits, AgentStatus, Autonomy, RunOutcome, RunRequest, Usage } from '../types';
+import { type JsonlRun, type Logger, nullLogger, resolveBinary, runJsonl, truncate, tryParseJson } from '../proc';
+import { shortPath } from './claude';
+
+/** A member that runs OpenCode, as its `harness.extraAgents` entry describes it. */
+export interface OpenCodeMember {
+  /** The CLI; empty: `opencode` on PATH, then the one OpenCode Desktop ships. */
+  path?: string;
+  /** The member's own config folder (`OPENCODE_CONFIG_DIR`); empty: OpenCode's own. */
+  home?: string;
+  /** The OpenCode agent each Harness permission runs as; none: the CLI's default agent. */
+  cliAgents?: Partial<Record<Autonomy, string>>;
+  /** Seconds without any event before a run is stopped. */
+  idleSeconds?: number;
+  /** Seconds a run may take at most. */
+  maxSeconds?: number;
+}
+
+export const OPENCODE_IDLE_SECONDS = 600;
+export const OPENCODE_MAX_SECONDS = 3600;
+/** The CLI calls around a run (agent list, session check) answer within seconds; this only stops a stuck one. */
+const HELPER_TIMEOUT_MS = 60_000;
+
+interface Rule {
+  action: string;
+  resource: string;
+  effect: 'allow' | 'deny';
+}
+
+/**
+ * Drives OpenCode via `opencode run --format json`. Every run goes through a private server (`--standalone`): only
+ * then do the permission override and the member's home apply, and stopping the process tree ends that server too.
+ */
+export class OpenCodeAdapter implements AgentAdapter {
+  constructor(
+    readonly id: AgentId,
+    private readonly member: () => OpenCodeMember,
+    private readonly log: Logger = nullLogger,
+  ) {}
+
+  async detect(): Promise<AgentStatus> {
+    const path = await this.binary();
+    if (!path) return { id: this.id, installed: false, error: t().cli.notFound(this.member().path?.trim() || 'opencode') };
+    if (!this.home()) return { id: this.id, installed: false, path, error: t().cli.homeNotAbsolute(this.member().home ?? '') };
+    const res = await this.cli(path, ['--version'], homedir(), {});
+    if (res.code !== 0) return { id: this.id, installed: false, path, error: res.stderr.trim() || t().cli.exited('opencode', res.code) };
+    return { id: this.id, installed: true, version: res.out.trim(), path };
+  }
+
+  async run(req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
+    const m = this.member();
+    const autonomy: Autonomy = req.ephemeral ? 'readonly' : req.autonomy;
+    const idleSeconds = seconds(m.idleSeconds, OPENCODE_IDLE_SECONDS);
+    const maxSeconds = seconds(m.maxSeconds, OPENCODE_MAX_SECONDS);
+    // Stop and the overall limit cover the whole call, the CLI calls before and after the run included. Both timers
+    // end it the way Stop does; only the reason shown differs.
+    const ac = new AbortController();
+    const stop = () => ac.abort();
+    if (signal.aborted) ac.abort();
+    else signal.addEventListener('abort', stop, { once: true });
+    let expired: string | undefined;
+    const expire = (why: string) => () => {
+      expired ??= why;
+      ac.abort();
+    };
+    const cap = setTimeout(expire(t().cli.maxTimeout(maxSeconds)), maxSeconds * 1000);
+    let idle: NodeJS.Timeout | undefined;
+    const state = new OpenCodeStream(req.cwd, onEvent, this.log);
+    let notice: string | undefined;
+    // Every failure says whether the session is gone, so no other "not found" (a plugin, a model) drops a live one.
+    const fail = (error: string, sessionLost = false): RunOutcome => ({
+      ok: false,
+      text: state.text,
+      sessionId: state.sessionId ?? req.sessionId,
+      usage: state.usage,
+      error: signal.aborted ? t().cli.stopped : (expired ?? error),
+      sessionLost,
+      ...(notice && { notice }),
+    });
+    try {
+      const path = await this.binary();
+      if (!path) return fail(t().cli.notFound(m.path?.trim() || 'opencode'));
+      const home = this.home();
+      if (!home) return fail(t().cli.homeNotAbsolute(m.home ?? ''));
+      const env = this.env(autonomy, home);
+
+      // The limits go into every agent the CLI has, read now: one the user added or made the default since gets them too.
+      let agents: string[];
+      try {
+        agents = (await this.agentList(path, req.cwd, env, ac.signal)).map((a) => a.id);
+      } catch (e) {
+        return fail(e instanceof Error ? e.message : String(e));
+      }
+      const agent = m.cliAgents?.[autonomy]?.trim();
+      if (agent && !agents.includes(agent)) return fail(t().cli.agentMissing(agent));
+
+      // OpenCode starts a new conversation under an id it doesn't know, without a word: check it first. Only its own
+      // "Session not found" means the session is gone; the orchestrator then starts afresh with the chat as context.
+      if (req.sessionId) {
+        const res = await this.cli(path, ['session', 'export', req.sessionId, '--standalone'], req.cwd, env, ac.signal);
+        if (ac.signal.aborted) return fail(t().cli.stopped);
+        if (res.code !== 0 && /session not found/i.test(res.stderr)) {
+          return fail(res.stderr.trim().split('\n').pop() || `Session not found: ${req.sessionId}`, true);
+        }
+      }
+
+      const args = ['run', '--format', 'json', '--standalone'];
+      if (agent) args.push('--agent', agent);
+      if (req.model) args.push('--model', req.model);
+      if (req.sessionId) args.push('--session', req.sessionId);
+      if (req.ephemeral) args.push('--archived');
+      if (autonomy === 'full') args.push('--auto');
+      // No system prompt flag: new sessions get the brief inline, as with Codex.
+      const prompt = !req.sessionId && req.systemPrompt ? `${req.systemPrompt}\n\n---\n\n${req.prompt}` : req.prompt;
+      const runEnv = { ...env, OPENCODE_CONFIG_CONTENT: opencodeConfig(autonomy, req.cwd, home, agents) };
+
+      // Full access has a shell, which no permission rule stops from writing the member's config: say so afterwards.
+      const before = autonomy === 'full' ? await configDigest(home) : undefined;
+      const quiet = setTimeout(expire(t().cli.idleTimeout(idleSeconds)), idleSeconds * 1000);
+      idle = quiet;
+      // The prompt goes through stdin, which is closed after it: left open, `run` never starts.
+      const res = await runJsonl(path, args, { cwd: req.cwd, stdin: prompt, signal: ac.signal, env: runEnv, log: this.log }, (line) => {
+        if (!expired) quiet.refresh();
+        state.handle(tryParseJson(line));
+      });
+      clearTimeout(quiet);
+      const changed = before && configChanges(before, await configDigest(home));
+      if (changed?.length) notice = t().cli.configChanged(changed.join(', '));
+      if (ac.signal.aborted) return fail(t().cli.stopped);
+      if (state.failure || res.code !== 0) {
+        return fail(state.failure ?? (res.stderr.trim().split('\n').slice(-3).join('\n') || t().cli.exited('opencode', res.code)));
+      }
+      const sessionId = state.sessionId ?? req.sessionId;
+      if (sessionId && !req.model && !req.ephemeral) {
+        const model = await this.usedModel(path, sessionId, req.cwd, env, ac.signal);
+        if (ac.signal.aborted) return fail(t().cli.stopped);
+        if (model) onEvent({ kind: 'model', model });
+      }
+      const structured = req.jsonSchema ? tryParseJson(state.lastText.trim()) : undefined;
+      return { ok: true, text: state.text, sessionId, usage: state.usage, structured, ...(notice && { notice }) };
+    } finally {
+      clearTimeout(cap);
+      clearTimeout(idle);
+      signal.removeEventListener('abort', stop);
+    }
+  }
+
+  /** No subscription quota: neither window exists, so routing never holds one against it. */
+  async readLimits(): Promise<AgentLimits> {
+    return { fiveHour: null, weekly: null, updatedAt: Date.now() };
+  }
+
+  /** Every model the CLI reports, as `provider/model`. */
+  async listModels(): Promise<string[]> {
+    const path = await this.binary();
+    const home = this.home();
+    if (!path || !home) return [];
+    const res = await this.cli(path, ['models', '--standalone'], homedir(), this.env('readonly', home));
+    if (res.code !== 0) throw new Error(res.stderr.trim() || t().cli.exited('opencode', res.code));
+    return res.out.split('\n').map((l) => l.trim()).filter((l) => /^[^\s/]+\/\S+$/.test(l));
+  }
+
+  /** The agents the CEO can map a permission to: the primary ones the CLI shows. */
+  async listAgents(): Promise<string[]> {
+    const path = await this.binary();
+    const home = this.home();
+    if (!path || !home) return [];
+    const agents = await this.agentList(path, homedir(), this.env('readonly', home));
+    return agents.filter((a) => a.mode === 'primary' && !a.hidden).map((a) => a.id);
+  }
+
+  private async binary(): Promise<string | undefined> {
+    const set = this.member().path?.trim();
+    if (set) return resolveBinary(set);
+    return (await resolveBinary('opencode')) ?? (await desktopCli());
+  }
+
+  /**
+   * The member's home as an absolute path, the one the CLI, the rules and the config check all use: the folder set for
+   * it (`~` is the user's home folder), else the one OpenCode reads by itself. None for a relative folder, which each
+   * call would resolve against a different working folder.
+   */
+  private home(): string | undefined {
+    const set = this.member().home?.trim();
+    if (!set) return process.env.OPENCODE_CONFIG_DIR || join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'opencode');
+    const path = set === '~' || /^~[\\/]/.test(set) ? join(homedir(), set.slice(1)) : set;
+    return isAbsolute(path) ? resolve(path) : undefined;
+  }
+
+  private env(autonomy: Autonomy, home: string): NodeJS.ProcessEnv {
+    return {
+      // Only a home of its own is passed on; otherwise OpenCode finds its folder as usual.
+      ...(this.member().home?.trim() && { OPENCODE_CONFIG_DIR: home }),
+      // A project's own config could open what the allowlist closes; full access loads it as usual.
+      ...(autonomy !== 'full' && { OPENCODE_DISABLE_PROJECT_CONFIG: '1' }),
+    };
+  }
+
+  /** The CLI's agents. Throws unless it names every one of them: an agent left out would run without the limits. */
+  private async agentList(path: string, cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<{ id: string; mode?: string; hidden?: boolean }[]> {
+    const res = await this.cli(path, ['debug', 'agents', '--standalone'], cwd, env, signal);
+    const list = tryParseJson(res.out);
+    if (res.code !== 0 || !Array.isArray(list)) {
+      throw new Error(t().cli.agentsUnreadable(res.stderr.trim().split('\n').slice(-3).join('\n') || t().cli.exited('opencode', res.code)));
+    }
+    if (!list.length || list.some((a) => typeof a?.id !== 'string' || !a.id.trim())) throw new Error(t().cli.agentsInvalid);
+    return list;
+  }
+
+  /** The model of the session's last answer, which OpenCode records even when Harness pinned none. */
+  private async usedModel(path: string, sessionId: string, cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string | undefined> {
+    const res = await this.cli(path, ['session', 'export', sessionId, '--standalone'], cwd, env, signal);
+    const data = tryParseJson(res.out.slice(Math.max(0, res.out.indexOf('{'))));
+    const messages: any[] = Array.isArray(data?.messages) ? data.messages : [];
+    const model = [...messages].reverse().find((x) => x?.type === 'assistant' && typeof x.model?.id === 'string')?.model;
+    return model && (model.providerID ? `${model.providerID}/${model.id}` : model.id);
+  }
+
+  /** A CLI call that reads no stdin (it is closed at once, so nothing waits on it) and is cut off if it hangs. */
+  private async cli(path: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<JsonlRun & { out: string }> {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), HELPER_TIMEOUT_MS);
+    const stop = () => ac.abort();
+    if (signal?.aborted) ac.abort();
+    else signal?.addEventListener('abort', stop, { once: true });
+    const lines: string[] = [];
+    try {
+      const res = await runJsonl(path, args, { cwd, env, signal: ac.signal, log: this.log }, (l) => lines.push(l));
+      return { ...res, out: lines.join('\n') };
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
+    }
+  }
+}
+
+/**
+ * The rules Harness adds for a permission, last match wins. Read-only and edits deny everything, then allow only their
+ * tools; edits stay in the working folder. The member may read its home, and write it with edits. Its config files
+ * stay out of the edit tools' reach, at full access too. Paths are written every way OpenCode's edit check may see
+ * them: relative to the working folder, absolute on another drive, with either slash.
+ */
+export function opencodePermissions(autonomy: Autonomy, cwd: string, home: string): Rule[] {
+  const rule = (effect: Rule['effect'], action: string, resource: string): Rule => ({ action, resource, effect });
+  const inside = (dir: string, rel: boolean) => forms(dir, cwd, rel).flatMap((d) => [`${d}/*`, `${d}\\*`, `${d}/**`]);
+  const protect = [...['opencode.json', 'opencode.jsonc'].flatMap((f) => forms(join(home, f), cwd, true)), ...inside(join(home, 'agents'), true)].map((r) =>
+    rule('deny', 'edit', r),
+  );
+  if (autonomy === 'full') return protect;
+  const edits = autonomy === 'auto';
+  return [
+    rule('deny', '*', '*'),
+    ...['read', 'glob', 'grep', ...(edits ? ['edit'] : [])].map((a) => rule('allow', a, '*')),
+    rule('deny', 'read', '*.env'),
+    rule('deny', 'read', '*.env.*'),
+    // OpenCode lets edits reach the whole git repository; these keep them in the working folder, like the other CLIs.
+    ...(edits ? [rule('deny', 'edit', '../*'), rule('deny', 'edit', '..\\*')] : []),
+    ...inside(home, false).map((r) => rule('allow', 'external_directory', r)),
+    // After the `../*` denial, so a home next to the working folder stays writable.
+    ...(edits ? [...inside(home, true).map((r) => rule('allow', 'edit', r)), ...protect] : []),
+  ];
+}
+
+/** The `OPENCODE_CONFIG_CONTENT` of a run: the rules at the top and in every agent, so no agent's own allowances win. */
+export function opencodeConfig(autonomy: Autonomy, cwd: string, home: string, agents: string[]): string {
+  const permissions = opencodePermissions(autonomy, cwd, home);
+  return JSON.stringify({ permissions, agents: Object.fromEntries(agents.map((a) => [a, { permissions }])) });
+}
+
+/** A path as OpenCode may match it: absolute, and with `rel` also relative to the working folder; both slashes. */
+function forms(p: string, cwd: string, rel: boolean): string[] {
+  const out = [p, p.replace(/\\/g, '/')];
+  const r = relative(cwd, p);
+  if (rel && r && !isAbsolute(r)) out.unshift(r, r.replace(/\\/g, '/'), r.replace(/\//g, '\\'));
+  return [...new Set(out)];
+}
+
+function seconds(v: number | undefined, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback;
+}
+
+/** OpenCode Desktop's own CLI, found where the Windows installer puts it. */
+async function desktopCli(): Promise<string | undefined> {
+  if (process.platform !== 'win32') return undefined;
+  const local = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
+  return resolveBinary(join(local, 'Programs', 'ai.opencode.desktop', 'resources', 'opencode-cli.exe'));
+}
+
+/** The member's config files (the two config names and everything under `agents/`) by their hash. */
+async function configDigest(home: string): Promise<Map<string, string>> {
+  const under = await readdir(join(home, 'agents'), { recursive: true }).catch(() => [] as string[]);
+  const names = ['opencode.json', 'opencode.jsonc', ...under.map((n) => join('agents', String(n)))];
+  const out = new Map<string, string>();
+  for (const name of names) {
+    const body = await readFile(join(home, name)).catch(() => undefined);
+    if (body) out.set(name.replace(/\\/g, '/'), createHash('sha256').update(body).digest('hex'));
+  }
+  return out;
+}
+
+function configChanges(before: Map<string, string>, after: Map<string, string>): string[] {
+  return [...new Set([...before.keys(), ...after.keys()])].filter((n) => before.get(n) !== after.get(n));
+}
+
+class OpenCodeStream {
+  sessionId?: string;
+  usage?: Usage;
+  failure?: string;
+  text = '';
+  lastText = '';
+
+  constructor(
+    private readonly cwd: string,
+    private readonly emit: (e: AgentEvent) => void,
+    private readonly log: Logger,
+  ) {}
+
+  handle(ev: any): void {
+    if (!ev || typeof ev !== 'object') return;
+    if (!this.sessionId && typeof ev.sessionID === 'string' && ev.sessionID) {
+      this.sessionId = ev.sessionID;
+      this.emit({ kind: 'session', id: ev.sessionID });
+    }
+    const part = ev.part ?? {};
+    switch (ev.type) {
+      case 'text': {
+        // A whole text block arrives at once: `run` has no deltas.
+        const text = String(part.text ?? '');
+        if (!text) return;
+        const newBlock = this.text.length > 0;
+        this.text += (newBlock ? '\n\n' : '') + text;
+        this.lastText = text;
+        this.emit({ kind: 'text', delta: text, newBlock });
+        break;
+      }
+      case 'tool_use': {
+        // Reported once the tool is done, so it starts and ends here.
+        const id = String(part.id ?? part.partID ?? '');
+        const name = String(part.tool ?? 'tool');
+        this.emit({ kind: 'tool', id, name: name.charAt(0).toUpperCase() + name.slice(1), detail: toolDetail(part.state?.input, this.cwd) });
+        this.emit({ kind: 'tool_done', id, ok: part.state?.status === 'completed' });
+        break;
+      }
+      case 'step_finish': {
+        // One entry per model step; Harness keeps the latest, so send the sum so far.
+        const tk = part.tokens ?? {};
+        const u = this.usage ?? { input: 0, output: 0, cached: 0 };
+        this.usage = { input: u.input + (tk.input ?? 0), output: u.output + (tk.output ?? 0), cached: (u.cached ?? 0) + (tk.cache?.read ?? 0) };
+        this.emit({ kind: 'usage', usage: this.usage });
+        break;
+      }
+      case 'error':
+        this.failure = String(ev.error?.message || ev.error?.type || 'opencode error');
+        break;
+      case 'retry':
+        this.log.info(`opencode: retrying (attempt ${ev.attempt ?? '?'}): ${truncate(JSON.stringify(ev.error ?? ''), 300)}`);
+        break;
+    }
+  }
+}
+
+function toolDetail(input: any, cwd: string): string | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  if (typeof input.command === 'string') return truncate(input.command, 140);
+  const file = input.filePath ?? input.path;
+  if (typeof input.pattern === 'string') return truncate(typeof file === 'string' ? t().cli.inPath(input.pattern, shortPath(file, cwd)) : input.pattern, 140);
+  if (typeof file === 'string') return truncate(shortPath(file, cwd), 140);
+  if (typeof input.url === 'string') return truncate(input.url, 140);
+  return undefined;
+}

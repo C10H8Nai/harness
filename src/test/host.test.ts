@@ -1,7 +1,7 @@
 // Extension host end-to-end: activation → webview → chat flows, with `vscode` mocked and
 // fake CLIs replaying recorded streams (no quota spent).
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -201,6 +201,69 @@ test('handoff: an agent that @mentions a colleague passes the turn; the relay st
   assert.equal(notice.role, 'system');
   assert.match(notice.parts.map((p: any) => p.text).join(''), /2 раз подряд.*Gemini \(зовёт Codex\)/);
   dispose();
+});
+
+test('custom members: the entry that got in runs; answers about a member removed or replaced meanwhile are dropped (P01S10C02)', async () => {
+  const ping = readFileSync(resolve(__dirname, '../src/test/fixtures/opencode-ping.jsonl'), 'utf8').trim().split(/\r?\n/);
+  // Each stand-in OpenCode lists its own model; once `slow` is in its folder, all but --version answer after a pause.
+  const cli = (model: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-oc-'));
+    const bin = join(dir, 'oc');
+    writeFileSync(
+      bin,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const wait = args[0] !== '--version' && fs.existsSync(${JSON.stringify(join(dir, 'slow'))}) ? 1500 : 0;
+process.stdin.resume();
+process.stdin.on('end', () => setTimeout(() => {
+  if (args[0] === '--version') console.log('2.4.5');
+  else if (args[0] === 'models') console.log(${JSON.stringify(model)});
+  else if (args[0] === 'debug') console.log('[{"id":"build","mode":"primary"}]');
+  else if (args[0] === 'session') console.log('{"messages":[]}');
+  else console.log(${JSON.stringify(ping.join('\n'))});
+}, wait));
+`,
+    );
+    chmodSync(bin, 0o755);
+    if (process.platform === 'win32') writeFileSync(`${bin}.cmd`, '@node "%~dp0oc" %*\r\n');
+    return { bin, slow: () => writeFileSync(join(dir, 'slow'), '') };
+  };
+  const first = cli('lmstudio/qwen');
+  const second = cli('lmstudio/other');
+  const { webview, last, dispose } = startHost({
+    'harness.extraAgents': [
+      // Named like Claude: left out. The member is the next entry with its id, with that entry's CLI and switch.
+      { id: 'qwen', type: 'opencode', label: 'Claude', path: join(tmpdir(), 'no-such-cli') },
+      { id: 'Qwen', type: 'opencode', label: 'Qwen', path: first.bin, enabled: true },
+    ],
+  });
+  try {
+    webview.send({ type: 'ready' });
+    const qwen = () => last()?.agents.find((a) => a.id === 'qwen');
+    await until(() => qwen()?.models?.length, 'qwen detected');
+    assert.deepEqual([qwen()!.installed, qwen()!.enabled, qwen()!.version, qwen()!.models], [true, true, '2.4.5', ['lmstudio/qwen']]);
+
+    // Replaced by another entry with the same id while the old CLI still lists its models: the old list comes back
+    // last and is dropped.
+    first.slow();
+    webview.send({ type: 'command', command: 'refresh' });
+    await new Promise((r) => setTimeout(r, 300));
+    vscode.changeSetting('harness.extraAgents', [{ id: 'qwen', type: 'opencode', label: 'Qwen', path: second.bin, enabled: true }]);
+    await new Promise((r) => setTimeout(r, 2500));
+    assert.deepEqual(qwen()?.models, ['lmstudio/other']);
+
+    // Removed mid-run: the run ends on its old adapter; reading the quota afterwards finds nobody to ask.
+    second.slow();
+    webview.send({ type: 'send', text: '@Qwen hi', prefs: { mode: 'auto', profile: 'balanced', autonomy: 'readonly' } });
+    await until(() => last()?.running, 'qwen running');
+    vscode.changeSetting('harness.extraAgents', []);
+    await until(() => (last()?.running === false ? true : undefined), 'run ended', 20_000);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(last()!.agents.some((a) => a.id === 'qwen'), false);
+  } finally {
+    dispose();
+  }
 });
 
 test('restricted mode: the chat opens but agents do not run until the folder is trusted', async () => {

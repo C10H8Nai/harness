@@ -357,6 +357,13 @@ export const ru: Strings = {
     noAnswer: (cli) => `${cli} завершил запуск без ответа`,
     items: (n) => `${n} пунктов`,
     inPath: (pattern, path) => `${pattern} в ${path}`,
+    idleTimeout: (s) => `нет вывода ${s} с — запуск остановлен`,
+    maxTimeout: (s) => `превышен лимит ${s} с — запуск остановлен`,
+    agentsUnreadable: (why) => `не удалось прочитать агентов OpenCode, запуск не начат: ${why}`,
+    agentsInvalid: 'список агентов OpenCode пуст или без имён, запуск не начат',
+    agentMissing: (agent) => `агента OpenCode «${agent}», заданного для этого режима, нет среди агентов OpenCode; выберите другого в настройках`,
+    homeNotAbsolute: (dir) => `домашняя папка участника «${dir}» должна быть полным путём (или начинаться с ~)`,
+    configChanged: (files) => `конфигурация OpenCode изменилась во время запуска: ${files}`,
   },
 };
 
