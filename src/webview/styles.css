@@ -1876,36 +1876,34 @@ kbd {
 }
 
 /*
- * One row of cards, all as tall as the row: the members scroll sideways under the user's card, which stays at the
- * left, and the scroll bar runs under every card alike.
+ * The user's card on the left, the members in a row of their own that scrolls sideways, its scroll bar under them
+ * only. The user's card leaves below it what the bar takes (`--members-bar`, measured), so all cards end alike.
  */
 .looks-cards {
-  --user-card: clamp(120px, 38%, 210px);
   display: flex;
   gap: 12px;
   align-items: stretch;
+}
+
+.looks-cards > .look-card {
+  flex: 0 0 clamp(120px, 38%, 210px);
+  margin-bottom: calc(var(--members-bar, 0px) + 6px);
+}
+
+.looks-members {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 12px;
   padding-bottom: 6px;
   overflow-x: auto;
   scroll-snap-type: x proximity;
-  scroll-padding-left: calc(var(--user-card) + 12px);
 }
 
-/* Never wider than what the user's card leaves: in a narrow side bar one whole card shows at a time. */
-.looks-cards > .look-card {
-  flex: 0 0 min(210px, calc(100% - var(--user-card) - 12px));
+/* Never wider than the row: in a narrow side bar one whole card shows at a time. */
+.looks-members > .look-card {
+  flex: 0 0 min(210px, 100%);
   scroll-snap-align: end;
-}
-
-.looks-cards > .look-card.agent-user {
-  position: sticky;
-  left: 0;
-  z-index: 1;
-  flex-basis: var(--user-card);
-  /* Opaque, and covering the gap after it, so the cards passing under it don't show through. */
-  background:
-    linear-gradient(var(--surface), var(--surface)),
-    var(--vscode-editorWidget-background, var(--vscode-editor-background));
-  box-shadow: 12px 0 0 0 var(--vscode-editorWidget-background, var(--vscode-editor-background));
 }
 
 .look-card {
@@ -1930,6 +1928,11 @@ kbd {
 
 .look-avatar {
   position: relative;
+  /*
+   * A block, not the inline .avatar: inline, it sat on a line whose baseline left a gap under a picture but not under
+   * initials or the icon, so cards with a picture had their fields lower.
+   */
+  display: grid;
   overflow: hidden;
   width: 84px;
   height: 84px;
