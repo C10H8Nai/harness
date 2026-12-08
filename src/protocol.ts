@@ -20,7 +20,10 @@ export type ToHost =
   | { type: 'openFile'; path: string }
   | { type: 'openLink'; url: string }
   | { type: 'copy'; text: string }
-  | { type: 'command'; command: 'settings' | 'refresh' | 'limits' | 'log' | 'trust' | 'telegram' };
+  | { type: 'command'; command: 'settings' | 'refresh' | 'limits' | 'log' | 'trust' | 'telegram' | 'addMember' };
 
 /** Extension host → webview. */
-export type ToWebview = { type: 'state'; state: ViewState };
+export type ToWebview =
+  | { type: 'state'; state: ViewState }
+  /** A member was just added: put its @name in the input, ahead of what is there, for the user to send. */
+  | { type: 'mention'; name: string };

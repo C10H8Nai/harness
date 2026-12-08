@@ -49,20 +49,39 @@ export function registerMembers(extra: readonly ExtraMember[], taken: (word: str
   for (const key of Object.keys(AGENT_LABELS)) delete AGENT_LABELS[key];
   Object.assign(AGENT_LABELS, BUILTIN_LABELS);
   // Members join one by one, so each is checked against the built-in three and those accepted before it.
-  const inUse = (word: string, id: AgentId) => USER_WORDS.includes(word.toLowerCase()) || !!customMention(word) || taken(word, id);
   for (const [index, m] of extra.entries()) {
     const id = memberKey(String(m.id ?? ''));
-    const label = (typeof m.label === 'string' && m.label.trim()) || id;
-    if (!/^[a-z0-9][a-z0-9-]{0,19}$/.test(id)) problems.push({ id: String(m.id ?? ''), kind: 'id', index });
-    else if (AGENT_IDS.includes(id) || inUse(id, id)) problems.push({ id, kind: 'taken', index });
-    else if (label.toLowerCase() !== id && (!NAME.test(label) || inUse(label, id))) problems.push({ id, kind: 'label', index });
+    const kind = memberProblem(m, taken);
+    if (kind) problems.push({ id: kind === 'id' ? String(m.id ?? '') : id, kind, index });
     else {
       AGENT_IDS.push(id);
-      AGENT_LABELS[id] = label;
+      AGENT_LABELS[id] = (typeof m.label === 'string' && m.label.trim()) || id;
       if (m.autoPick) autoPicked.add(id);
     }
   }
   return problems;
+}
+
+/**
+ * Why `m` could not join the roster as it stands (the built-in three and the members already in), or nothing when it
+ * could. The roster is left as it is, so the add-member wizard can check a name while the user types it.
+ */
+export function memberProblem(m: ExtraMember, taken: (word: string, id: AgentId) => boolean = () => false): MemberProblem['kind'] | undefined {
+  const id = memberKey(String(m.id ?? ''));
+  const label = (typeof m.label === 'string' && m.label.trim()) || id;
+  if (!/^[a-z0-9][a-z0-9-]{0,19}$/.test(id)) return 'id';
+  if (AGENT_IDS.includes(id) || wordInUse(id, id, taken)) return 'taken';
+  if (label.toLowerCase() !== id && labelProblem(label, id, taken)) return 'label';
+  return undefined;
+}
+
+/** Whether `label` can't be the name of member `id`: not one @word, or someone's already. */
+export function labelProblem(label: string, id: AgentId, taken: (word: string, id: AgentId) => boolean = () => false): boolean {
+  return !NAME.test(label) || wordInUse(label, id, taken);
+}
+
+function wordInUse(word: string, id: AgentId, taken: (word: string, id: AgentId) => boolean): boolean {
+  return USER_WORDS.includes(word.toLowerCase()) || !!customMention(word) || taken(word, id);
 }
 
 /** The user's member that `word` (its id or its name, in any case) calls. */

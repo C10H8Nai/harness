@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import { ClaudeAdapter } from '../core/agents/claude';
 import { CodexAdapter } from '../core/agents/codex';
 import { GeminiAdapter } from '../core/agents/gemini';
-import { OpenCodeAdapter, type OpenCodeMember } from '../core/agents/opencode';
+import { OpenCodeAdapter, openCodeCandidates, type OpenCodeMember } from '../core/agents/opencode';
 import { Orchestrator, mentionTaken, newConversation } from '../core/orchestrator';
 import type { Logger } from '../core/proc';
 import { Router, type RouterConfig } from '../core/router';
@@ -24,6 +24,7 @@ import {
 import { extraMembers, isBuiltIn, memberKey, registerMembers, type MemberProblem } from '../core/roster';
 import { locale, resolveLocale, setLocale, t } from '../i18n';
 import type { ToHost, ToWebview } from '../protocol';
+import { quickInputUi, runAddMember, savedPaths, saveMember, type WizardUi } from './addMember';
 import { ConversationStore } from './store';
 import { renderHtml } from './html';
 import { TelegramService } from './telegram/service';
@@ -70,6 +71,11 @@ export class Controller implements vscode.Disposable {
   private panel?: vscode.WebviewPanel;
   readonly telegram: TelegramService;
   private emitTimer?: NodeJS.Timeout;
+  /** The add-member wizard while it is open: a second call waits for it rather than opening another. */
+  private adding?: Promise<void>;
+  /** A new member's @name waiting for the chat view to load, and the views loaded (said they were ready). */
+  private pendingMention?: string;
+  private readonly loaded = new WeakSet<vscode.Webview>();
   private saveTimer?: NodeJS.Timeout;
 
   constructor(
@@ -245,7 +251,7 @@ export class Controller implements vscode.Disposable {
     webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist')] };
     webview.html = renderHtml(webview, this.context.extensionUri, locale());
     this.webviews.add(webview);
-    const sub = webview.onDidReceiveMessage((m: ToHost) => this.handle(m).catch((e) => this.log.error(`handler: ${String(e)}`)));
+    const sub = webview.onDidReceiveMessage((m: ToHost) => this.handle(m, webview).catch((e) => this.log.error(`handler: ${String(e)}`)));
     return new vscode.Disposable(() => {
       sub.dispose();
       this.webviews.delete(webview);
@@ -271,11 +277,69 @@ export class Controller implements vscode.Disposable {
     void this.store.setLast(undefined);
   }
 
+  /**
+   * Opens the add-member wizard. From a chat (`origin`), the new member's @name goes into that chat's input once it is
+   * saved and on; from the command palette or the settings, into the chat view, which is shown first.
+   */
+  addMember(origin?: vscode.Webview, ui: WizardUi = quickInputUi()): Promise<void> {
+    this.adding ??= this.runAddMember(origin, ui).finally(() => (this.adding = undefined));
+    return this.adding;
+  }
+
+  private async runAddMember(origin: vscode.Webview | undefined, ui: WizardUi): Promise<void> {
+    const s = t().addMember;
+    const done = await runAddMember({
+      ui,
+      candidates: () => openCodeCandidates(savedPaths()),
+      probe: (path, signal) => new OpenCodeAdapter('opencode', () => ({ path }), this.logger()).probe(signal),
+      agents: (path, home, signal) => new OpenCodeAdapter('opencode', () => ({ path, home }), this.logger()).agentChoices(signal),
+      taken: mentionTaken,
+      save: saveMember,
+    });
+    if (!done) return;
+    const { member, effective } = done;
+    if (!effective) return void vscode.window.showWarningMessage(s.overridden(member.label));
+    // The settings event may come after the write returns: the member has to be in before it can be named.
+    if (!AGENT_IDS.includes(member.id)) this.loadMembers(this.logger());
+    if (!member.enabled) {
+      void this.refreshAgents();
+      return void vscode.window.showInformationMessage(s.savedOff(member.label));
+    }
+    // The @name goes in once the member can take the message: sent at once, it would otherwise go to someone else
+    // while the other CLIs are still being checked.
+    const adapter = this.adapters[member.id];
+    const status = adapter && (await adapter.detect());
+    if (status && this.adapters[member.id] === adapter) {
+      this.statuses[member.id] = status;
+      this.scheduleEmit();
+    }
+    void this.refreshAgents();
+    const target = origin && this.webviews.has(origin) ? origin : undefined;
+    if (target) return void target.postMessage({ type: 'mention', name: member.label } satisfies ToWebview);
+    this.pendingMention = member.label;
+    await vscode.commands.executeCommand('harness.chat.focus');
+    this.deliverMention();
+  }
+
+  /** Hands a waiting @name to the chat view in the side bar (not the editor tab), once it has loaded. */
+  private deliverMention(): void {
+    const view = [...this.webviews].find((w) => w !== this.panel?.webview);
+    if (!this.pendingMention || !view || !this.loaded.has(view)) return;
+    void view.postMessage({ type: 'mention', name: this.pendingMention } satisfies ToWebview);
+    this.pendingMention = undefined;
+  }
+
+  private logger(): Logger {
+    return { info: (m) => this.log.info(m), error: (m) => this.log.error(m) };
+  }
+
   /** Messages from the webview, and the same from Telegram. */
-  private async handle(m: ToHost): Promise<void> {
+  private async handle(m: ToHost, from?: vscode.Webview): Promise<void> {
     if (!vscode.workspace.isTrusted && RUNS_AGENTS.has(m.type)) return this.emit();
     switch (m.type) {
       case 'ready':
+        if (from) this.loaded.add(from);
+        this.deliverMention();
         void this.refreshLimits();
         return this.emit();
       case 'send':
@@ -334,6 +398,7 @@ export class Controller implements vscode.Disposable {
         if (m.command === 'log') this.log.show();
         if (m.command === 'trust') await vscode.commands.executeCommand('workbench.trust.manage');
         if (m.command === 'telegram') await this.telegram.connect();
+        if (m.command === 'addMember') await this.addMember(from);
         return;
     }
   }

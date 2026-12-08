@@ -107,6 +107,12 @@
         "command": "harness.telegram.disconnect",
         "title": "%command.telegramDisconnect%",
         "category": "Harness"
+      },
+      {
+        "command": "harness.addMember",
+        "title": "%command.addMember%",
+        "category": "Harness",
+        "icon": "$(person-add)"
       }
     ],
     "menus": {

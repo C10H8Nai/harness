@@ -30,6 +30,9 @@ export function Header({ state, prefs, onPrefs }: Props) {
         <button className="icon-button" title={s.newChat} onClick={() => post({ type: 'newChat' })}>
           <i className="codicon codicon-add" />
         </button>
+        <button className="icon-button" title={s.header.addMember} onClick={() => post({ type: 'command', command: 'addMember' })}>
+          <i className="codicon codicon-person-add" />
+        </button>
         <button className="icon-button" title={s.header.settings} onClick={() => post({ type: 'command', command: 'settings' })}>
           <i className="codicon codicon-settings-gear" />
         </button>

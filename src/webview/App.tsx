@@ -24,10 +24,18 @@ export function App() {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const conversationId = state?.conversation.id;
+  // A new member's @name, held until the input is there: it may come before the first state.
+  const [mention, setMention] = useState<string>();
+  useEffect(() => {
+    if (!mention || !composer.current) return;
+    composer.current.mention(mention);
+    setMention(undefined);
+  }, [mention, state]);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent<ToWebview>) => {
       if (e.data?.type === 'state') setState(e.data.state);
+      if (e.data?.type === 'mention') setMention(e.data.name);
     };
     window.addEventListener('message', onMessage);
     post({ type: 'ready' });
