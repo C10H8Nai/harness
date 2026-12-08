@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
   agentName,
   defaultName,
@@ -64,6 +64,14 @@ export function LooksDialog({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+  // A member just added shows at the end of the row: scroll it into view.
+  const row = useRef<HTMLDivElement>(null);
+  const count = useRef(agents.length);
+  useEffect(() => {
+    if (agents.length > count.current)
+      row.current?.scrollTo({ left: row.current.scrollWidth, behavior: "smooth" });
+    count.current = agents.length;
+  }, [agents.length]);
 
   return (
     <div
@@ -73,21 +81,32 @@ export function LooksDialog({
       <div className="looks" role="dialog" aria-label={s.title}>
         <div className="looks-head">
           <span className="looks-title">{s.title}</span>
-          <button className="icon-button" title={s.close} onClick={onClose}>
-            <i className="codicon codicon-close" />
-          </button>
+          <div className="looks-actions">
+            <button
+              className="looks-add"
+              onClick={() => post({ type: "command", command: "addMember" })}
+            >
+              <i className="codicon codicon-person-add" /> {t().header.addMember}
+            </button>
+            <button className="icon-button" title={s.close} onClick={onClose}>
+              <i className="codicon codicon-close" />
+            </button>
+          </div>
         </div>
         <p className="looks-hint">{s.hint}</p>
+        {/* The user's card stays put; the members scroll sideways when they don't fit. */}
         <div className="looks-cards">
           <LookCard owner="user" />
-          {agents.map((a) => (
-            <LookCard
-              key={a.id}
-              owner={a.id}
-              agent={a}
-              pinned={prefs.models?.[a.id]}
-            />
-          ))}
+          <div className="looks-members" ref={row}>
+            {agents.map((a) => (
+              <LookCard
+                key={a.id}
+                owner={a.id}
+                agent={a}
+                pinned={prefs.models?.[a.id]}
+              />
+            ))}
+          </div>
         </div>
         <button
           className="looks-advanced"

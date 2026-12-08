@@ -1851,10 +1851,53 @@ kbd {
   font-size: 12px;
 }
 
+.looks-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.looks-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.looks-add:hover {
+  background: var(--vscode-toolbar-hoverBackground, var(--surface));
+}
+
 .looks-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  display: flex;
   gap: 12px;
+  align-items: stretch;
+}
+
+.looks-cards > .look-card,
+.looks-members > .look-card {
+  flex: 0 0 clamp(150px, 40%, 210px);
+}
+
+.looks-members {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 12px;
+  padding-bottom: 6px;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+}
+
+.looks-members > .look-card {
+  scroll-snap-align: start;
 }
 
 .look-card {
