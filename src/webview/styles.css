@@ -1980,10 +1980,14 @@ kbd {
   cursor: pointer;
 }
 
+/* One line, cut with … when the card is narrow: a label on two lines put that card's field lower than the others'. */
 .look-label {
+  overflow: hidden;
   margin: 8px 0 4px;
   color: var(--muted);
   font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .look-input,
