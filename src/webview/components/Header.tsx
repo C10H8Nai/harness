@@ -7,6 +7,7 @@ import { post } from '../vscode';
 import { geminiCard } from '../geminiCard';
 import { EffortSlider } from './EffortSlider';
 import { AvatarFace, LooksDialog } from './Looks';
+import { CliAgentMapping, ModelList, noQuota, useMenuPlacement } from './MemberMenu';
 
 interface Props {
   state: ViewState;
@@ -176,6 +177,7 @@ function AgentPill({ agent, pinned, effort, levels, open, onOpen, onPin, onEffor
 /** The agent card's menu: pin a model and an effort, re-read the quota, put an agent marked as out of quota back to work. */
 function AgentMenu({ agent, pinned, effort, levels, until, onPin, onEffort, onLooks, onClose }: PinProps & { until?: number; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
+  useMenuPlacement(ref);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
       if (!ref.current?.parentElement?.contains(e.target as Node)) onClose();
@@ -192,35 +194,30 @@ function AgentMenu({ agent, pinned, effort, levels, until, onPin, onEffort, onLo
   const a = t().agents;
   // The menu stays open after a pick, so a model and an effort can be set in one go.
   const choose = (model: string | undefined) => onPin(model);
-  const models = pinned && !agent.models.includes(pinned) ? [pinned, ...agent.models] : agent.models;
   return (
     <div className="picker-menu agent-menu" ref={ref} role="menu">
       <div className="picker-title">{a.modelMenu}</div>
-      {/* Only the models scroll: the effort and the actions below stay in view however long the list is. */}
-      <div className="agent-menu-models" onMouseMove={revealOption}>
-        <button className="picker-option" role="menuitemradio" aria-checked={!pinned} onClick={() => choose(undefined)}>
-          <i className={cx('codicon', pinned ? 'codicon-blank' : 'codicon-check')} />
-          <span>
-            <span className="picker-option-label">{a.modelAuto}</span>
-            <span className="picker-option-desc">{a.modelAutoHint}</span>
-          </span>
-        </button>
-        {models.map((m) => (
-          <button key={m} className="picker-option" role="menuitemradio" aria-checked={pinned === m} onClick={() => choose(m)}>
-            <i className={cx('codicon', pinned === m ? 'codicon-check' : 'codicon-blank')} />
-            <span className="picker-option-label mono">{m}</span>
-          </button>
-        ))}
-      </div>
+      {/* Only the models scroll: the search box, the effort and the actions below stay in view however long the list is. */}
+      <ModelList agent={agent} pinned={pinned} onPick={choose} className="agent-menu-models" onMouseMove={revealOption} />
       {!!levels?.length && (
         <>
           <div className="picker-separator" />
           <EffortSlider levels={levels} value={effort} onChange={onEffort} />
         </>
       )}
+      {!noQuota(agent.limits) && (
+        <>
+          <div className="picker-separator" />
+          <QuotaDetail limits={agent.limits} />
+        </>
+      )}
       <div className="picker-separator" />
-      <QuotaDetail limits={agent.limits} />
-      <div className="picker-separator" />
+      {agent.cliAgents && (
+        <>
+          <CliAgentMapping agent={agent} />
+          <div className="picker-separator" />
+        </>
+      )}
       {until && (
         <button className="picker-option" role="menuitem" onClick={() => (post({ type: 'resetQuota', agent: agent.id }), onClose())}>
           <i className="codicon codicon-play" />
@@ -230,10 +227,12 @@ function AgentMenu({ agent, pinned, effort, levels, until, onPin, onEffort, onLo
           </span>
         </button>
       )}
-      <button className="picker-option" role="menuitem" onClick={() => (post({ type: 'command', command: 'limits' }), onClose())}>
-        <i className="codicon codicon-refresh" />
-        <span className="picker-option-label">{a.refreshLimits}</span>
-      </button>
+      {!noQuota(agent.limits) && (
+        <button className="picker-option" role="menuitem" onClick={() => (post({ type: 'command', command: 'limits' }), onClose())}>
+          <i className="codicon codicon-refresh" />
+          <span className="picker-option-label">{a.refreshLimits}</span>
+        </button>
+      )}
       <button className="picker-option" role="menuitem" onClick={() => (onLooks(), onClose())}>
         <i className="codicon codicon-symbol-color" />
         <span className="picker-option-label">{`${t().looks.title}…`}</span>

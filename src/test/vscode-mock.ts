@@ -186,9 +186,13 @@ export const workspace = {
         const full = key(k);
         return { key: full, defaultValue: defaults[full] as T, globalValue: mock.settings[full] as T | undefined, workspaceValue: mock.workspaceSettings[full] as T | undefined };
       },
-      async update(k: string, value: unknown) {
+      async update(k: string, value: unknown, target?: ConfigurationTarget) {
         if (mock.updateFails) throw new Error(mock.updateFails);
-        changeSetting(key(k), value);
+        // VS Code writes the settings file before the value changes: two writes started together both read the old one.
+        await new Promise((r) => setTimeout(r, 5));
+        if (target !== ConfigurationTarget.Workspace) return changeSetting(key(k), value);
+        mock.workspaceSettings[key(k)] = value;
+        for (const fn of mock.configListeners) fn({ affectsConfiguration: (section) => key(k) === section || key(k).startsWith(`${section}.`) });
       },
     };
   },

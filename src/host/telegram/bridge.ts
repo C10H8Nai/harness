@@ -3,6 +3,7 @@ import { parseMentions } from '../../core/orchestrator';
 import { stripPlanBlock } from '../../core/plan';
 import { type Logger, truncate } from '../../core/proc';
 import { exhaustedUntil } from '../../core/quota';
+import { isBuiltIn } from '../../core/roster';
 import {
   AGENT_IDS,
   AGENT_LABELS,
@@ -53,6 +54,8 @@ const PREVIEW_CHARS = 900;
 const MAX_PARTS = 3;
 const SYNC_DELAY_MS = 400;
 const STATUS_EVERY_MS = 6_000;
+/** Model buttons under /model <agent>: past this many, the keyboard would bury the chat. */
+const MODEL_BUTTONS = 10;
 const TICK_MS = 15_000;
 const PAIRING_MS = 10 * 60_000;
 /** Messages older than this were sent while nobody was polling: running them now would surprise the CEO. */
@@ -366,13 +369,23 @@ export class TelegramBridge {
     const view = state.agents.find((a) => a.id === id)!;
     if (view.excluded) return this.reply(escapeHtml(t().notices.notMember(view.label)), { silent: true });
     if (!modelArg) {
-      const rows: Keyboard = [[{ text: `${pins[id] ? '' : '✓ '}${s.auto}`, callback_data: `pin:${id}:-` }]];
-      // callback_data is capped at 64 bytes: the model goes by its index in the list.
-      view.models.forEach((m, i) => rows.push([{ text: `${pins[id] === m ? '✓ ' : ''}${m}`, callback_data: `pin:${id}:${i}` }]));
-      return this.reply(s.modelFor(view.label), { keyboard: rows, silent: true });
+      const pin = pins[id];
+      const rows: Keyboard = [[{ text: `${pin ? '' : '✓ '}${s.auto}`, callback_data: `pin:${id}:-` }]];
+      // callback_data is capped at 64 bytes: the model goes by its index in the list. A member's CLI may list dozens:
+      // the first few and the pinned one get buttons, the rest go by name.
+      view.models.forEach((m, i) => {
+        if (i < MODEL_BUTTONS || m === pin) rows.push([{ text: `${pin === m ? '✓ ' : ''}${m}`, callback_data: `pin:${id}:${i}` }]);
+      });
+      const text = [
+        s.modelFor(view.label),
+        pin && !view.models.includes(pin) ? s.pinned(view.label, `<code>${escapeHtml(pin)}</code>`) : '',
+        view.models.length > MODEL_BUTTONS ? s.moreModels(view.models.length) : '',
+      ];
+      return this.reply(text.filter(Boolean).join('\n'), { keyboard: rows, silent: true });
     }
     if (/^(auto|авто)$/i.test(modelArg)) return this.pin(view, undefined);
-    if (!view.models.includes(modelArg)) return this.reply(s.unknownModel(view.label, escapeHtml(view.models.join(', '))));
+    // A member's CLI takes a model it didn't list (OpenCode runs any provider/model); a built-in agent's refuses one.
+    if (!view.models.includes(modelArg) && isBuiltIn(id)) return this.reply(s.unknownModel(view.label, escapeHtml(view.models.join(', '))));
     return this.pin(view, modelArg);
   }
 

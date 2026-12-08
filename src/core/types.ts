@@ -360,6 +360,8 @@ export interface AgentView {
   models: string[];
   /** The effort levels a model takes, when its CLI says so: the effort slider only offers those. */
   efforts?: Record<string, string[]>;
+  /** A member whose CLI has agents of its own: the one each permission runs as (none: the CLI's default). */
+  cliAgents?: Partial<Record<Autonomy, string>>;
 }
 
 export interface TelegramView {

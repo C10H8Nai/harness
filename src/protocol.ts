@@ -44,6 +44,10 @@ export type ToHost =
   | { type: 'pickAvatar'; agent: LookOwner }
   /** Back to the CLI's name and look, or only drop the picture. */
   | { type: 'resetLook'; agent: LookOwner; part?: 'avatar' }
+  /** A member's card menu opened: which agents its CLI offers, answered with a `memberAgents` message. */
+  | { type: 'memberAgents'; agent: AgentId }
+  /** The CLI agent one permission runs as; none: the CLI's default. */
+  | { type: 'setMemberAgent'; agent: AgentId; permission: Autonomy; cliAgent?: string }
   | { type: 'command'; command: 'settings' | 'refresh' | 'limits' | 'log' | 'trust' | 'telegram' | 'addMember' };
 
 /** Extension host → webview. */
@@ -55,4 +59,6 @@ export type ToWebview =
   /** The answer to `preview`: a data URL per path, empty when there is no picture to show. */
   | { type: 'previews'; items: { path: string; data: string }[] }
   /** A member was just added: put its @name in the input, ahead of what is there, for the user to send. */
-  | { type: 'mention'; name: string };
+  | { type: 'mention'; name: string }
+  /** The agents a member's CLI offers, or why they couldn't be listed or the choice couldn't be saved. */
+  | { type: 'memberAgents'; agent: AgentId; agents?: { id: string; description?: string }[]; error?: string };

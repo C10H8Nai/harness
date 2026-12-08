@@ -334,6 +334,29 @@ export async function saveMember(member: NewMember): Promise<{ effective: boolea
   return { effective: info?.workspaceValue === undefined && info?.workspaceFolderValue === undefined };
 }
 
+/**
+ * Sets the CLI agent one permission of member `id` runs as, in its entry at `at` of the list in effect (the one the
+ * roster took in: an earlier entry with the same id may have been skipped). Written where that list comes from (a
+ * workspace that sets its own, else the user's settings), onto what is there now: the entry's other fields and
+ * permissions and the other members stay as they are. No agent drops the permission's key, so the CLI's default
+ * applies; none left drops the field.
+ */
+export async function saveCliAgent(id: AgentId, at: number, permission: Autonomy, agent: string | undefined): Promise<void> {
+  const config = vscode.workspace.getConfiguration('harness');
+  const info = config.inspect<unknown>('extraAgents');
+  const [list, target] =
+    info?.workspaceValue !== undefined ? [info.workspaceValue, vscode.ConfigurationTarget.Workspace] : [info?.globalValue, vscode.ConfigurationTarget.Global];
+  const entry = Array.isArray(list) ? (list[at] as Record<string, unknown> | undefined) : undefined;
+  // The list changed since the roster read it: writing by position could hit another member.
+  if (!Array.isArray(list) || !entry || typeof entry !== 'object' || memberKey(String(entry.id ?? '')) !== id) throw new Error(t().agents.cliAgentsMoved);
+  const { cliAgents: old, ...rest } = entry;
+  const mapping: Record<string, unknown> = old && typeof old === 'object' ? { ...old } : {};
+  if (agent?.trim()) mapping[permission] = agent.trim();
+  else delete mapping[permission];
+  const next = Object.keys(mapping).length ? { ...rest, cliAgents: mapping } : rest;
+  await config.update('extraAgents', list.map((e, i) => (i === at ? next : e)), target);
+}
+
 /** The files the OpenCode members in the user's settings run: a second member can take the same one from the list. */
 export function savedPaths(): string[] {
   const list = vscode.workspace.getConfiguration('harness').inspect<unknown>('extraAgents')?.globalValue;

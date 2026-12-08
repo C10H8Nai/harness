@@ -15,6 +15,7 @@ import { prompts } from '../core/prompts';
 import { exhaustedUntil, quotaError } from '../core/quota';
 import { manualMembers, registerMembers } from '../core/roster';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
+import { menuLeft } from '../webview/util';
 import { AGENT_IDS, AGENT_LABELS, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type Autonomy, type Prefs, type RunInbox, type RunRequest } from '../core/types';
 
 const pkg = require('../../package.json');
@@ -429,6 +430,13 @@ test('handoff mentions: an agent addresses colleagues in prose, not in code or q
     assert.deepEqual(handoffMentions(`Use the \` key.${nl}${nl}@codex, merge it. \`x\``), { agents: ['codex'], all: false });
   }
   assert.deepEqual(handoffMentions('пакет @nuxt/ui и admin@example.local'), { agents: [], all: false });
+});
+
+test('card menu: opens under the card, else lined up with its right edge, never past the view (P01S10C03)', () => {
+  // A 272px side bar wraps four cards: the last one sits at the left of the second row.
+  assert.equal(menuLeft({ left: 8, width: 84 }, 240, 272), 0);
+  assert.equal(menuLeft({ left: 180, width: 84 }, 240, 272), 84 - 240);
+  assert.equal(menuLeft({ left: 100, width: 84 }, 240, 272), 4 - 100);
 });
 
 test('heuristics: tier, domain, change intent', () => {
