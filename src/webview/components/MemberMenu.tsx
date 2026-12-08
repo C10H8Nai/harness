@@ -19,6 +19,8 @@ export function useMenuPlacement(ref: RefObject<HTMLElement | null>): void {
     const left = menuLeft(card.getBoundingClientRect(), menu.offsetWidth, document.documentElement.clientWidth);
     menu.style.left = `${left}px`;
     menu.style.right = 'auto';
+    // The middle capsule's rule centres its menu with a shift; the place worked out here replaces it.
+    menu.style.transform = 'none';
   }, [ref]);
 }
 
