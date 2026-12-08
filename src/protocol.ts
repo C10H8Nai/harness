@@ -44,7 +44,7 @@ export type ToHost =
   | { type: 'pickAvatar'; agent: LookOwner }
   /** Back to the CLI's name and look, or only drop the picture. */
   | { type: 'resetLook'; agent: LookOwner; part?: 'avatar' }
-  | { type: 'command'; command: 'settings' | 'refresh' | 'limits' | 'log' | 'trust' | 'telegram' };
+  | { type: 'command'; command: 'settings' | 'refresh' | 'limits' | 'log' | 'trust' | 'telegram' | 'addMember' };
 
 /** Extension host → webview. */
 export type ToWebview =
@@ -53,4 +53,6 @@ export type ToWebview =
   /** The answer to `attach`, for the view that asked: paths to attach to the draft. */
   | { type: 'attached'; paths: string[] }
   /** The answer to `preview`: a data URL per path, empty when there is no picture to show. */
-  | { type: 'previews'; items: { path: string; data: string }[] };
+  | { type: 'previews'; items: { path: string; data: string }[] }
+  /** A member was just added: put its @name in the input, ahead of what is there, for the user to send. */
+  | { type: 'mention'; name: string };

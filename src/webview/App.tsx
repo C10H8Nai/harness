@@ -32,6 +32,13 @@ export function App() {
   const stick = useRef(true);
   const conversationId = state?.conversation.id;
   const hasMessages = !!state?.conversation.messages.length;
+  // A new member's @name, held until the input is there: it may come before the first state.
+  const [mention, setMention] = useState<string>();
+  useEffect(() => {
+    if (!mention || !composer.current) return;
+    composer.current.mention(mention);
+    setMention(undefined);
+  }, [mention, state]);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent<ToWebview>) => {
@@ -44,6 +51,7 @@ export function App() {
           post({ type: 'sidebarDraft', draft: { text: saved.draft ?? '', attachments: saved.attachments ?? [] } });
         }
       }
+      if (e.data?.type === 'mention') setMention(e.data.name);
     };
     window.addEventListener('message', onMessage);
     const onFocus = () => post({ type: 'focus' });

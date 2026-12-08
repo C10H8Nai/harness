@@ -19,6 +19,8 @@ import { pickBlocked, RolePicker } from './RolePicker';
 export interface ComposerHandle {
   takeDraft(): void;
   fill(text: string, mode?: Mode): void;
+  /** Puts `@name ` ahead of the draft, keeping the draft, and leaves the caret after it. */
+  mention(name: string): void;
 }
 
 interface Props {
@@ -138,6 +140,14 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
       requestAnimationFrame(() => {
         area.current?.focus();
         area.current?.setSelectionRange(value.length, value.length);
+      });
+    },
+    mention(name) {
+      const tag = `@${name} `;
+      if (!text.startsWith(tag)) setText(tag + text);
+      requestAnimationFrame(() => {
+        area.current?.focus();
+        area.current?.setSelectionRange(tag.length, tag.length);
       });
     },
   }));

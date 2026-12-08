@@ -14,7 +14,7 @@ import type { BridgeTarget } from './telegram/bridge';
 import { pickReviewer, withoutEmptyPick } from '../core/members';
 import { withoutRoles } from '../core/roles';
 import { readPanelMemory, withValidPrefs } from '../core/restore';
-import { OpenCodeAdapter, type OpenCodeMember } from '../core/agents/opencode';
+import { OpenCodeAdapter, openCodeCandidates, type OpenCodeMember } from '../core/agents/opencode';
 import { mentionTaken } from '../core/orchestrator';
 import type { Logger } from '../core/proc';
 import { Router, type RouterConfig } from '../core/router';
@@ -34,6 +34,7 @@ import { extraMembers, isBuiltIn, memberKey, registerMembers, type MemberProblem
 import { locale, resolveLocale, setLocale, t } from '../i18n';
 import type { ToHost, ToWebview } from '../protocol';
 import { LookStore } from './looks';
+import { quickInputUi, runAddMember, savedPaths, saveMember, type WizardUi } from './addMember';
 import { ConversationStore } from './store';
 import { renderHtml } from './html';
 import { TelegramService } from './telegram/service';
@@ -98,6 +99,10 @@ export class Controller implements vscode.Disposable {
   /** Loading the chat the window was last on; a restored panel waits for it before picking its own. */
   private lastLoaded?: Promise<void>;
   private closing?: Promise<void>;
+  /** The add-member wizard while it is open: a second call waits for it rather than opening another. */
+  private adding?: Promise<void>;
+  /** A new member's @name waiting for the side bar's chat to load. */
+  private pendingMention?: string;
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly log: vscode.LogOutputChannel,
@@ -496,12 +501,70 @@ export class Controller implements vscode.Disposable {
     };
   }
 
+  /**
+   * Opens the add-member wizard. From a chat (`origin`), the new member's @name goes into that chat's input once it is
+   * saved and on; from the command palette or the settings, into the side bar's chat, which is shown first.
+   */
+  addMember(origin?: ChatSession, ui: WizardUi = quickInputUi()): Promise<void> {
+    this.adding ??= this.runAddMember(origin, ui).finally(() => (this.adding = undefined));
+    return this.adding;
+  }
+
+  private async runAddMember(origin: ChatSession | undefined, ui: WizardUi): Promise<void> {
+    const s = t().addMember;
+    const done = await runAddMember({
+      ui,
+      candidates: () => openCodeCandidates(savedPaths()),
+      probe: (path, signal) => new OpenCodeAdapter('opencode', () => ({ path }), this.logger()).probe(signal),
+      agents: (path, home, signal) => new OpenCodeAdapter('opencode', () => ({ path, home }), this.logger()).agentChoices(signal),
+      taken: mentionTaken,
+      save: saveMember,
+    });
+    if (!done) return;
+    const { member, effective } = done;
+    if (!effective) return void vscode.window.showWarningMessage(s.overridden(member.label));
+    // The settings event may come after the write returns: the member has to be in before it can be named.
+    if (!AGENT_IDS.includes(member.id)) this.loadMembers(this.logger());
+    if (!member.enabled) {
+      void this.refreshAgents();
+      return void vscode.window.showInformationMessage(s.savedOff(member.label));
+    }
+    // The @name goes in once the member can take the message: sent at once, it would otherwise go to someone else
+    // while the other CLIs are still being checked.
+    const adapter = this.adapters[member.id];
+    const status = adapter && (await adapter.detect());
+    if (status && this.adapters[member.id] === adapter) {
+      this.statuses[member.id] = status;
+      this.scheduleEmit();
+    }
+    void this.refreshAgents();
+    // The tab that asked, if it is still open; its own draft takes the @name.
+    const view = origin && this.sessions.has(origin) ? origin.webview : undefined;
+    if (view) return void view.postMessage({ type: 'mention', name: member.label } satisfies ToWebview);
+    this.pendingMention = member.label;
+    await vscode.commands.executeCommand('harness.chat.focus');
+    this.deliverMention();
+  }
+
+  /** Hands a waiting @name to the side bar's chat, once its view has loaded. */
+  private deliverMention(): void {
+    const view = this.sidebar.webview;
+    if (!this.pendingMention || !view || !this.readyViews.has(view)) return;
+    void view.postMessage({ type: 'mention', name: this.pendingMention } satisfies ToWebview);
+    this.pendingMention = undefined;
+  }
+
+  private logger(): Logger {
+    return { info: (m) => this.log.info(m), error: (m) => this.log.error(m) };
+  }
+
   private async handle(session: ChatSession, m: ToHost, phone = false): Promise<void> {
     if (!vscode.workspace.isTrusted && RUNS_AGENTS.has(m.type)) return this.emit(session);
     switch (m.type) {
       case 'ready':
         if (session.webview) this.readyViews.add(session.webview);
         if (session === this.sidebar) this.requestDraft?.();
+        if (session === this.sidebar) this.deliverMention();
         void this.refreshLimits();
         return this.emit(session);
       case 'focus': return this.focused(session);
@@ -556,6 +619,7 @@ export class Controller implements vscode.Disposable {
         if (m.command === 'log') this.log.show();
         if (m.command === 'trust') await vscode.commands.executeCommand('workbench.trust.manage');
         if (m.command === 'telegram') await this.telegram.connect();
+        if (m.command === 'addMember') await this.addMember(session);
         return;
     }
   }

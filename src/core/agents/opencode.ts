@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { t } from '../../i18n';
 import type { AgentAdapter, AgentEvent, AgentId, AgentLimits, AgentStatus, Autonomy, RunOutcome, RunRequest, Usage } from '../types';
-import { type JsonlRun, type Logger, nullLogger, resolveBinary, runJsonl, truncate, tryParseJson } from '../proc';
+import { type JsonlRun, type Logger, nullLogger, resolveBinaries, resolveBinary, runJsonl, truncate, tryParseJson } from '../proc';
 import { shortPath } from './claude';
 
 /** A member that runs OpenCode, as its `harness.extraAgents` entry describes it. */
@@ -174,6 +174,43 @@ export class OpenCodeAdapter implements AgentAdapter {
     return agents.filter((a) => a.mode === 'primary' && !a.hidden).map((a) => a.id);
   }
 
+  /**
+   * The version of the file a new member would run, once its help says it is OpenCode: any program prints a version,
+   * and a member on another program would only fail at its first message. Calls no model; `signal` stops both calls.
+   */
+  async probe(signal?: AbortSignal): Promise<{ version: string } | { error: string }> {
+    const path = await this.binary();
+    if (!path) return { error: t().cli.notFound(this.member().path?.trim() || 'opencode') };
+    const [version, help] = await Promise.all([
+      this.cli(path, ['--version'], homedir(), {}, signal),
+      this.cli(path, ['--help'], homedir(), {}, signal),
+    ]);
+    if (version.code !== 0) return { error: version.stderr.trim() || t().cli.exited('opencode', version.code) };
+    if (!/\bopencode\b/i.test(`${help.out}\n${help.stderr}`)) return { error: t().cli.notOpenCode };
+    return { version: version.out.trim() };
+  }
+
+  /**
+   * The agents a new member can run as, with what each says it does, or why there are none: the add-member wizard
+   * shows the reason and still offers the CLI's default agent, so a failure is a value here, not an exception.
+   */
+  async agentChoices(signal?: AbortSignal): Promise<{ agents: { id: string; description?: string }[] } | { error: string }> {
+    const path = await this.binary();
+    if (!path) return { error: t().cli.notFound(this.member().path?.trim() || 'opencode') };
+    const home = this.home();
+    if (!home) return { error: t().cli.homeNotAbsolute(this.member().home ?? '') };
+    try {
+      const agents = await this.agentList(path, homedir(), this.env('readonly', home), signal);
+      return {
+        agents: agents
+          .filter((a) => a.mode === 'primary' && !a.hidden)
+          .map((a) => ({ id: a.id, ...(typeof a.description === 'string' && a.description.trim() && { description: a.description.trim() }) })),
+      };
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
   private async binary(): Promise<string | undefined> {
     const set = this.member().path?.trim();
     if (set) return resolveBinary(set);
@@ -202,7 +239,12 @@ export class OpenCodeAdapter implements AgentAdapter {
   }
 
   /** The CLI's agents. Throws unless it names every one of them: an agent left out would run without the limits. */
-  private async agentList(path: string, cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<{ id: string; mode?: string; hidden?: boolean }[]> {
+  private async agentList(
+    path: string,
+    cwd: string,
+    env: NodeJS.ProcessEnv,
+    signal?: AbortSignal,
+  ): Promise<{ id: string; mode?: string; hidden?: boolean; description?: unknown }[]> {
     const res = await this.cli(path, ['debug', 'agents', '--standalone'], cwd, env, signal);
     const list = tryParseJson(res.out);
     if (res.code !== 0 || !Array.isArray(list)) {
@@ -282,6 +324,27 @@ function forms(p: string, cwd: string, rel: boolean): string[] {
 
 function seconds(v: number | undefined, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback;
+}
+
+/**
+ * Where OpenCode is on this computer: every copy on PATH, the CLI OpenCode Desktop ships, and the files members in the
+ * settings already use (`saved`). A file found twice is listed once.
+ */
+export async function openCodeCandidates(saved: readonly string[] = []): Promise<{ path: string; source: 'path' | 'desktop' | 'saved' }[]> {
+  const out: { path: string; source: 'path' | 'desktop' | 'saved' }[] = [];
+  const add = (path: string | undefined, source: 'path' | 'desktop' | 'saved') => {
+    if (path && !out.some((c) => samePath(c.path, path))) out.push({ path, source });
+  };
+  for (const path of await resolveBinaries('opencode')) add(path, 'path');
+  add(await desktopCli(), 'desktop');
+  for (const path of saved) add(await resolveBinary(path), 'saved');
+  return out;
+}
+
+/** Windows paths differ in case only on paper. */
+export function samePath(a: string, b: string): boolean {
+  const norm = (p: string) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p));
+  return norm(a) === norm(b);
 }
 
 /** OpenCode Desktop's own CLI, found where the Windows installer puts it. */

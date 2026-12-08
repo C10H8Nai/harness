@@ -1,9 +1,9 @@
 // Extension host end-to-end: activation → webview → chat flows, with `vscode` mocked and
 // fake CLIs replaying recorded streams (no quota spent).
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
 import { setLooks } from '../core/appearance';
@@ -297,6 +297,161 @@ process.stdin.on('end', () => setTimeout(() => {
     assert.equal(last()!.agents.some((a) => a.id === 'qwen'), false);
   } finally {
     dispose();
+  }
+});
+
+test('add member: finds OpenCode and its agents, saves only what the user confirms, leaves the first message to them (P01S11C01)', async () => {
+  // A stand-in OpenCode on PATH: it answers --version, --help and its agent list (or fails it while `broken` is in its
+  // folder) and logs every call, so the test can tell nothing was run. A second copy further down PATH only says
+  // which it is.
+  const dir = mkdtempSync(join(tmpdir(), 'harness-oc-wizard-'));
+  const bin = join(dir, 'opencode');
+  const calls = join(dir, 'calls.log');
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(calls)}, args.join(' ') + '\\n');
+process.stdin.resume();
+process.stdin.on('end', () => {
+  if (args[0] === '--version') return console.log('2.4.5');
+  if (args[0] === '--help') return console.log('opencode <subcommand>');
+  if (args[0] === 'debug' && fs.existsSync(${JSON.stringify(join(dir, 'broken'))})) {
+    console.error('boom');
+    process.exit(1);
+  }
+  if (args[0] === 'debug') {
+    return console.log(JSON.stringify([
+      { id: 'build', mode: 'primary' },
+      { id: 'explore', mode: 'subagent' },
+      { id: 'maid', mode: 'primary', description: 'Tidies up' },
+      { id: 'plan', mode: 'primary' },
+      { id: 'title', mode: 'primary', hidden: true },
+    ]));
+  }
+  process.exit(2);
+});
+`,
+  );
+  chmodSync(bin, 0o755);
+  if (process.platform === 'win32') writeFileSync(`${bin}.cmd`, '@node "%~dp0opencode" %*\r\n');
+  const dir2 = join(dir, 'second');
+  mkdirSync(dir2);
+  writeFileSync(join(dir2, 'opencode'), `#!/usr/bin/env node\nconsole.log(process.argv[2] === '--version' ? '2.5.0' : 'opencode <subcommand>');\n`);
+  chmodSync(join(dir2, 'opencode'), 0o755);
+  if (process.platform === 'win32') writeFileSync(join(dir2, 'opencode.cmd'), '@node "%~dp0opencode" %*\r\n');
+  const env = { PATH: process.env.PATH, LOCALAPPDATA: process.env.LOCALAPPDATA };
+  process.env.PATH = `${dir}${delimiter}${dir2}${delimiter}${env.PATH}`;
+  // Hermetic: OpenCode Desktop on this machine is not one of the candidates.
+  process.env.LOCALAPPDATA = join(dir, 'no-desktop');
+  // Its id is the one a name that can't be an id would once have been checked with.
+  const old = { id: 'opencode-new', type: 'opencode', label: 'Old', path: join(dir, 'other'), future: 'kept' };
+  const { webview, last, dispose } = startHost({ 'harness.language': 'en', 'harness.extraAgents': [old] });
+  const m = vscode.mock;
+  const members = () => m.settings['harness.extraAgents'] as any[];
+  const mentions = () => webview.posted.filter((p) => p.type === 'mention').map((p) => p.name);
+  const wizard = async (answers: typeof m.quickInputs, open = () => webview.send({ type: 'command', command: 'addMember' })) => {
+    m.quickShown = [];
+    m.quickInputs = [...answers];
+    await open();
+    assert.deepEqual(m.quickInputs, [], 'every answer was asked for');
+    return m.quickShown;
+  };
+  const DEFAULT = "The CLI's default agent";
+  const FILES = ['OpenCode 2.4.5', 'OpenCode 2.5.0', 'Choose the CLI file…', 'How to install OpenCode'];
+  try {
+    webview.send({ type: 'ready' });
+    await until(() => last()?.agents.length, 'first state');
+
+    // Both copies on PATH are listed. The agent list fails: only the CLI's default (and another folder) to pick, with
+    // the reason. ← goes back to the files; one chosen that isn't OpenCode (node answers --version too) is refused
+    // there; closing writes nothing.
+    writeFileSync(join(dir, 'broken'), '');
+    m.openDialog = process.execPath;
+    let shown = await wizard(['OpenCode', 'OpenCode 2.4.5', '←', 'Choose the CLI file…', '✕']);
+    assert.deepEqual(shown[0].items, ['OpenCode']);
+    assert.deepEqual(shown[1].items, FILES);
+    assert.match(shown[2].placeholder ?? '', /No agents to pick .*boom/);
+    assert.deepEqual(shown[2].items, [DEFAULT, 'Another config folder…']);
+    assert.match(shown[4].placeholder ?? '', /can't be used: its help doesn't say it is OpenCode/);
+    assert.deepEqual(shown[4].items, FILES);
+    assert.deepEqual(members(), [old]);
+    rmSync(join(dir, 'broken'));
+    m.openDialog = undefined;
+
+    // From the command palette, pick maid. A name already someone's is refused where it is typed; saved and on, the
+    // member joins and its @name goes into the chat view's input, after the others in the settings (kept as they were).
+    shown = await wizard(['OpenCode', 'OpenCode 2.4.5', 'maid', 'Claude', 'Maid', 'Save and enable'], () => m.commands.get('harness.addMember')!());
+    assert.equal(last()!.conversation.messages.length, 0, 'the first message is the user’s to send');
+    assert.ok(!readFileSync(calls, 'utf8').split('\n').some((l) => l.startsWith('run')), 'nothing ran');
+    // Sent at once, the first message goes to the new member, while the other CLIs may still be checked.
+    webview.send({ type: 'send', text: '@Maid hi', prefs: { mode: 'auto', profile: 'balanced', autonomy: 'readonly' } });
+    assert.deepEqual(shown[2].items, [DEFAULT, 'build', 'maid', 'plan', 'A different agent for each permission…', 'Another config folder…']);
+    assert.equal(shown[3].value, 'Maid', 'named after the agent');
+    assert.deepEqual(shown[3].refused, ['“Claude” is already someone\'s name']);
+    const maid = members()[1];
+    assert.deepEqual(members()[0], old);
+    assert.ok(maid.path.startsWith(dir), maid.path);
+    assert.deepEqual({ ...maid, path: undefined }, { id: 'maid', type: 'opencode', label: 'Maid', path: undefined, enabled: true, cliAgents: { readonly: 'maid', auto: 'maid', full: 'maid' } });
+    assert.deepEqual(mentions(), ['Maid']);
+    await until(() => readFileSync(calls, 'utf8').split('\n').some((l) => l.startsWith('run')), 'maid ran');
+    await until(() => last() && !last()!.running, 'run over');
+
+    // One agent per permission, the others on the CLI's default; saved disabled: no @name. A name that can't be an id
+    // gets one on its own step. Another window saves a member named "Planner" before the user confirms id `planner`:
+    // ids and names are both @names, so it is said, and the name is asked again rather than saving a clash.
+    const other = { id: 'other', type: 'opencode', label: 'Planner' };
+    shown = await wizard([
+      'OpenCode',
+      'OpenCode 2.4.5',
+      'A different agent for each permission…',
+      'plan',
+      DEFAULT,
+      DEFAULT,
+      '計畫',
+      'planner',
+      () => {
+        m.settings['harness.extraAgents'] = [...members(), other];
+        return 'Save as disabled';
+      },
+      'Plans',
+      'Save as disabled',
+    ]);
+    assert.match(shown[7].prompt ?? '', /“計畫” can't be an id/);
+    assert.ok(m.warnings.includes("“planner” is already a member's name or id in your settings: pick another name"));
+    assert.deepEqual(members()[2], other);
+    assert.deepEqual(members()[3].cliAgents, { readonly: 'plan' });
+    assert.equal(members()[3].label, 'Plans');
+    assert.equal(members()[3].enabled, false);
+    assert.deepEqual(mentions(), ['Maid']);
+
+    // The write fails: said, and saving again works. A workspace that sets its own members wins: no @name either.
+    m.updateFails = 'disk full';
+    m.workspaceSettings['harness.extraAgents'] = [];
+    shown = await wizard([
+      'OpenCode',
+      'OpenCode 2.4.5',
+      DEFAULT,
+      'Helper',
+      'Save and enable',
+      () => {
+        m.updateFails = undefined;
+        return 'Save and enable';
+      },
+    ]);
+    assert.ok(m.warnings.includes("Couldn't save the member: disk full"));
+    assert.deepEqual({ ...members()[4], path: undefined }, { id: 'helper', type: 'opencode', label: 'Helper', path: undefined, enabled: true });
+    assert.ok(m.warnings.some((w) => w.includes("this workspace sets its own members")));
+    assert.deepEqual(mentions(), ['Maid']);
+  } finally {
+    dispose();
+    process.env.PATH = env.PATH;
+    if (env.LOCALAPPDATA === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = env.LOCALAPPDATA;
+    m.workspaceSettings = {};
+    m.updateFails = undefined;
+    m.quickInputs = [];
   }
 });
 

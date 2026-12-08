@@ -154,7 +154,15 @@ export async function runText(cmd: string, args: string[], timeoutMs = 10_000): 
  * often miss shell PATH entries like ~/.local/bin, so common dirs are checked too.
  */
 export async function resolveBinary(nameOrPath: string): Promise<string | undefined> {
-  if (isAbsolute(nameOrPath)) return executableAt(nameOrPath);
+  return (await resolveBinaries(nameOrPath, true))[0];
+}
+
+/** Every file `nameOrPath` resolves to, in the order `resolveBinary` tries them; `first` stops at the first. */
+export async function resolveBinaries(nameOrPath: string, first = false): Promise<string[]> {
+  if (isAbsolute(nameOrPath)) {
+    const found = await executableAt(nameOrPath);
+    return found ? [found] : [];
+  }
   const home = homedir();
   const dirs = [
     ...(process.env.PATH ?? '').split(delimiter),
@@ -171,12 +179,15 @@ export async function resolveBinary(nameOrPath: string): Promise<string | undefi
   ];
   const nvmBin = process.env.NVM_BIN;
   if (nvmBin) dirs.push(nvmBin);
+  const found: string[] = [];
   for (const dir of dirs) {
     if (!dir) continue;
-    const found = await executableAt(join(dir, nameOrPath));
-    if (found) return found;
+    const match = await executableAt(join(dir, nameOrPath));
+    if (!match) continue;
+    found.push(match);
+    if (first) break;
   }
-  return undefined;
+  return found;
 }
 
 const WINDOWS = process.platform === 'win32';
