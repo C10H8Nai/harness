@@ -468,5 +468,12 @@ export const zhTW: Strings = {
     noAnswer: (cli) => `${cli} 執行結束但沒有回答`,
     items: (n) => `${n} 個項目`,
     inPath: (pattern, path) => `在 ${path} 中的 ${pattern}`,
+    idleTimeout: (s) => `${s} 秒沒有任何輸出，已停止`,
+    maxTimeout: (s) => `超過 ${s} 秒的上限，已停止`,
+    agentsUnreadable: (why) => `讀不到 OpenCode 的 agent 清單，沒有開始執行：${why}`,
+    agentsInvalid: 'OpenCode 回報的 agent 清單是空的或缺少名稱，沒有開始執行',
+    agentMissing: (agent) => `這個權限指定的 OpenCode agent「${agent}」不在 OpenCode 的 agent 清單裡，請在設定裡改選`,
+    homeNotAbsolute: (dir) => `成員的家目錄「${dir}」要寫完整路徑（或以 ~ 開頭）`,
+    configChanged: (files) => `OpenCode 的設定檔在這次執行中被改了：${files}`,
   },
 };

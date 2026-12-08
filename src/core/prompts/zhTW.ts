@@ -19,6 +19,9 @@ export const zhTW: Prompts = {
   },
   customStrength: '使用者自己加的成員；擅長什麼要看它用的模型。',
   namedOnly: '只派需要它的工作給它：沒有指派時，不會有人叫它。',
+  customCheck: (lines) =>
+    ['這裡有使用者自己加的成員交件，它們用的模型可能會出錯：', lines, '交回的東西請先核對再採用。有錯就指出來，請它改。'].join('\n'),
+  customLine: (name, model) => `- ${name}（模型：${model ?? '未知'}）`,
 
   get suggestionHint() {
     return suggestionHint();

@@ -75,7 +75,12 @@ test('members: the user\'s members join the roster; disabled they keep a chat\'s
     { id: 'pilot', label: 'Pilot' },
     { id: 'oc1', label: 'Boss' },
   ], mentionTaken);
-  assert.deepEqual(problems, [{ id: 'all', kind: 'taken' }, { id: 'boss', kind: 'taken' }, { id: 'pilot', kind: 'taken' }, { id: 'oc1', kind: 'label' }]);
+  assert.deepEqual(problems, [
+    { id: 'all', kind: 'taken', index: 1 },
+    { id: 'boss', kind: 'taken', index: 2 },
+    { id: 'pilot', kind: 'taken', index: 3 },
+    { id: 'oc1', kind: 'label', index: 4 },
+  ]);
   assert.deepEqual(AGENT_IDS, ['claude', 'codex', 'gemini', 'localqwen']);
   assert.deepEqual(parseMentions('@Qwen and @localqwen, @pilot').agents, ['codex', 'localqwen'], 'its label and its id call it; the alias still calls Codex');
 

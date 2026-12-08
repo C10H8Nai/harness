@@ -1518,7 +1518,7 @@ export class Orchestrator {
     const last = new Map(done.filter((m) => m.status === 'done' && m.agent && !isBuiltIn(m.agent)).map((m) => [m.agent!, m]));
     if (!last.size) return '';
     const p = prompts();
-    const lines = [...last.values()].map((m) => p.customLine(AGENT_LABELS[m.agent!], m.route?.resolvedModel ?? m.route?.model));
+    const lines = [...last.values()].map((m) => p.customLine(agentName(m.agent!), m.route?.resolvedModel ?? m.route?.model));
     return `\n\n${p.customCheck(lines.join('\n'))}`;
   }
 
