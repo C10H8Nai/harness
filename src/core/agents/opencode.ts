@@ -137,10 +137,16 @@ export class OpenCodeAdapter implements AgentAdapter {
         return fail(state.failure ?? (res.stderr.trim().split('\n').slice(-3).join('\n') || t().cli.exited('opencode', res.code)));
       }
       const sessionId = state.sessionId ?? req.sessionId;
-      if (sessionId && !req.model && !req.ephemeral) {
-        const model = await this.usedModel(path, sessionId, req.cwd, env, ac.signal);
+      let model = req.model;
+      if (sessionId && !model && !req.ephemeral) {
+        model = await this.usedModel(path, sessionId, req.cwd, env, ac.signal);
         if (ac.signal.aborted) return fail(t().cli.stopped);
         if (model) onEvent({ kind: 'model', model });
+      }
+      if (!req.ephemeral && state.context && model?.startsWith('lmstudio/')) {
+        const id = model.slice('lmstudio/'.length).split('#')[0];
+        const limit = await this.lmStudioWindow(path, req.cwd, runEnv, id, ac.signal);
+        if (limit !== undefined) state.context.limit = limit;
       }
       const structured = req.jsonSchema ? tryParseJson(state.lastText.trim()) : undefined;
       return { ok: true, text: state.text, sessionId, usage: state.usage, context: state.context, structured, ...(notice && { notice }) };
@@ -265,6 +271,31 @@ export class OpenCodeAdapter implements AgentAdapter {
     return model && (model.providerID ? `${model.providerID}/${model.id}` : model.id);
   }
 
+  /** Optional metadata for a finished answer. Use the same config sources and precedence as the CLI's provider. */
+  private async lmStudioWindow(path: string, cwd: string, env: NodeJS.ProcessEnv, model: string, stop: AbortSignal): Promise<number | undefined> {
+    const signal = AbortSignal.any([stop, AbortSignal.timeout(3000)]);
+    try {
+      const config = await this.cli(path, ['debug', 'config', '--standalone'], cwd, env, signal);
+      const sources = tryParseJson(config.out);
+      if (config.code !== 0 || !Array.isArray(sources)) return undefined;
+      let base = 'http://127.0.0.1:1234';
+      for (const source of sources) {
+        const settings = source?.type === 'document' && source.info?.providers?.lmstudio?.settings;
+        if (typeof settings?.baseURL === 'string') base = settings.baseURL;
+      }
+      const url = new URL(base);
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return undefined;
+      url.pathname = url.pathname.replace(/\/+$/, '').replace(/\/(?:api\/)?v1$/, '') + '/api/v1/models';
+      url.search = url.hash = '';
+      const response = await fetch(url, { signal, redirect: 'error' });
+      if (!response.ok) return undefined;
+      return loadedContextLength((await response.json()).models, model);
+    } catch {
+      // An unavailable model server or unsupported CLI must not turn a completed reply into an error.
+      return undefined;
+    }
+  }
+
   /** A CLI call that reads no stdin (it is closed at once, so nothing waits on it) and is cut off if it hangs. */
   private async cli(path: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<JsonlRun & { out: string }> {
     const ac = new AbortController();
@@ -281,6 +312,17 @@ export class OpenCodeAdapter implements AgentAdapter {
       signal?.removeEventListener('abort', stop);
     }
   }
+}
+
+/** A model key may name several loaded instances. Use their window only when it is unambiguous. */
+function loadedContextLength(models: unknown, id: string): number | undefined {
+  if (!id || !Array.isArray(models)) return undefined;
+  const instances = models.flatMap((model) => Array.isArray(model?.loaded_instances) ? model.loaded_instances : []);
+  const exact = instances.filter((instance) => instance?.id === id);
+  const matches = exact.length ? exact : models.find((model) => model?.key === id)?.loaded_instances;
+  if (!Array.isArray(matches) || !matches.length) return undefined;
+  const length = matches[0]?.config?.context_length;
+  return Number.isSafeInteger(length) && length > 0 && matches.every((instance) => instance?.config?.context_length === length) ? length : undefined;
 }
 
 /**

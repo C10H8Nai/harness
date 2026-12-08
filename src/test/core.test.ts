@@ -128,7 +128,7 @@ test('custom members: the roster grows by checked ids and names; one that waits 
   assert.equal(AGENT_LABELS.localqwen, 'localqwen');
 });
 
-test('opencode adapter: replays recorded runs, limits every agent, checks the session first, stops on time (P01S10C02)', async () => {
+test('opencode adapter: replays recorded runs, limits every agent, checks the session first, stops on time (P01S10C02)', async (testContext) => {
   const dir = mkdtempSync(join(tmpdir(), 'harness-opencode-'));
   const work = join(dir, 'work');
   const home = join(dir, 'home');
@@ -137,6 +137,17 @@ test('opencode adapter: replays recorded runs, limits every agent, checks the se
   writeFileSync(join(home, 'opencode.json'), '{}');
   const fixture = (name: string) => readFileSync(join(__dirname, `../src/test/fixtures/opencode-${name}.jsonl`), 'utf8').trim().split(/\r?\n/);
   const recorded = { ping: fixture('ping'), thinking: fixture('thinking'), tool: fixture('tool') };
+  const instance = (id: string, length: number) => ({ id, config: { context_length: length } });
+  let loaded = [instance('other-instance', 204800)];
+  let httpStatus = 200;
+  const requests: string[] = [];
+  testContext.mock.method(globalThis, 'fetch', async (url: URL) => {
+    requests.push(String(url));
+    return Response.json({ models: [
+      { key: 'unrelated', loaded_instances: [instance('unrelated', 32768)] },
+      { key: 'qwen', max_context_length: 1048576, loaded_instances: loaded },
+    ] }, { status: httpStatus });
+  });
   const agents = [
     { id: 'build', mode: 'primary', hidden: false },
     { id: 'maid', mode: 'primary', hidden: false },
@@ -162,6 +173,10 @@ process.stdin.on('end', () => {
   const mode = fs.readFileSync(path.join(dir, 'mode'), 'utf8');
   if (args[0] === '--version') return console.log('2.4.5');
   if (args[0] === 'models') return console.log('lmstudio/qwen\\nopencode/big-free');
+  if (args[0] === 'debug' && args[1] === 'config') {
+    const source = (baseURL) => ({ type: 'document', info: { providers: { lmstudio: { settings: { baseURL } } } } });
+    return console.log(JSON.stringify([source('http://localhost:10001/v1'), source('http://localhost:2345/proxy/api/v1/')]));
+  }
   if (args[0] === 'debug') {
     if (mode === 'noagents') return console.error('Plugin not found: local-format-hook'), process.exit(1);
     if (mode === 'emptyagents') return console.log('[]');
@@ -208,12 +223,13 @@ process.stdin.on('end', () => {
   assert.ok(r.out.ok, r.out.error);
   assert.equal(r.out.text, 'Done: hello.txt now holds HARNESS-HELLO.');
   assert.equal(r.out.usage?.output, 120, 'output adds up over both steps (67 + 53)');
-  assert.deepEqual(r.out.context, { used: 17142, estimated: true }, 'the context is the last step alone (17060 + 53 + 29 reasoning)');
+  assert.deepEqual(r.out.context, { used: 17142, estimated: true, limit: 204800 }, 'the last step alone, with the window of the loaded instance');
+  assert.deepEqual(requests, ['http://localhost:2345/proxy/api/v1/models']);
   assert.equal(r.out.sessionId, 'ses_db0fd3dc6ffeNL8Hx29wBg6oDF');
   assert.ok(r.events.some((e) => e.kind === 'tool' && e.name === 'Write' && /hello\.txt/.test(e.detail ?? '')));
   assert.ok(r.events.some((e) => e.kind === 'tool_done' && e.ok));
   assert.deepEqual(r.events.find((e) => e.kind === 'model'), { kind: 'model', model: 'lmstudio/qwen' }, 'the model it ran, from the session');
-  assert.deepEqual(r.steps, ['debug agents', 'run --format', 'session export']);
+  assert.deepEqual(r.steps, ['debug agents', 'run --format', 'session export', 'debug config']);
   let run = r.calls[1];
   assert.deepEqual(run.args, ['run', '--format', 'json', '--standalone']);
   assert.equal(run.stdin, 'BRIEF\n\n---\n\ndo it', 'a new session gets the brief first');
@@ -233,15 +249,31 @@ process.stdin.on('end', () => {
   // Read-only, resumed, with an agent picked and a model pinned.
   member.cliAgents = { readonly: 'maid' };
   mode('thinking');
+  loaded = [instance('other-instance', 32768), instance('qwen', 65536)];
   r = await go({ autonomy: 'readonly', sessionId: 'ses_1', model: 'lmstudio/qwen#high', systemPrompt: 'BRIEF' });
   assert.ok(r.out.ok, r.out.error);
   assert.equal(r.out.text, '17 plus 8 is 25.');
-  assert.deepEqual(r.steps, ['debug agents', 'session export', 'run --format'], 'the session is checked first; a pinned model needs no lookup');
+  assert.deepEqual(r.steps, ['debug agents', 'session export', 'run --format', 'debug config']);
+  assert.equal(r.out.context?.limit, 65536, 'the pinned instance wins, including a variant');
   run = r.calls[2];
   assert.deepEqual(run.args.slice(4), ['--agent', 'maid', '--model', 'lmstudio/qwen#high', '--session', 'ses_1']);
   assert.equal(run.stdin, 'do it', 'a resumed session has the brief already');
   list = lines(run);
   assert.deepEqual(list.filter((l) => l.startsWith('allow ') && !l.includes('external_directory')), ['allow read *', 'allow glob *', 'allow grep *']);
+
+  for (const alternatives of [[], [instance('first', 2048), instance('second', 4096)]]) {
+    loaded = alternatives;
+    const { out } = await go({ model: 'lmstudio/qwen' });
+    assert.ok(out.ok && out.context?.used && out.context.limit === undefined, 'unloaded or ambiguous; the catalog maximum is irrelevant');
+  }
+  loaded = [instance('qwen', 65536)];
+  httpStatus = 401;
+  const denied = await go({ model: 'lmstudio/qwen' });
+  assert.ok(denied.out.ok && denied.out.context?.used && denied.out.context.limit === undefined, 'metadata failure preserves the answer and usage');
+  const previousRequests = requests.length;
+  const cloud = await go({ model: 'opencode/qwen' });
+  assert.ok(cloud.out.ok && cloud.out.context?.limit === undefined);
+  assert.equal(requests.length, previousRequests, 'a same-named cloud model never queries LM Studio');
 
   // A session OpenCode no longer has: no run under its id.
   r = await go({ sessionId: 'ses_gone' });
