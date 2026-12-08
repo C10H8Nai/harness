@@ -35,7 +35,17 @@ test('mentions: latin and cyrillic aliases; emails are not mentions', () => {
 test('handoff mentions: an agent addresses colleagues in prose, not in code or quotes', () => {
   const reply = ['Готово.', '```sh\n@gemini run\n```', '> @claude, как просил CEO', '## @Codex: проверь `src/a.ts`'].join('\n');
   assert.deepEqual(handoffMentions(reply), { agents: ['codex'], all: false });
-  assert.deepEqual(handoffMentions('`@claude`, `@gemini` — изучите документ'), { agents: ['claude', 'gemini'], all: false });
+  // Inline code shows a name, like a code block does: only the @name in prose passes the turn.
+  assert.deepEqual(handoffMentions('`@claude`, `@gemini` — изучите документ'), { agents: [], all: false });
+  assert.deepEqual(handoffMentions('``a `@all` b`` and\n`@codex` then @claude'), { agents: ['claude'], all: false });
+  // Read as the panel shows it: an escaped backtick opens nothing, and three backticks inside a line are no fence.
+  assert.deepEqual(handoffMentions('Type \\` then `@all`. @gemini, your turn.'), { agents: ['gemini'], all: false });
+  assert.deepEqual(handoffMentions('Fence with ```` ``` ````, then @gemini reviews.'), { agents: ['gemini'], all: false });
+  // A stray backtick stays in its own list item or paragraph, whatever the line endings.
+  for (const nl of ['\n', '\r\n']) {
+    assert.deepEqual(handoffMentions(`- Press the \` key.${nl}- @codex, check \`README.md\`.`), { agents: ['codex'], all: false });
+    assert.deepEqual(handoffMentions(`Use the \` key.${nl}${nl}@codex, merge it. \`x\``), { agents: ['codex'], all: false });
+  }
   assert.deepEqual(handoffMentions('пакет @nuxt/ui и admin@example.local'), { agents: [], all: false });
 });
 

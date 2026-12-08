@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import MarkdownIt from 'markdown-it';
 import { formatReset, t } from '../i18n';
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
 import { prompts } from './prompts';
@@ -114,14 +115,31 @@ export function parseMentions(text: string): { agents: AgentId[]; all: boolean }
   return { agents: AGENT_IDS.filter((id) => agents.has(id)), all };
 }
 
-/** Colleagues an agent addresses in its reply. Code blocks and quotes cite text rather than address anyone. */
+/** Read the way the panel shows a reply (`webview/components/Markdown.tsx`): what shows as code is code here too. */
+const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true });
+type MarkdownToken = ReturnType<MarkdownIt['parse']>[number];
+
+/**
+ * Colleagues an agent addresses in its reply. Code blocks, inline code and quotes cite text rather than address
+ * anyone: agents put a name in backticks to talk about a colleague without passing the turn.
+ */
 export function handoffMentions(text: string): { agents: AgentId[]; all: boolean } {
-  const prose = text
-    .replace(/```[\s\S]*?(?:```|$)/g, '')
+  // A quote is any line starting with `>`, even one Markdown would join to the paragraph above.
+  const unquoted = text
     .split('\n')
     .filter((line) => !/^\s*>/.test(line))
     .join('\n');
-  return parseMentions(prose);
+  // Code blocks aren't inline tokens; each paragraph, heading, list item and table cell is one, read on its own.
+  const prose = markdown
+    .parse(unquoted, {})
+    .filter((token) => token.type === 'inline')
+    .map((token) => proseOf(token.children ?? []));
+  return parseMentions(prose.join('\n'));
+}
+
+/** The words of one block. Inline code and images drop out; markup becomes a space, so neighbours stay apart. */
+function proseOf(children: MarkdownToken[]): string {
+  return children.map((c) => (c.type === 'text' ? c.content : c.type.endsWith('break') ? '\n' : ' ')).join('');
 }
 
 export function newConversation(): Conversation {
