@@ -1875,33 +1875,37 @@ kbd {
   background: var(--vscode-toolbar-hoverBackground, var(--surface));
 }
 
+/*
+ * One row of cards, all as tall as the row: the members scroll sideways under the user's card, which stays at the
+ * left, and the scroll bar runs under every card alike.
+ */
 .looks-cards {
+  --user-card: clamp(120px, 38%, 210px);
   display: flex;
   gap: 12px;
   align-items: stretch;
-}
-
-.looks-cards > .look-card {
-  flex: 0 0 clamp(120px, 38%, 210px);
-}
-
-/* Never wider than the row: in a narrow side bar one whole card shows at a time. */
-.looks-members > .look-card {
-  flex: 0 0 min(210px, 100%);
-}
-
-.looks-members {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  gap: 12px;
   padding-bottom: 6px;
   overflow-x: auto;
   scroll-snap-type: x proximity;
+  scroll-padding-left: calc(var(--user-card) + 12px);
 }
 
-.looks-members > .look-card {
+/* Never wider than what the user's card leaves: in a narrow side bar one whole card shows at a time. */
+.looks-cards > .look-card {
+  flex: 0 0 min(210px, calc(100% - var(--user-card) - 12px));
   scroll-snap-align: end;
+}
+
+.looks-cards > .look-card.agent-user {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex-basis: var(--user-card);
+  /* Opaque, and covering the gap after it, so the cards passing under it don't show through. */
+  background:
+    linear-gradient(var(--surface), var(--surface)),
+    var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  box-shadow: 12px 0 0 0 var(--vscode-editorWidget-background, var(--vscode-editor-background));
 }
 
 .look-card {
@@ -2092,6 +2096,12 @@ kbd {
   color: var(--muted);
   font-family: var(--mono);
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The model name gives way (it ends in …); the button keeps its one line. */
+.look-reset {
+  flex-shrink: 0;
   white-space: nowrap;
 }
 

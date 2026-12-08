@@ -94,19 +94,17 @@ export function LooksDialog({
           </div>
         </div>
         <p className="looks-hint">{s.hint}</p>
-        {/* The user's card stays put; the members scroll sideways when they don't fit. */}
-        <div className="looks-cards">
+        {/* One row: the user's card stays put, the members scroll sideways under it when they don't fit. */}
+        <div className="looks-cards" ref={row}>
           <LookCard owner="user" />
-          <div className="looks-members" ref={row}>
-            {agents.map((a) => (
-              <LookCard
-                key={a.id}
-                owner={a.id}
-                agent={a}
-                pinned={prefs.models?.[a.id]}
-              />
-            ))}
-          </div>
+          {agents.map((a) => (
+            <LookCard
+              key={a.id}
+              owner={a.id}
+              agent={a}
+              pinned={prefs.models?.[a.id]}
+            />
+          ))}
         </div>
         <button
           className="looks-advanced"
