@@ -1881,9 +1881,13 @@ kbd {
   align-items: stretch;
 }
 
-.looks-cards > .look-card,
+.looks-cards > .look-card {
+  flex: 0 0 clamp(120px, 38%, 210px);
+}
+
+/* Never wider than the row: in a narrow side bar one whole card shows at a time. */
 .looks-members > .look-card {
-  flex: 0 0 clamp(150px, 40%, 210px);
+  flex: 0 0 min(210px, 100%);
 }
 
 .looks-members {
@@ -1897,7 +1901,7 @@ kbd {
 }
 
 .looks-members > .look-card {
-  scroll-snap-align: start;
+  scroll-snap-align: end;
 }
 
 .look-card {
