@@ -71,6 +71,8 @@ export const ru: Strings = {
     backToWork: 'Лимит снова есть',
     backToWorkHint: (reset) => `Вернуть агента в работу сейчас (отмечен как исчерпавший лимит, ${reset})`,
     refreshLimits: 'Обновить лимиты',
+    context: 'Контекст',
+    contextEstimate: (tokens) => `≈${tokens}`,
     disabledInSettings: 'выключен в настройках',
     installAgy: 'установите Antigravity CLI (agy)',
     cliNotFound: 'CLI не найден',

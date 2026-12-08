@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
 import { exhaustedUntil } from '../../core/quota';
-import type { AgentId, AgentLimits, AgentView, Effort, LimitWindow, Prefs, TelegramView, ViewState } from '../../core/types';
+import type { AgentId, AgentLimits, AgentView, ContextUsage, Effort, LimitWindow, Prefs, TelegramView, ViewState } from '../../core/types';
 import { formatReset, t } from '../../i18n';
-import { cx, limitLevel, limitsTooltip, liveWindow, relativeTime } from '../util';
+import { contextText, cx, limitLevel, limitsTooltip, liveWindow, relativeTime } from '../util';
 import { post } from '../vscode';
 import { geminiCard } from '../geminiCard';
 import { EffortSlider } from './EffortSlider';
@@ -81,6 +81,7 @@ export function Header({ state, prefs, onPrefs }: Props) {
               pinned={card ? card.family : prefs.models?.[a.id]}
               effort={card ? card.effort : pinnedEffort(a, prefs)}
               levels={card ? card.levels : effortChoices(a, prefs.models?.[a.id])}
+              context={conversation.sessions[a.id]?.context}
               onPin={(model) => onPrefs(card ? card.chooseFamily(model) : withModel(prefs, a, model))}
               onEffort={(effort) => onPrefs(card ? card.chooseEffort(effort) : { ...prefs, efforts: { ...prefs.efforts, [a.id]: effort } })}
               open={panel === a.id}
@@ -105,6 +106,16 @@ export function Header({ state, prefs, onPrefs }: Props) {
   );
 }
 
+/** How much of its context the agent's session in this chat has taken (P01S12). */
+function ContextLine({ context }: { context?: ContextUsage }) {
+  return (
+    <div className="agent-menu-context">
+      <span>{t().agents.context}</span>
+      <span className="mono">{contextText(context)}</span>
+    </div>
+  );
+}
+
 function TelegramButton({ view }: { view: TelegramView }) {
   const s = t().telegram;
   const bot = view.bot ?? '';
@@ -122,13 +133,15 @@ interface PinProps {
   pinned?: string;
   effort?: Effort;
   levels?: Effort[];
+  /** This chat's session of the agent, after its latest run. */
+  context?: ContextUsage;
   onPin: (model: string | undefined) => void;
   onEffort: (effort: Effort | undefined) => void;
   /** Opens the team look dialog, the same one as the header's gear. */
   onLooks: () => void;
 }
 
-function AgentPill({ agent, pinned, effort, levels, open, onOpen, onPin, onEffort, onLooks }: PinProps & { open: boolean; onOpen: (open: boolean) => void }) {
+function AgentPill({ agent, pinned, effort, levels, context, open, onOpen, onPin, onEffort, onLooks }: PinProps & { open: boolean; onOpen: (open: boolean) => void }) {
   const off = !agent.installed || !agent.enabled;
   const a = t().agents;
   // Left out of this chat: the capsule says so, its model and quota menu still work.
@@ -169,13 +182,13 @@ function AgentPill({ agent, pinned, effort, levels, open, onOpen, onPin, onEffor
           <QuotaRing limits={agent.limits} out={!!until} />
         )}
       </button>
-      {open && <AgentMenu agent={agent} pinned={pinned} effort={effort} levels={levels} until={until} onPin={onPin} onEffort={onEffort} onLooks={onLooks} onClose={() => onOpen(false)} />}
+      {open && <AgentMenu agent={agent} pinned={pinned} effort={effort} levels={levels} context={context} until={until} onPin={onPin} onEffort={onEffort} onLooks={onLooks} onClose={() => onOpen(false)} />}
     </div>
   );
 }
 
 /** The agent card's menu: pin a model and an effort, re-read the quota, put an agent marked as out of quota back to work. */
-function AgentMenu({ agent, pinned, effort, levels, until, onPin, onEffort, onLooks, onClose }: PinProps & { until?: number; onClose: () => void }) {
+function AgentMenu({ agent, pinned, effort, levels, context, until, onPin, onEffort, onLooks, onClose }: PinProps & { until?: number; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useMenuPlacement(ref);
   useEffect(() => {
@@ -211,6 +224,8 @@ function AgentMenu({ agent, pinned, effort, levels, until, onPin, onEffort, onLo
           <QuotaDetail limits={agent.limits} />
         </>
       )}
+      <div className="picker-separator" />
+      <ContextLine context={context} />
       <div className="picker-separator" />
       {agent.cliAgents && (
         <>

@@ -2,7 +2,7 @@ import { homedir } from 'node:os';
 import { relative, isAbsolute } from 'node:path';
 import { t } from '../../i18n';
 import { prompts } from '../prompts';
-import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, LimitWindow, RunInbox, RunOutcome, RunRequest, Usage } from '../types';
+import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, ContextUsage, LimitWindow, RunInbox, RunOutcome, RunRequest, Usage } from '../types';
 import { type Logger, nullLogger, resolveBinary, runJsonl, runText, type StdinPipe, truncate, tryParseJson } from '../proc';
 import { localTime } from '../quota';
 
@@ -85,7 +85,7 @@ export class ClaudeAdapter implements AgentAdapter {
     );
     inbox?.close();
 
-    if (res.aborted) return { ok: false, text: state.text, sessionId: state.sessionId, error: t().cli.stopped };
+    if (res.aborted) return { ok: false, text: state.text, sessionId: state.sessionId, error: t().cli.stopped, context: state.context() };
     const r = state.result;
     if (r && !r.is_error && r.subtype === 'success') {
       return {
@@ -94,13 +94,14 @@ export class ClaudeAdapter implements AgentAdapter {
         sessionId: state.sessionId,
         structured: r.structured_output,
         usage: state.usage,
+        context: state.context(),
       };
     }
     const error =
       (r && (typeof r.result === 'string' && r.is_error ? r.result : r.subtype)) ||
       lastLines(res.stderr) ||
       t().cli.exited('claude', res.code);
-    return { ok: false, text: state.text, sessionId: state.sessionId, error, usage: state.usage };
+    return { ok: false, text: state.text, sessionId: state.sessionId, error, usage: state.usage, context: state.context() };
   }
 
   /** `/usage` is answered locally in print mode, without a model call. */
@@ -244,6 +245,10 @@ class StreamState {
   private currentMessage?: string;
   private emittedText = false;
   private pendingNewBlock = false;
+  /** The latest model request of the main thread: its model, the tokens it sent in and the ones it wrote. */
+  private request?: { model?: string; input: number; output: number };
+  private requestModel?: string;
+  private contextWindow?: number;
 
   constructor(
     private readonly cwd: string,
@@ -270,6 +275,7 @@ class StreamState {
       case 'assistant': {
         const msg = ev.message ?? {};
         const streamed = msg.id && this.streamedMessages.has(msg.id);
+        if (msg.usage) this.request = { model: msg.model, input: inputTokens(msg.usage), output: msg.usage.output_tokens ?? 0 };
         for (const block of msg.content ?? []) {
           if (block.type === 'text' && !streamed && block.text) {
             this.pushText(block.text, true);
@@ -298,6 +304,7 @@ class StreamState {
       case 'result':
         this.result = ev;
         if (ev.session_id) this.setSession(ev.session_id);
+        this.contextWindow = contextWindow(ev.modelUsage, this.request?.model);
         if (ev.usage) {
           this.usage = {
             input: (ev.usage.input_tokens ?? 0) + (ev.usage.cache_creation_input_tokens ?? 0) + (ev.usage.cache_read_input_tokens ?? 0),
@@ -314,6 +321,15 @@ class StreamState {
     if (!se) return;
     if (se.type === 'message_start') {
       this.currentMessage = se.message?.id;
+      this.requestModel = se.message?.model;
+      // A new request has begun: its figure counts from now, even if the run is stopped before the reply ends.
+      const u = se.message?.usage;
+      if (u) this.request = { model: this.requestModel, input: inputTokens(u), output: u.output_tokens ?? 0 };
+    } else if (se.type === 'message_delta' && se.usage) {
+      // The reply's final count: the assistant event before it holds the output written so far only.
+      const had = this.request;
+      const input = se.usage.input_tokens === undefined ? had?.input : inputTokens(se.usage);
+      if (input !== undefined) this.request = { model: this.requestModel ?? had?.model, input, output: se.usage.output_tokens ?? had?.output ?? 0 };
     } else if (se.type === 'content_block_start' && se.content_block?.type === 'text') {
       this.pendingNewBlock = true;
     } else if (se.type === 'content_block_delta' && se.delta?.type === 'text_delta' && se.delta.text) {
@@ -330,11 +346,32 @@ class StreamState {
     this.emittedText = true;
   }
 
+  /** Worked out from the latest request (P01S12 T2): the CLI gives no context figure of its own. */
+  context(): ContextUsage | undefined {
+    if (!this.request && !this.contextWindow) return undefined;
+    return {
+      ...(this.request && { used: this.request.input + this.request.output, estimated: true }),
+      ...(this.contextWindow && { limit: this.contextWindow }),
+    };
+  }
+
   private setSession(id: string): void {
     if (this.sessionId === id) return;
     this.sessionId = id;
     this.emit({ kind: 'session', id });
   }
+}
+
+/** All a request sent in: fresh, written to the cache and read from it. */
+function inputTokens(u: any): number {
+  return (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
+}
+
+/** The result's `modelUsage` names each model the run used with its context window; one model alone needs no name. */
+function contextWindow(usage: any, model?: string): number | undefined {
+  const all = usage && typeof usage === 'object' ? Object.values(usage) : [];
+  const hit: any = (model && usage?.[model]) ?? (all.length === 1 ? all[0] : undefined);
+  return typeof hit?.contextWindow === 'number' && hit.contextWindow > 0 ? hit.contextWindow : undefined;
 }
 
 export function parseClaudeLimits(info: any): AgentLimits | undefined {

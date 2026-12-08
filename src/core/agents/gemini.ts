@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:p
 import { geminiEffortFlag } from '../geminiModels';
 import { t } from '../../i18n';
 import { prompts } from '../prompts';
-import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, LimitWindow, RunOutcome, RunRequest, Usage } from '../types';
+import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, ContextUsage, LimitWindow, RunOutcome, RunRequest, Usage } from '../types';
 import { type JsonlRun, type Logger, nullLogger, resolveBinary, runJsonl, runText, truncate, tryParseJson } from '../proc';
 import { shortPath } from './claude';
 
@@ -89,15 +89,15 @@ export class GeminiAdapter implements AgentAdapter {
     }
     const sessionId = s.conversationId ?? req.sessionId;
     if (sessionId && dirs.length) this.extraDirs.set(sessionId, dirs);
-    if (res.aborted) return { ok: false, text: s.text, sessionId, error: t().cli.stopped };
+    if (res.aborted) return { ok: false, text: s.text, sessionId, error: t().cli.stopped, context: s.context };
 
     const r = s.result;
     const response = finalResponse(s);
     const text = s.text.trim() || response;
     if (succeeded(s, res)) {
-      return { ok: true, text, sessionId, structured: r?.structured_output ?? (req.jsonSchema ? tryParseJson(response) : undefined), usage: s.usage };
+      return { ok: true, text, sessionId, structured: r?.structured_output ?? (req.jsonSchema ? tryParseJson(response) : undefined), usage: s.usage, context: s.context };
     }
-    return { ok: false, text, sessionId, usage: s.usage, error: failure(s, res) };
+    return { ok: false, text, sessionId, usage: s.usage, error: failure(s, res), context: s.context };
   }
 
   /** `/usage` is answered locally in print mode, without a model call. */
@@ -211,6 +211,8 @@ class GeminiStream {
   private tools = new Set<string>();
   /** This run's model calls. The result's usage covers the whole conversation, earlier runs included. */
   private steps?: Usage;
+  /** From the latest model call (P01S12 T2): agy gives no context figure and no window. */
+  context?: ContextUsage;
 
   constructor(
     private readonly cwd: string,
@@ -247,6 +249,7 @@ class GeminiStream {
     if (b.usage && b.state === 'DONE') {
       const u = toUsage(b.usage);
       this.steps = { input: (this.steps?.input ?? 0) + u.input, output: (this.steps?.output ?? 0) + u.output, cached: (this.steps?.cached ?? 0) + (u.cached ?? 0) };
+      this.context = { used: u.input + u.output, estimated: true };
     }
     if (b.step_type === 'agent_response' && typeof b.text_delta === 'string' && b.text_delta) {
       const newBlock = b.step_index !== this.lastTextStep && this.text.trim().length > 0;
