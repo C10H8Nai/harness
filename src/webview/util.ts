@@ -65,11 +65,12 @@ export function cx(...names: (string | false | undefined | null)[]): string {
 }
 
 /**
- * Where a card's menu starts, from the card's left edge: under the card when it fits, else lined up with the card's
- * right edge, and never past the view's left edge. A narrow side bar wraps the cards, so the last card may sit at the
- * left and a fixed side would push the menu out of sight.
+ * Where a card's menu starts, from the left edge of the box it is positioned in (`originLeft`, the card's own unless
+ * given): under the card when it fits, else lined up with the card's right edge, and never past the view's left edge.
+ * A narrow side bar wraps the cards, so the last card may sit at the left and a fixed side would push the menu out of
+ * sight.
  */
-export function menuLeft(card: { left: number; width: number }, menuWidth: number, viewWidth: number, margin = 4): number {
+export function menuLeft(card: { left: number; width: number }, menuWidth: number, viewWidth: number, margin = 4, originLeft = card.left): number {
   const left = card.left + menuWidth > viewWidth - margin ? card.width - menuWidth : 0;
-  return Math.max(left, margin - card.left);
+  return card.left - originLeft + Math.max(left, margin - card.left);
 }

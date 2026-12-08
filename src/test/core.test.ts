@@ -426,6 +426,10 @@ test('card menu: opens under the card, else lined up with its right edge, never 
   assert.equal(menuLeft({ left: 8, width: 84 }, 240, 272), 0);
   assert.equal(menuLeft({ left: 180, width: 84 }, 240, 272), 84 - 240);
   assert.equal(menuLeft({ left: 100, width: 84 }, 240, 272), 4 - 100);
+  // Placed within the whole row of cards (starting at 75): still under its own card, or ending at its right edge.
+  assert.equal(menuLeft({ left: 348, width: 260 }, 285, 1173, 4, 75), 348 - 75);
+  assert.equal(menuLeft({ left: 890, width: 265 }, 300, 1173, 4, 75), 890 - 75 + 265 - 300);
+  assert.equal(menuLeft({ left: 75, width: 260 }, 285, 1173, 4, 75), 0);
 });
 
 test('heuristics: tier, domain, change intent', () => {
