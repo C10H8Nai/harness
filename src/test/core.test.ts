@@ -849,10 +849,10 @@ test('context: Codex reads its own count from the rollout; a session keeps its f
   assert.equal(sessionContext(undefined, { ok: true, text: '', sessionId: 's1' }), undefined);
 
   // Claude stopped once the second request has begun to answer: its figure, though the reply and the result never came.
-  const cut = join(mkdtempSync(join(tmpdir(), 'harness-fake-')), 'cli');
-  writeFileSync(cut, `#!/bin/sh\ncat > /dev/null\nhead -n 26 "${resolve(__dirname, '../src/test/fixtures/claude-stream.jsonl')}"\n`);
-  chmodSync(cut, 0o755);
-  const stopped = await new ClaudeAdapter(() => cut).run({ prompt: 'x', cwd: tmpdir(), autonomy: 'readonly' }, () => {}, new AbortController().signal);
+  const cut = join(mkdtempSync(join(tmpdir(), 'harness-cut-')), 'claude-cut.jsonl');
+  const recorded = readFileSync(resolve(__dirname, '../src/test/fixtures/claude-stream.jsonl'), 'utf8').split(/\r?\n/);
+  writeFileSync(cut, recorded.slice(0, 26).join('\n') + '\n');
+  const stopped = await new ClaudeAdapter(() => fakeCli(cut)).run({ prompt: 'x', cwd: tmpdir(), autonomy: 'readonly' }, () => {}, new AbortController().signal);
   assert.deepEqual(stopped.context, { used: 31027, estimated: true });
 
   const about = t().agents.contextEstimate;
