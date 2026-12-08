@@ -63,3 +63,13 @@ export const isFileTool = (name: string) => /^(read|edit|write|multiedit|noteboo
 export function cx(...names: (string | false | undefined | null)[]): string {
   return names.filter(Boolean).join(' ');
 }
+
+/**
+ * Where a card's menu starts, from the card's left edge: under the card when it fits, else lined up with the card's
+ * right edge, and never past the view's left edge. A narrow side bar wraps the cards, so the last card may sit at the
+ * left and a fixed side would push the menu out of sight.
+ */
+export function menuLeft(card: { left: number; width: number }, menuWidth: number, viewWidth: number, margin = 4): number {
+  const left = card.left + menuWidth > viewWidth - margin ? card.width - menuWidth : 0;
+  return Math.max(left, margin - card.left);
+}

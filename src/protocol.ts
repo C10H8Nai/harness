@@ -1,4 +1,4 @@
-import type { AgentId, Prefs, ViewState } from './core/types';
+import type { AgentId, Autonomy, Prefs, ViewState } from './core/types';
 
 /** Webview → extension host. */
 export type ToHost =
@@ -20,10 +20,16 @@ export type ToHost =
   | { type: 'openFile'; path: string }
   | { type: 'openLink'; url: string }
   | { type: 'copy'; text: string }
+  /** A member's card menu opened: which agents its CLI offers, answered with a `memberAgents` message. */
+  | { type: 'memberAgents'; agent: AgentId }
+  /** The CLI agent one permission runs as; none: the CLI's default. */
+  | { type: 'setMemberAgent'; agent: AgentId; permission: Autonomy; cliAgent?: string }
   | { type: 'command'; command: 'settings' | 'refresh' | 'limits' | 'log' | 'trust' | 'telegram' | 'addMember' };
 
 /** Extension host → webview. */
 export type ToWebview =
   | { type: 'state'; state: ViewState }
   /** A member was just added: put its @name in the input, ahead of what is there, for the user to send. */
-  | { type: 'mention'; name: string };
+  | { type: 'mention'; name: string }
+  /** The agents a member's CLI offers, or why they couldn't be listed or the choice couldn't be saved. */
+  | { type: 'memberAgents'; agent: AgentId; agents?: { id: string; description?: string }[]; error?: string };

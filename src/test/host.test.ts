@@ -219,7 +219,7 @@ process.stdin.resume();
 process.stdin.on('end', () => setTimeout(() => {
   if (args[0] === '--version') console.log('2.4.5');
   else if (args[0] === 'models') console.log(${JSON.stringify(model)});
-  else if (args[0] === 'debug') console.log('[{"id":"build","mode":"primary"}]');
+  else if (args[0] === 'debug') console.log(JSON.stringify([{ id: 'build', mode: 'primary', description: ${JSON.stringify(model)} }]));
   else if (args[0] === 'session') console.log('{"messages":[]}');
   else console.log(${JSON.stringify(ping.join('\n'))});
 }, wait));
@@ -244,14 +244,24 @@ process.stdin.on('end', () => setTimeout(() => {
     await until(() => qwen()?.models?.length, 'qwen detected');
     assert.deepEqual([qwen()!.installed, qwen()!.enabled, qwen()!.version, qwen()!.models], [true, true, '2.4.5', ['lmstudio/qwen']]);
 
-    // Replaced by another entry with the same id while the old CLI still lists its models: the old list comes back
-    // last and is dropped.
+    // A permission picked on the card goes to that entry, not the one with the same id left out before it (P01S10C03).
+    const entries = () => vscode.mock.settings['harness.extraAgents'] as any[];
+    const left = JSON.stringify(entries()[0]);
+    webview.send({ type: 'setMemberAgent', agent: 'qwen', permission: 'readonly', cliAgent: 'build' });
+    await until(() => entries()[1].cliAgents?.readonly === 'build', 'saved to the member');
+    assert.equal(JSON.stringify(entries()[0]), left);
+
+    // Replaced by another entry with the same id while the old CLI still lists its models and agents: the old lists
+    // come back last and are dropped; the card gets the new CLI's agents (P01S10C03).
     first.slow();
     webview.send({ type: 'command', command: 'refresh' });
+    webview.send({ type: 'memberAgents', agent: 'qwen' });
     await new Promise((r) => setTimeout(r, 300));
     vscode.changeSetting('harness.extraAgents', [{ id: 'qwen', type: 'opencode', label: 'Qwen', path: second.bin, enabled: true }]);
     await new Promise((r) => setTimeout(r, 2500));
     assert.deepEqual(qwen()?.models, ['lmstudio/other']);
+    const lists = webview.posted.filter((p) => p.type === 'memberAgents');
+    assert.deepEqual(lists.map((p) => p.agents?.[0]?.description), ['lmstudio/other']);
 
     // Removed mid-run: the run ends on its old adapter; reading the quota afterwards finds nobody to ask.
     second.slow();
@@ -364,6 +374,28 @@ process.stdin.on('end', () => {
     await until(() => readFileSync(calls, 'utf8').split('\n').some((l) => l.startsWith('run')), 'maid ran');
     await until(() => last() && !last()!.running, 'run over');
 
+    // After joining (P01S10C03): the card knows from the start there is no quota to meter. Opening it asks the CLI for
+    // its agents once while the settings stay the same. Two permissions picked in a row both go into the member's own
+    // entry; back to the CLI default drops the key, and the field once none is left.
+    await until(() => last()?.agents.find((a) => a.id === 'maid')?.limits?.weekly === null, 'no quota windows');
+    const lists = () => webview.posted.filter((p) => p.type === 'memberAgents');
+    const asked = () => readFileSync(calls, 'utf8').split('\n').filter((l) => l.startsWith('debug')).length;
+    const before = asked();
+    webview.send({ type: 'memberAgents', agent: 'maid' });
+    webview.send({ type: 'memberAgents', agent: 'maid' });
+    await until(() => lists().length === 2, 'agent lists');
+    assert.deepEqual(lists()[1].agents.map((a: { id: string }) => a.id), ['build', 'maid', 'plan']);
+    assert.equal(asked(), before + 1, 'the CLI is asked once');
+    assert.deepEqual(last()!.agents.find((a) => a.id === 'maid')!.cliAgents, { readonly: 'maid', auto: 'maid', full: 'maid' });
+    webview.send({ type: 'setMemberAgent', agent: 'maid', permission: 'readonly', cliAgent: 'plan' });
+    webview.send({ type: 'setMemberAgent', agent: 'maid', permission: 'full', cliAgent: 'build' });
+    await until(() => members()[1].cliAgents?.full === 'build', 'both saved');
+    assert.deepEqual(members()[1], { ...maid, cliAgents: { readonly: 'plan', auto: 'maid', full: 'build' } });
+    assert.deepEqual(members()[0], old);
+    await until(() => last()?.agents.find((a) => a.id === 'maid')?.cliAgents?.readonly === 'plan', 'the card shows it');
+    for (const permission of ['readonly', 'auto', 'full'] as const) webview.send({ type: 'setMemberAgent', agent: 'maid', permission });
+    await until(() => !('cliAgents' in members()[1]), 'back to the default');
+
     // One agent per permission, the others on the CLI's default; saved disabled: no @name. A name that can't be an id
     // gets one on its own step. Another window saves a member named "Planner" before the user confirms id `planner`:
     // ids and names are both @names, so it is said, and the name is asked again rather than saving a clash.
@@ -410,6 +442,15 @@ process.stdin.on('end', () => {
     assert.deepEqual({ ...members()[4], path: undefined }, { id: 'helper', type: 'opencode', label: 'Helper', path: undefined, enabled: true });
     assert.ok(m.warnings.some((w) => w.includes("this workspace sets its own members")));
     assert.deepEqual(mentions(), ['Maid']);
+
+    // A workspace list is the one in effect: a mapping changed there is written there, the user's list untouched.
+    const mine = JSON.stringify(members());
+    m.workspaceSettings['harness.extraAgents'] = [{ id: 'ws', type: 'opencode', label: 'Ws', path: bin, future: 'kept' }];
+    vscode.changeSetting('harness.extraAgents', members());
+    webview.send({ type: 'setMemberAgent', agent: 'ws', permission: 'full', cliAgent: 'build' });
+    await until(() => (m.workspaceSettings['harness.extraAgents'] as any[])[0].cliAgents, 'saved in the workspace');
+    assert.deepEqual(m.workspaceSettings['harness.extraAgents'], [{ id: 'ws', type: 'opencode', label: 'Ws', path: bin, future: 'kept', cliAgents: { full: 'build' } }]);
+    assert.equal(JSON.stringify(members()), mine);
   } finally {
     dispose();
     process.env.PATH = env.PATH;

@@ -17,6 +17,7 @@ import {
   type AgentLimits,
   type AgentStatus,
   type Conversation,
+  type Autonomy,
   type Exhaustion,
   type Prefs,
   type ViewState,
@@ -24,7 +25,7 @@ import {
 import { extraMembers, isBuiltIn, memberKey, registerMembers, type MemberProblem } from '../core/roster';
 import { locale, resolveLocale, setLocale, t } from '../i18n';
 import type { ToHost, ToWebview } from '../protocol';
-import { quickInputUi, runAddMember, savedPaths, saveMember, type WizardUi } from './addMember';
+import { quickInputUi, runAddMember, saveCliAgent, savedPaths, saveMember, type WizardUi } from './addMember';
 import { ConversationStore } from './store';
 import { renderHtml } from './html';
 import { TelegramService } from './telegram/service';
@@ -51,6 +52,12 @@ const MEMBER_PROBLEMS: Record<MemberProblem['kind'], string> = {
   label: 'the name is not one @word of up to 20 characters, or it is taken',
 };
 
+/** A member's permission mapping as the card shows it: only the permissions set to an agent's name. */
+function cliAgentsOf(member?: ExtraAgentSetting): Partial<Record<Autonomy, string>> {
+  const set = member?.cliAgents ?? {};
+  return Object.fromEntries((['readonly', 'auto', 'full'] as const).flatMap((k) => (typeof set[k] === 'string' && set[k].trim() ? [[k, set[k].trim()]] : [])));
+}
+
 export class Controller implements vscode.Disposable {
   private readonly adapters: Record<AgentId, AgentAdapter>;
   /** The settings of each member the user added, by id: what its adapter runs with and whether it is on. */
@@ -76,6 +83,12 @@ export class Controller implements vscode.Disposable {
   /** A new member's @name waiting for the chat view to load, and the views loaded (said they were ready). */
   private pendingMention?: string;
   private readonly loaded = new WeakSet<vscode.Webview>();
+  /** Each member's CLI agents, asked once while its settings stay the same: every card menu opening would rerun the CLI. */
+  private cliAgentLists = new Map<AgentId, Promise<{ agents: { id: string; description?: string }[] } | { error: string }>>();
+  /** Where each member's entry is in the list in effect. */
+  private extraAt = new Map<AgentId, number>();
+  /** Settings writes for members, in the order they were asked for. */
+  private memberWrites = Promise.resolve();
   private saveTimer?: NodeJS.Timeout;
 
   constructor(
@@ -166,14 +179,15 @@ export class Controller implements vscode.Disposable {
    */
   private loadMembers(logger: Logger): void {
     const entries = vscode.workspace.getConfiguration('harness').get<unknown>('extraAgents', []);
-    const list = (Array.isArray(entries) ? entries : []).filter((e): e is ExtraAgentSetting => !!e && typeof e === 'object');
-    const usable = list.filter((e) => {
+    // Each entry keeps its place in the list: a setting saved for a member goes back to the entry that got in.
+    const list = (Array.isArray(entries) ? entries : []).flatMap((e: unknown, at) => (!!e && typeof e === 'object' ? [{ e: e as ExtraAgentSetting, at }] : []));
+    const usable = list.filter(({ e }) => {
       if (e.type === 'opencode') return true;
       this.log.error(`harness.extraAgents: skipped "${String(e.id)}": type ${JSON.stringify(e.type)} isn't supported`);
       return false;
     });
     const problems = registerMembers(
-      usable.map((e) => ({ id: String(e.id ?? ''), label: typeof e.label === 'string' ? e.label : '', autoPick: e.autoPick === true })),
+      usable.map(({ e }) => ({ id: String(e.id ?? ''), label: typeof e.label === 'string' ? e.label : '', autoPick: e.autoPick === true })),
       mentionTaken,
     );
     for (const p of problems) this.log.error(`harness.extraAgents: skipped "${p.id}": ${MEMBER_PROBLEMS[p.kind]}`);
@@ -181,13 +195,52 @@ export class Controller implements vscode.Disposable {
     // The member is the entry that got in, which need not be the first with its id.
     const skipped = new Set(problems.map((p) => p.index));
     const extra = new Map<AgentId, ExtraAgentSetting>();
-    usable.forEach((e, i) => {
+    const extraAt = new Map<AgentId, number>();
+    usable.forEach(({ e, at }, i) => {
       if (skipped.has(i)) return;
       const id = memberKey(String(e.id ?? ''));
       extra.set(id, e);
+      extraAt.set(id, at);
       this.adapters[id] = new OpenCodeAdapter(id, () => this.extra.get(id) ?? {}, logger);
     });
     this.extra = extra;
+    this.extraAt = extraAt;
+    this.cliAgentLists.clear();
+  }
+
+  /** Answers a card menu with the agents the member's CLI offers. */
+  private async sendCliAgents(id: AgentId, to: vscode.Webview): Promise<void> {
+    const adapter = this.adapters[id];
+    if (!(adapter instanceof OpenCodeAdapter)) return;
+    let list = this.cliAgentLists.get(id);
+    if (!list) {
+      list = adapter.agentChoices().catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+      this.cliAgentLists.set(id, list);
+    }
+    const res = await list;
+    // The settings changed while the CLI answered (another home, say): that answer is about a CLI no longer in use.
+    if (this.cliAgentLists.get(id) !== list) return this.sendCliAgents(id, to);
+    // A failed query is asked again next time: the CLI may be back by then.
+    if ('error' in res) this.cliAgentLists.delete(id);
+    void to.postMessage({ type: 'memberAgents', agent: id, ...res } satisfies ToWebview);
+  }
+
+  /**
+   * Sets the agent one permission of a member runs as. Changes are written one after another, each onto the settings
+   * as the last one left them, so two picks in a row both stay.
+   */
+  private setCliAgent(id: AgentId, permission: Autonomy, agent: string | undefined, from?: vscode.Webview): Promise<void> {
+    const at = this.extraAt.get(id);
+    this.memberWrites = this.memberWrites.then(async () => {
+      try {
+        if (at === undefined) throw new Error(t().agents.cliAgentsMoved);
+        await saveCliAgent(id, at, permission, agent);
+      } catch (e) {
+        // VS Code refuses a restricted setting in an untrusted workspace, for one: the menu says why in place.
+        void from?.postMessage({ type: 'memberAgents', agent: id, error: e instanceof Error ? e.message : String(e) } satisfies ToWebview);
+      }
+    });
+    return this.memberWrites;
   }
 
   async refreshAgents(): Promise<void> {
@@ -206,6 +259,12 @@ export class Controller implements vscode.Disposable {
       this.log.info(`${s.id}: ${s.installed ? `${s.version} (${s.path})` : `unavailable: ${s.error}`}`);
     }
     this.scheduleEmit();
+    // An agent found just now (a member turned on in the settings, say) has had no quota read yet. Read only while
+    // someone is looking, as the regular poll does.
+    const unread = results.filter(({ status }) => status.installed && !this.limits[status.id]).map(({ status }) => status.id);
+    if (unread.length && (this.webviews.size || this.telegram.view().state === 'on')) {
+      void this.refreshLimits(unread.filter((id) => this.available().includes(id)));
+    }
     await Promise.all(
       results
         .filter(({ status }) => status.installed)
@@ -312,6 +371,8 @@ export class Controller implements vscode.Disposable {
     if (status && this.adapters[member.id] === adapter) {
       this.statuses[member.id] = status;
       this.scheduleEmit();
+      // Its card is usable now: it should know from the start what quota the CLI has (OpenCode: none).
+      void this.refreshLimits([member.id], true);
     }
     void this.refreshAgents();
     const target = origin && this.webviews.has(origin) ? origin : undefined;
@@ -391,6 +452,10 @@ export class Controller implements vscode.Disposable {
         return;
       case 'copy':
         return vscode.env.clipboard.writeText(m.text);
+      case 'memberAgents':
+        return from && this.sendCliAgents(m.agent, from);
+      case 'setMemberAgent':
+        return this.setCliAgent(m.agent, m.permission, m.cliAgent, from);
       case 'command':
         if (m.command === 'settings') await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:DimitriyKuschel.harness');
         if (m.command === 'refresh') await this.refreshAgents();
@@ -433,6 +498,7 @@ export class Controller implements vscode.Disposable {
         limits: this.limits[id],
         busy: busy.has(id),
         models: this.modelChoices(id),
+        ...(this.adapters[id] instanceof OpenCodeAdapter && { cliAgents: cliAgentsOf(this.extra.get(id)) }),
       })),
       running: this.orch.running,
       queue: this.queue.map((q) => q.text),

@@ -2,7 +2,7 @@
 // (vscode mocked, fake CLIs) talking to a fake Bot API server over HTTP.
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -200,6 +200,28 @@ test('telegram bridge: link a chat with a one-time code, then watch and steer th
     await until(() => last()?.prefs.mode === 'team', 'mode from telegram');
     tg.say('/model gemini gemini-3.8-flash-low');
     await until(() => last()?.prefs.models?.gemini === 'gemini-3.8-flash-low', 'pin from telegram');
+    tg.say('/model gemini not-a-model');
+    await until(() => texts().some((x) => x.startsWith('У Gemini нет такой модели')), 'a built-in agent takes listed models only');
+
+    // A member's CLI may list dozens of models: ten get buttons, the rest go by name, one it didn't list too (P01S10C03).
+    const oc = join(root, 'opencode');
+    writeFileSync(
+      oc,
+      `#!/usr/bin/env node\nconst a = process.argv[2];\nconsole.log(a === 'models' ? Array.from({ length: 12 }, (_, i) => 'lmstudio/m' + i).join('\\n') : '2.4.5');\n`,
+    );
+    chmodSync(oc, 0o755);
+    if (process.platform === 'win32') writeFileSync(`${oc}.cmd`, '@node "%~dp0opencode" %*\r\n');
+    vscode.changeSetting('harness.extraAgents', [{ id: 'maid', type: 'opencode', label: 'Maid', path: oc, enabled: true }]);
+    // Turned on in the settings, it shows no quota windows before it ever runs.
+    const maid = () => last()?.agents.find((a) => a.id === 'maid');
+    await until(() => maid()?.models.length === 12 && maid()?.limits?.fiveHour === null && maid()?.limits?.weekly === null, 'member models, no quota');
+    tg.say('/model maid');
+    const menu = await until(() => tg.sent().find((c) => String(c.body.text).startsWith('Модель для Maid')), 'member model menu');
+    assert.equal(menu.body.reply_markup.inline_keyboard.length, 11, 'Auto and ten models');
+    assert.match(String(menu.body.text), /Всего моделей: 12/);
+    tg.say('/model maid lmstudio/not-listed');
+    await until(() => last()?.prefs.models?.maid === 'lmstudio/not-listed', 'a model the member did not list');
+    vscode.changeSetting('harness.extraAgents', []);
     tg.say('/access full');
     await until(() => texts().some((x) => x.startsWith('⚠️ Полный доступ')), 'full access asks first');
     assert.equal(last()!.prefs.autonomy, 'auto');

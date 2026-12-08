@@ -273,6 +273,8 @@ export interface AgentView {
   busy: boolean;
   /** Models to pin, for the agent card's menu. */
   models: string[];
+  /** A member whose CLI has agents of its own: the one each permission runs as (none: the CLI's default). */
+  cliAgents?: Partial<Record<Autonomy, string>>;
 }
 
 export interface TelegramView {
