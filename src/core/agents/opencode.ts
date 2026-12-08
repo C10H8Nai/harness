@@ -3,7 +3,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { t } from '../../i18n';
-import type { AgentAdapter, AgentEvent, AgentId, AgentLimits, AgentStatus, Autonomy, RunOutcome, RunRequest, Usage } from '../types';
+import type { AgentAdapter, AgentEvent, AgentId, AgentLimits, AgentStatus, Autonomy, ContextUsage, RunOutcome, RunRequest, Usage } from '../types';
 import { type JsonlRun, type Logger, nullLogger, resolveBinaries, resolveBinary, runJsonl, truncate, tryParseJson } from '../proc';
 import { shortPath } from './claude';
 
@@ -78,6 +78,7 @@ export class OpenCodeAdapter implements AgentAdapter {
       text: state.text,
       sessionId: state.sessionId ?? req.sessionId,
       usage: state.usage,
+      context: state.context,
       error: signal.aborted ? t().cli.stopped : (expired ?? error),
       sessionLost,
       ...(notice && { notice }),
@@ -142,7 +143,7 @@ export class OpenCodeAdapter implements AgentAdapter {
         if (model) onEvent({ kind: 'model', model });
       }
       const structured = req.jsonSchema ? tryParseJson(state.lastText.trim()) : undefined;
-      return { ok: true, text: state.text, sessionId, usage: state.usage, structured, ...(notice && { notice }) };
+      return { ok: true, text: state.text, sessionId, usage: state.usage, context: state.context, structured, ...(notice && { notice }) };
     } finally {
       clearTimeout(cap);
       clearTimeout(idle);
@@ -374,6 +375,8 @@ function configChanges(before: Map<string, string>, after: Map<string, string>):
 class OpenCodeStream {
   sessionId?: string;
   usage?: Usage;
+  /** From the latest model step (P01S12 T2): OpenCode gives no context figure and no window. */
+  context?: ContextUsage;
   failure?: string;
   text = '';
   lastText = '';
@@ -415,6 +418,8 @@ class OpenCodeStream {
         const tk = part.tokens ?? {};
         const u = this.usage ?? { input: 0, output: 0, cached: 0 };
         this.usage = { input: u.input + (tk.input ?? 0), output: u.output + (tk.output ?? 0), cached: (u.cached ?? 0) + (tk.cache?.read ?? 0) };
+        const used = (tk.input ?? 0) + (tk.output ?? 0) + (tk.reasoning ?? 0) + (tk.cache?.read ?? 0) + (tk.cache?.write ?? 0);
+        this.context = { used, estimated: true };
         this.emit({ kind: 'usage', usage: this.usage });
         break;
       }

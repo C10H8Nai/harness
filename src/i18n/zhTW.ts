@@ -78,6 +78,8 @@ export const zhTW: Strings = {
     backToWork: '額度回來了',
     backToWorkHint: (reset) => `讓這個 agent 現在就回來工作（目前標為額度用完，${reset}）`,
     refreshLimits: '重新整理額度',
+    context: '上下文',
+    contextEstimate: (tokens) => `約 ${tokens}`,
     disabledInSettings: '已在設定中停用',
     installAgy: '請安裝 Antigravity CLI（agy）',
     cliNotFound: '找不到 CLI',

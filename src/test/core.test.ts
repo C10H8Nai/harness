@@ -208,6 +208,7 @@ process.stdin.on('end', () => {
   assert.ok(r.out.ok, r.out.error);
   assert.equal(r.out.text, 'Done: hello.txt now holds HARNESS-HELLO.');
   assert.equal(r.out.usage?.output, 120, 'output adds up over both steps (67 + 53)');
+  assert.deepEqual(r.out.context, { used: 17142, estimated: true }, 'the context is the last step alone (17060 + 53 + 29 reasoning)');
   assert.equal(r.out.sessionId, 'ses_db0fd3dc6ffeNL8Hx29wBg6oDF');
   assert.ok(r.events.some((e) => e.kind === 'tool' && e.name === 'Write' && /hello\.txt/.test(e.detail ?? '')));
   assert.ok(r.events.some((e) => e.kind === 'tool_done' && e.ok));
