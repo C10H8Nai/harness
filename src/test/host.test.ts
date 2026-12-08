@@ -1,7 +1,7 @@
 // Extension host end-to-end: activation → webview → chat flows, with `vscode` mocked and
 // fake CLIs replaying recorded streams (no quota spent).
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -60,6 +60,12 @@ function startHost(settings: Record<string, unknown> = {}) {
 
 test('extension host: chat, mentions, brainstorm, review, persistence', async () => {
   const { root, webview, last, dispose } = startHost();
+  // Codex logs its own context count in the thread's rollout file (the recorded thread's id).
+  const d = new Date();
+  const day = join(process.env.CODEX_HOME!, 'sessions', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
+  mkdirSync(day, { recursive: true });
+  const count = { type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { total_tokens: 29_102 }, model_context_window: 258_400 } } };
+  writeFileSync(join(day, 'rollout-2026-12-08T10-00-00-01a1502b-9ce9-7d01-a3bb-7f8d2eb6efaa.jsonl'), JSON.stringify(count) + '\n');
   assert.match(webview.html, /Content-Security-Policy/);
 
   const idle = (n: number) => () => {
@@ -124,6 +130,10 @@ test('extension host: chat, mentions, brainstorm, review, persistence', async ()
   // Sessions are kept per agent; history is persisted per workspace.
   const conv = s.conversation;
   assert.ok(conv.sessions.claude?.id && conv.sessions.codex?.id && conv.sessions.gemini?.id);
+  // Each session keeps its latest context figure.
+  assert.deepEqual(conv.sessions.claude?.context, { used: 31027, estimated: true, limit: 1_000_000 });
+  assert.deepEqual(conv.sessions.gemini?.context, { used: 11976, estimated: true });
+  assert.deepEqual(conv.sessions.codex?.context, { used: 29_102, limit: 258_400 });
   await until(() => (last()?.history.length === 1 ? last() : undefined), 'saved to history');
   assert.equal(readdirSync(join(root, 'workspace', 'conversations')).length, 1);
 
@@ -135,7 +145,8 @@ test('extension host: chat, mentions, brainstorm, review, persistence', async ()
   webview.send({ type: 'newChat' });
   await until(() => (last()?.conversation.messages.length === 0 ? last() : undefined), 'new chat');
   webview.send({ type: 'openChat', id: conv.id });
-  await until(() => (last()?.conversation.id === conv.id ? last() : undefined), 'reopened chat');
+  const reopened = await until(() => (last()?.conversation.id === conv.id ? last() : undefined), 'reopened chat');
+  assert.deepEqual(reopened.conversation.sessions.claude?.context, conv.sessions.claude?.context, 'saved with the chat');
 
   dispose();
 });

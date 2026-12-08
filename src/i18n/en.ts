@@ -52,6 +52,8 @@ export const en = {
     backToWork: 'Quota is back',
     backToWorkHint: (reset: string) => `Put the agent back to work now (marked out of quota, ${reset})`,
     refreshLimits: 'Refresh limits',
+    context: 'Context',
+    contextEstimate: (tokens: string) => `~${tokens}`,
     disabledInSettings: 'disabled in settings',
     installAgy: 'install Antigravity CLI (agy)',
     cliNotFound: 'CLI not found',

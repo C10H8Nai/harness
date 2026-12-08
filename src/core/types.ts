@@ -95,6 +95,20 @@ export interface RunOutcome {
   structured?: unknown;
   error?: string;
   usage?: Usage;
+  /** How full the session's context is after the run's latest model request, as far as the CLI tells. */
+  context?: ContextUsage;
+}
+
+/**
+ * The context a session's latest model request took: what it sent in plus what it wrote, which the next request
+ * carries on. Whole-run token sums don't count: each request resends the context, so they add it up many times.
+ */
+export interface ContextUsage {
+  used?: number;
+  /** The model's context window. */
+  limit?: number;
+  /** `used` is worked out from the latest request's tokens, not a figure the CLI gives as the context. */
+  estimated?: boolean;
 }
 
 export interface AgentStatus {
@@ -213,6 +227,8 @@ export interface AgentSession {
   id: string;
   /** Index of the last conversation message this agent has been shown. */
   seen: number;
+  /** After this session's latest run; a new session starts without one. */
+  context?: ContextUsage;
 }
 
 export interface Conversation {

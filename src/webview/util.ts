@@ -1,5 +1,5 @@
-import type { AgentId, AgentLimits, LimitWindow } from '../core/types';
-import { formatReset, t } from '../i18n';
+import type { AgentId, AgentLimits, ContextUsage, LimitWindow } from '../core/types';
+import { formatReset, formatTokens, t } from '../i18n';
 
 export { formatDuration, formatTokens } from '../i18n';
 
@@ -59,6 +59,14 @@ export function toolIcon(name: string): string {
 }
 
 export const isFileTool = (name: string) => /^(read|edit|write|multiedit|notebookedit)$/i.test(name);
+
+/** A member's context in this chat (P01S12): used / window, with the share when both are known; an estimate says so, an unknown is a dash. */
+export function contextText(c?: ContextUsage): string {
+  const a = t().agents;
+  const used = c?.used === undefined ? '—' : c.estimated ? a.contextEstimate(formatTokens(c.used)) : formatTokens(c.used);
+  const share = c?.used !== undefined && c.limit ? ` · ${Math.round((c.used / c.limit) * 100)}%` : '';
+  return `${used} / ${c?.limit ? formatTokens(c.limit) : '—'}${share}`;
+}
 
 export function cx(...names: (string | false | undefined | null)[]): string {
   return names.filter(Boolean).join(' ');

@@ -15,7 +15,9 @@ import {
   type AgentEvent,
   type AgentId,
   type AgentLimits,
+  type AgentSession,
   type ChatMessage,
+  type ContextUsage,
   type Conversation,
   type Domain,
   type Exhaustion,
@@ -24,6 +26,7 @@ import {
   type Prefs,
   type Profile,
   type RouteInfo,
+  type RunOutcome,
   type Tier,
   type ToolPart,
 } from './types';
@@ -112,6 +115,14 @@ export function parseMentions(text: string): { agents: AgentId[]; all: boolean }
     else if (target) agents.add(target);
   }
   return { agents: AGENT_IDS.filter((id) => agents.has(id)), all };
+}
+
+/**
+ * The context figure a session keeps after a run (P01S12): the run's own, else the session's last one when the run told
+ * nothing (it failed before its first request). A new session never takes the old one's.
+ */
+export function sessionContext(before: AgentSession | undefined, outcome: RunOutcome): ContextUsage | undefined {
+  return outcome.context ?? (before?.id === outcome.sessionId ? before?.context : undefined);
 }
 
 /** Colleagues an agent addresses in its reply. Code blocks and quotes cite text rather than address anyone. */
@@ -811,7 +822,8 @@ export class Orchestrator {
         }
 
         if (outcome.sessionId && !o.ephemeral) {
-          conv.sessions[route.agent] = { id: outcome.sessionId, seen: Math.max(session?.seen ?? -1, o.seenAfter) };
+          const context = sessionContext(session, outcome);
+          conv.sessions[route.agent] = { id: outcome.sessionId, seen: Math.max(session?.seen ?? -1, o.seenAfter), ...(context && { context }) };
         }
         if (outcome.usage) msg.usage = outcome.usage;
         if (!msg.parts.some((p) => p.type === 'text') && outcome.text) msg.parts.push({ type: 'text', text: outcome.text });

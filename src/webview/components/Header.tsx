@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { exhaustedUntil } from '../../core/quota';
-import type { AgentView, LimitWindow, Prefs, TelegramView, ViewState } from '../../core/types';
+import type { AgentView, ContextUsage, LimitWindow, Prefs, TelegramView, ViewState } from '../../core/types';
 import { formatReset, t } from '../../i18n';
-import { AGENT_SHORT, cx, limitLevel, limitsTooltip, liveWindow, relativeTime } from '../util';
+import { AGENT_SHORT, contextText, cx, limitLevel, limitsTooltip, liveWindow, relativeTime } from '../util';
 import { post } from '../vscode';
 
 interface Props {
@@ -41,6 +41,7 @@ export function Header({ state, prefs, onPrefs }: Props) {
             key={a.id}
             agent={a}
             pinned={prefs.models?.[a.id]}
+            context={conversation.sessions[a.id]?.context}
             onPin={(model) => onPrefs({ ...prefs, models: { ...prefs.models, [a.id]: model } })}
           />
         ))}
@@ -58,6 +59,16 @@ export function Header({ state, prefs, onPrefs }: Props) {
   );
 }
 
+/** How much of its context the agent's session in this chat has taken (P01S12). */
+function ContextLine({ context }: { context?: ContextUsage }) {
+  return (
+    <div className="agent-menu-context">
+      <span>{t().agents.context}</span>
+      <span className="mono">{contextText(context)}</span>
+    </div>
+  );
+}
+
 function TelegramButton({ view }: { view: TelegramView }) {
   const s = t().telegram;
   const bot = view.bot ?? '';
@@ -70,7 +81,7 @@ function TelegramButton({ view }: { view: TelegramView }) {
   );
 }
 
-function AgentPill({ agent, pinned, onPin }: { agent: AgentView; pinned?: string; onPin: (model: string | undefined) => void }) {
+function AgentPill({ agent, pinned, context, onPin }: { agent: AgentView; pinned?: string; context?: ContextUsage; onPin: (model: string | undefined) => void }) {
   const [open, setOpen] = useState(false);
   const off = !agent.installed || !agent.enabled;
   const { agents: a, limits } = t();
@@ -112,13 +123,28 @@ function AgentPill({ agent, pinned, onPin }: { agent: AgentView; pinned?: string
           </div>
         )}
       </div>
-      {open && <AgentMenu agent={agent} pinned={pinned} until={until} onPin={onPin} onClose={() => setOpen(false)} />}
+      {open && <AgentMenu agent={agent} pinned={pinned} context={context} until={until} onPin={onPin} onClose={() => setOpen(false)} />}
     </div>
   );
 }
 
 /** The agent card's menu: pin a model, re-read the quota, put an agent marked as out of quota back to work. */
-function AgentMenu({ agent, pinned, until, onPin, onClose }: { agent: AgentView; pinned?: string; until?: number; onPin: (model: string | undefined) => void; onClose: () => void }) {
+function AgentMenu({
+  agent,
+  pinned,
+  context,
+  until,
+  onPin,
+  onClose,
+}: {
+  agent: AgentView;
+  pinned?: string;
+  /** This chat's session of the agent, after its latest run. */
+  context?: ContextUsage;
+  until?: number;
+  onPin: (model: string | undefined) => void;
+  onClose: () => void;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -155,6 +181,8 @@ function AgentMenu({ agent, pinned, until, onPin, onClose }: { agent: AgentView;
           <span className="picker-option-label mono">{m}</span>
         </button>
       ))}
+      <div className="picker-separator" />
+      <ContextLine context={context} />
       <div className="picker-separator" />
       {until && (
         <button className="picker-option" role="menuitem" onClick={() => (post({ type: 'resetQuota', agent: agent.id }), onClose())}>

@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
 import { ClaudeAdapter, parseClaudeLimits, parseClaudeUsage } from '../core/agents/claude';
-import { CodexAdapter, parseCodexModels, parseCodexRateLimits } from '../core/agents/codex';
+import { CodexAdapter, parseCodexModels, parseCodexRateLimits, readCodexContext } from '../core/agents/codex';
 import { GeminiAdapter, agyError, outsideDirs, parseAgyModels } from '../core/agents/gemini';
 import { resolveLocale, setLocale, t } from '../i18n';
-import { discussionTier, handoffMentions, parseMentions, teamBrief } from '../core/orchestrator';
+import { discussionTier, handoffMentions, parseMentions, sessionContext, teamBrief } from '../core/orchestrator';
+import { contextText } from '../webview/util';
 import { parsePlan, parseStatus, stripPlanBlock } from '../core/plan';
 import { exhaustedUntil, quotaError } from '../core/quota';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
@@ -220,6 +221,9 @@ test('claude adapter: replays a recorded stream', async () => {
   assert.ok(events.some((e) => e.kind === 'tool' && e.name === 'Read' && e.detail === 'package.json'));
   assert.ok(events.some((e) => e.kind === 'tool_done' && e.ok));
   assert.ok(events.some((e) => e.kind === 'limits'));
+  // The last request of the main thread (2 + 3417 written to the cache + 27601 read from it, 7 written out), and the
+  // window the result gives for its model.
+  assert.deepEqual(out.context, { used: 31027, estimated: true, limit: 1_000_000 });
 });
 
 test('codex adapter: replays a recorded stream', async () => {
@@ -249,6 +253,56 @@ test('gemini (agy) adapter: replays a recorded stream', async () => {
   assert.ok(events.some((e) => e.kind === 'tool' && e.name === 'run_command' && e.detail === 'ls media'));
   assert.ok(events.some((e) => e.kind === 'tool_done' && e.ok));
   assert.ok(events.some((e) => e.kind === 'model'));
+  // The last model call (11973 in, 3 out); agy gives no window.
+  assert.deepEqual(out.context, { used: 11976, estimated: true });
+});
+
+test('context: Codex reads its own count from the rollout; a session keeps its figure, a new one starts without', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'harness-codex-'));
+  const d = new Date();
+  const dir = join(home, 'sessions', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
+  mkdirSync(dir, { recursive: true });
+  const count = (info: unknown) => JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info } });
+  const info = { total_token_usage: { total_tokens: 900_000 }, last_token_usage: { total_tokens: 234_704 }, model_context_window: 258_400 };
+  // The newest count, then a final message longer than one chunk read from the end.
+  const long = JSON.stringify({ type: 'response_item', payload: { text: 'x'.repeat(300 * 1024) } });
+  writeFileSync(join(dir, 'rollout-2026-12-08T10-00-00-thread-1.jsonl'), [count({ ...info, last_token_usage: { total_tokens: 5 } }), count(info), count(null), long, ''].join('\n'));
+  // A thread begun weeks ago still writes to its first day's file.
+  const old = new Date(Date.now() - 40 * 86_400_000);
+  const oldDir = join(home, 'sessions', String(old.getFullYear()), String(old.getMonth() + 1).padStart(2, '0'), String(old.getDate()).padStart(2, '0'));
+  mkdirSync(oldDir, { recursive: true });
+  writeFileSync(join(oldDir, 'rollout-old-thread-3.jsonl'), count({ last_token_usage: { total_tokens: 1234 }, model_context_window: 258_400 }) + '\n');
+  const was = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = home;
+  try {
+    // The newest count with figures, not the whole-thread total: Codex's own, so no estimate.
+    assert.deepEqual(await readCodexContext('thread-1'), { used: 234_704, limit: 258_400 });
+    assert.equal(await readCodexContext('thread-2'), undefined);
+    assert.deepEqual(await readCodexContext('thread-3'), { used: 1234, limit: 258_400 });
+  } finally {
+    if (was === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = was;
+  }
+
+  const before = { id: 's1', seen: 3, context: { used: 100, limit: 1000 } };
+  const now = { used: 200, estimated: true };
+  assert.deepEqual(sessionContext(before, { ok: true, text: '', sessionId: 's1', context: now }), now);
+  assert.deepEqual(sessionContext(before, { ok: false, text: '', sessionId: 's1' }), before.context, 'a run that told nothing keeps the figure');
+  assert.equal(sessionContext(before, { ok: true, text: '', sessionId: 's2' }), undefined, 'a new session starts without');
+  assert.equal(sessionContext(undefined, { ok: true, text: '', sessionId: 's1' }), undefined);
+
+  // Claude stopped once the second request has begun to answer: its figure, though the reply and the result never came.
+  const cut = join(mkdtempSync(join(tmpdir(), 'harness-fake-')), 'cli');
+  writeFileSync(cut, `#!/bin/sh\ncat > /dev/null\nhead -n 26 "${resolve(__dirname, '../src/test/fixtures/claude-stream.jsonl')}"\n`);
+  chmodSync(cut, 0o755);
+  const stopped = await new ClaudeAdapter(() => cut).run({ prompt: 'x', cwd: tmpdir(), autonomy: 'readonly' }, () => {}, new AbortController().signal);
+  assert.deepEqual(stopped.context, { used: 31027, estimated: true });
+
+  const about = t().agents.contextEstimate;
+  assert.equal(contextText({ used: 31027, limit: 1_000_000, estimated: true }), `${about('31k')} / 1.0M · 3%`);
+  assert.equal(contextText({ used: 234_704, limit: 258_400 }), '235k / 258k · 91%');
+  assert.equal(contextText({ used: 11976, estimated: true }), `${about('12k')} / —`);
+  assert.equal(contextText(undefined), '— / —');
 });
 
 test('quota errors: each CLI\'s wording, and when the quota comes back', () => {

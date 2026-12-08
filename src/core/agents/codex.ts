@@ -1,8 +1,8 @@
-import { open, readdir, readFile, writeFile, rm } from 'node:fs/promises';
+import { open, readdir, readFile, writeFile, rm, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { t } from '../../i18n';
-import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, LimitWindow, RunOutcome, RunRequest, Usage } from '../types';
+import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, ContextUsage, LimitWindow, RunOutcome, RunRequest, Usage } from '../types';
 import { type Logger, nullLogger, resolveBinary, runJsonl, runText, truncate, tryParseJson } from '../proc';
 import { shortPath } from './claude';
 
@@ -64,19 +64,21 @@ export class CodexAdapter implements AgentAdapter {
       );
       const sessionId = state.threadId ?? req.sessionId;
 
+      let context: ContextUsage | undefined;
       if (sessionId && !req.ephemeral) {
         const limits = await readCodexLimits(sessionId).catch(() => undefined);
         if (limits) onEvent({ kind: 'limits', limits });
+        context = await readCodexContext(sessionId).catch(() => undefined);
       }
 
-      if (res.aborted) return { ok: false, text: state.text, sessionId, error: t().cli.stopped };
+      if (res.aborted) return { ok: false, text: state.text, sessionId, error: t().cli.stopped, context };
       if (state.failure || (res.code !== 0 && !state.completed)) {
         const error = state.failure ?? (res.stderr.trim().split('\n').slice(-3).join('\n') || t().cli.exited('codex', res.code));
-        return { ok: false, text: state.text, sessionId, error, usage: state.usage };
+        return { ok: false, text: state.text, sessionId, error, usage: state.usage, context };
       }
       let structured: unknown;
       if (req.jsonSchema) structured = tryParseJson(state.lastMessage.trim());
-      return { ok: true, text: state.text, sessionId, structured, usage: state.usage };
+      return { ok: true, text: state.text, sessionId, structured, usage: state.usage, context };
     } finally {
       if (schemaFile) await rm(schemaFile, { force: true });
     }
@@ -219,6 +221,54 @@ async function limitsFromRollout(file: string): Promise<AgentLimits | undefined>
   return undefined;
 }
 
+/**
+ * The thread's context as Codex itself counts it: the newest token_count's latest request and the model's window,
+ * logged in the same rollout file as the quota. Its `turn.completed` usage sums the whole turn, so it can't tell.
+ */
+export async function readCodexContext(threadId: string): Promise<ContextUsage | undefined> {
+  const file = await findRollout(threadId);
+  if (!file) return undefined;
+  return fromEnd(file, (line) => {
+    if (!line.includes('"token_count"')) return undefined;
+    const info = tryParseJson(line)?.payload?.info;
+    const used = info?.last_token_usage?.total_tokens;
+    if (typeof used !== 'number') return undefined;
+    const limit = info.model_context_window;
+    return { used, ...(typeof limit === 'number' && limit > 0 && { limit }) };
+  });
+}
+
+/**
+ * The file's lines from the last one back, a chunk at a time, until `pick` finds what it wants: the newest count may
+ * sit behind a long record (a turn's final message), past any fixed tail.
+ */
+async function fromEnd<T>(file: string, pick: (line: string) => T | undefined, chunk = 256 * 1024): Promise<T | undefined> {
+  const fh = await open(file, 'r');
+  try {
+    let pos = (await fh.stat()).size;
+    // The start of the earliest line read so far, which may go on in the chunk before.
+    let carry = Buffer.alloc(0);
+    while (pos > 0) {
+      const len = Math.min(chunk, pos);
+      pos -= len;
+      const buf = Buffer.alloc(len);
+      await fh.read(buf, 0, len, pos);
+      const data = Buffer.concat([buf, carry]);
+      let end = data.length;
+      for (let i = data.length - 1; i >= 0; i--) {
+        if (data[i] !== 0x0a) continue;
+        const found = pick(data.subarray(i + 1, end).toString('utf8'));
+        if (found !== undefined) return found;
+        end = i;
+      }
+      carry = data.subarray(0, end);
+    }
+    return carry.length ? pick(carry.toString('utf8')) : undefined;
+  } finally {
+    await fh.close();
+  }
+}
+
 /** Quota snapshot from the most recent Codex session on this machine (any client). */
 export async function readLatestCodexLimits(): Promise<AgentLimits | undefined> {
   const root = join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'sessions');
@@ -272,15 +322,39 @@ async function readAppServerLimits(path: string): Promise<AgentLimits | undefine
   return limits;
 }
 
+/** Rollouts found, by sessions folder and thread: a resumed thread keeps writing to the file it began in. */
+const rollouts = new Map<string, string>();
+
 async function findRollout(threadId: string): Promise<string | undefined> {
   const root = join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'sessions');
+  const key = join(root, threadId);
+  const known = rollouts.get(key);
+  if (known && (await stat(known).catch(() => undefined))) return known;
+  const found = await searchRollout(root, threadId);
+  if (found) rollouts.set(key, found);
+  return found;
+}
+
+async function searchRollout(root: string, threadId: string): Promise<string | undefined> {
+  const inDir = async (dir: string) => {
+    const hit = (await readdir(dir).catch(() => [] as string[])).find((n) => n.endsWith(`${threadId}.jsonl`));
+    return hit && join(dir, hit);
+  };
   // Rollouts live in sessions/YYYY/MM/DD; a resumed thread may be from an older day.
   for (let back = 0; back < 14; back++) {
     const d = new Date(Date.now() - back * 86_400_000);
-    const dir = join(root, String(d.getFullYear()), pad(d.getMonth() + 1), pad(d.getDate()));
-    const names = await readdir(dir).catch(() => [] as string[]);
-    const hit = names.find((n) => n.endsWith(`${threadId}.jsonl`));
-    if (hit) return join(dir, hit);
+    const hit = await inDir(join(root, String(d.getFullYear()), pad(d.getMonth() + 1), pad(d.getDate())));
+    if (hit) return hit;
+  }
+  // A thread older than that (a chat picked up after weeks): every day folder, newest first.
+  const sub = async (dir: string) => (await readdir(dir).catch(() => [] as string[])).filter((n) => /^\d+$/.test(n)).sort().reverse();
+  for (const y of await sub(root)) {
+    for (const m of await sub(join(root, y))) {
+      for (const d of await sub(join(root, y, m))) {
+        const hit = await inDir(join(root, y, m, d));
+        if (hit) return hit;
+      }
+    }
   }
   return undefined;
 }

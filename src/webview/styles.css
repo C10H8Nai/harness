@@ -1539,6 +1539,20 @@ kbd {
   right: 0;
 }
 
+.agent-menu-context {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+}
+
+.agent-menu-context .mono {
+  font-family: var(--vscode-editor-font-family, monospace);
+  color: var(--vscode-foreground);
+}
+
 .picker-option-label.mono {
   font-family: var(--vscode-editor-font-family, monospace);
   font-weight: normal;
