@@ -22,6 +22,8 @@ export interface MemberProblem {
    * @name already in use. `label`: the name is not one @word of at most 20 characters, or it is taken like that.
    */
   kind: 'id' | 'taken' | 'label';
+  /** The entry's position in the list given to `registerMembers`. */
+  index: number;
 }
 
 /** An id as the roster keeps it: lower case, as the lead's plans name agents. */
@@ -29,7 +31,10 @@ export function memberKey(id: string): string {
   return id.trim().toLowerCase();
 }
 
-const builtIn = (id: AgentId) => (BUILTIN_AGENT_IDS as readonly string[]).includes(id);
+/** One of the agents Harness ships with, not a member the user added. */
+export function isBuiltIn(id: AgentId): boolean {
+  return (BUILTIN_AGENT_IDS as readonly string[]).includes(id);
+}
 
 /**
  * The roster becomes the built-in three followed by `extra`, in that order, enabled or not. An id holds lower-case
@@ -45,12 +50,12 @@ export function registerMembers(extra: readonly ExtraMember[], taken: (word: str
   Object.assign(AGENT_LABELS, BUILTIN_LABELS);
   // Members join one by one, so each is checked against the built-in three and those accepted before it.
   const inUse = (word: string, id: AgentId) => USER_WORDS.includes(word.toLowerCase()) || !!customMention(word) || taken(word, id);
-  for (const m of extra) {
+  for (const [index, m] of extra.entries()) {
     const id = memberKey(String(m.id ?? ''));
     const label = (typeof m.label === 'string' && m.label.trim()) || id;
-    if (!/^[a-z0-9][a-z0-9-]{0,19}$/.test(id)) problems.push({ id: String(m.id ?? ''), kind: 'id' });
-    else if (AGENT_IDS.includes(id) || inUse(id, id)) problems.push({ id, kind: 'taken' });
-    else if (label.toLowerCase() !== id && (!NAME.test(label) || inUse(label, id))) problems.push({ id, kind: 'label' });
+    if (!/^[a-z0-9][a-z0-9-]{0,19}$/.test(id)) problems.push({ id: String(m.id ?? ''), kind: 'id', index });
+    else if (AGENT_IDS.includes(id) || inUse(id, id)) problems.push({ id, kind: 'taken', index });
+    else if (label.toLowerCase() !== id && (!NAME.test(label) || inUse(label, id))) problems.push({ id, kind: 'label', index });
     else {
       AGENT_IDS.push(id);
       AGENT_LABELS[id] = label;
@@ -63,17 +68,17 @@ export function registerMembers(extra: readonly ExtraMember[], taken: (word: str
 /** The user's member that `word` (its id or its name, in any case) calls. */
 export function customMention(word: string): AgentId | undefined {
   const w = word.toLowerCase();
-  return AGENT_IDS.find((id) => !builtIn(id) && (id === w || AGENT_LABELS[id].toLowerCase() === w));
+  return AGENT_IDS.find((id) => !isBuiltIn(id) && (id === w || AGENT_LABELS[id].toLowerCase() === w));
 }
 
 /** The user's members in the roster now, as the view needs them. */
 export function extraMembers(): ExtraMember[] {
-  return AGENT_IDS.filter((id) => !builtIn(id)).map((id) => ({ id, label: AGENT_LABELS[id], ...(autoPicked.has(id) && { autoPick: true }) }));
+  return AGENT_IDS.filter((id) => !isBuiltIn(id)).map((id) => ({ id, label: AGENT_LABELS[id], ...(autoPicked.has(id) && { autoPick: true }) }));
 }
 
 /** May the router or an unnamed brainstorm call `agent` without anyone naming it: the built-in three always may. */
 export function autoPicks(agent: AgentId): boolean {
-  return builtIn(agent) || autoPicked.has(agent);
+  return isBuiltIn(agent) || autoPicked.has(agent);
 }
 
 /**

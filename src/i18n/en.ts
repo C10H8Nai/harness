@@ -472,6 +472,13 @@ export const en = {
     noAnswer: (cli: string) => `${cli} ended the run without an answer`,
     items: (n: number) => `${n} items`,
     inPath: (pattern: string, path: string) => `${pattern} in ${path}`,
+    idleTimeout: (s: number) => `no output for ${s} s, so it was stopped`,
+    maxTimeout: (s: number) => `ran past its ${s} s limit, so it was stopped`,
+    agentsUnreadable: (why: string) => `couldn't read OpenCode's agents, so the run didn't start: ${why}`,
+    agentsInvalid: "OpenCode's list of agents was empty or named none of them, so the run didn't start",
+    agentMissing: (agent: string) => `the OpenCode agent “${agent}” set for this permission isn't among OpenCode's agents; pick another in the settings`,
+    homeNotAbsolute: (dir: string) => `the member's home “${dir}” must be a full path (or start with ~)`,
+    configChanged: (files: string) => `OpenCode's config changed during this run: ${files}`,
   },
 };
 

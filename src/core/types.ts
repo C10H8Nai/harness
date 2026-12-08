@@ -135,6 +135,13 @@ export interface RunOutcome {
   structured?: unknown;
   error?: string;
   usage?: Usage;
+  /** Something the CEO should know about the run besides its answer (a member's config changed during it). */
+  notice?: string;
+  /**
+   * The native session to resume is gone (true) or not (false). Undefined: the orchestrator guesses from the error,
+   * which a CLI's other "not found" errors (a plugin, a model) can fool.
+   */
+  sessionLost?: boolean;
 }
 
 export interface AgentStatus {
@@ -155,6 +162,8 @@ export interface AgentAdapter {
   listModels?(): Promise<string[]>;
   /** The effort levels each model takes, when the CLI says so: model → levels, an empty list for a model that takes none. */
   modelEfforts?(): Record<string, string[]>;
+  /** The CLI's own agents (personas) a permission can be mapped to. */
+  listAgents?(): Promise<string[]>;
 }
 
 // ---- Conversation model (shared with the webview) ----

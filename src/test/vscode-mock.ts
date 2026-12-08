@@ -70,7 +70,15 @@ export const mock = {
   openDialog: undefined as string | undefined,
   /** Called before each file read and write: a promise it returns holds that read or write until the test lets it go. */
   fsGate: undefined as ((op: 'read' | 'write', path: string) => Promise<void> | undefined) | undefined,
+  /** Who listens to settings changes; `changeSetting` tells them. */
+  configListeners: new Set<(e: { affectsConfiguration(section: string): boolean }) => void>(),
 };
+
+/** Changes a setting as the user would, and fires the settings-changed event. */
+export function changeSetting(key: string, value: unknown): void {
+  mock.settings[key] = value;
+  for (const fn of mock.configListeners) fn({ affectsConfiguration: (section) => key === section || key.startsWith(`${section}.`) });
+}
 
 const defaults: Record<string, unknown> = Object.fromEntries(
   Object.entries(pkg.contributes.configuration.properties as Record<string, { default: unknown }>).map(([k, v]) => [k, v.default]),
@@ -96,7 +104,10 @@ export const workspace = {
   get isTrusted() {
     return mock.trusted;
   },
-  onDidChangeConfiguration: () => new Disposable(() => {}),
+  onDidChangeConfiguration: (fn: (e: { affectsConfiguration(section: string): boolean }) => void) => {
+    mock.configListeners.add(fn);
+    return new Disposable(() => mock.configListeners.delete(fn));
+  },
   onDidGrantWorkspaceTrust: () => new Disposable(() => {}),
   fs: {
     readFile: async (u: Uri) => {
