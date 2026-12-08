@@ -201,11 +201,14 @@ textarea:focus-visible {
   margin: 0 auto;
 }
 
+/*
+ * As many cards in a row as the width takes: members the user adds make more than three. A card is about 180px wide
+ * when there is room, and in a narrow side bar three still share a row.
+ */
 .team-strip {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(clamp(72px, 30%, 180px), 1fr));
   gap: 6px;
-  max-width: 600px;
   margin-top: 8px;
 }
 
