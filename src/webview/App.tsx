@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usable, withMembers } from '../core/members';
 import { exhaustedUntil } from '../core/quota';
 import { panelMemory } from '../core/restore';
-import { AGENT_LABELS, type Mode, type Prefs, type ViewState } from '../core/types';
+import { AGENT_LABELS, type ChatMessage, type Mode, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
 import { Composer, type ComposerHandle } from './components/Composer';
 import { EmptyState } from './components/EmptyState';
 import { FollowupCard } from './components/FollowupCard';
 import { Header } from './components/Header';
-import { MessageView, RoundHeader } from './components/MessageView';
+import { MessageView, type Piece, RoundHeader } from './components/MessageView';
 import { TrustNotice } from './components/TrustNotice';
+import { runPieces } from './util';
 import { loadUiState, post, saveUiState } from './vscode';
 
 export function App() {
@@ -114,6 +115,14 @@ export function App() {
   const agents = withMembers(state.agents, prefs);
   const canReview = agents.filter(usable).length >= 2;
   const outOfQuota = new Set(state.agents.filter((a) => exhaustedUntil(a.limits)).map((a) => a.id));
+  // A message a run took in mid-turn shows inside that run, where it was read (P01S04C06); the earliest run has it.
+  // Every run renders as its pieces, one before any cut, so the first cut keeps what is already shown (open tool lists).
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  const takenIn = new Map<string, string>();
+  for (const m of messages) for (const cut of m.splits ?? []) if (!takenIn.has(cut.message)) takenIn.set(cut.message, m.id);
+  const view = (m: ChatMessage, piece?: Piece) => (
+    <MessageView message={m} busy={state.running || !state.trusted} canReview={canReview} outOfQuota={outOfQuota} piece={piece} />
+  );
 
   return (
     <div className="app">
@@ -124,6 +133,7 @@ export function App() {
             <EmptyState agents={agents} workspace={state.workspace} trusted={state.trusted} onPick={pick} />
           ) : (
             messages.map((m, i) => {
+              if (takenIn.has(m.id)) return null;
               const startsRound =
                 m.round && (m.kind === 'brainstorm' || m.kind === 'debate') && messages[i - 1]?.round !== m.round;
               const roundAgents = startsRound
@@ -132,7 +142,14 @@ export function App() {
               return (
                 <div key={m.id} id={`msg-${m.id}`}>
                   {startsRound && <RoundHeader kind={m.kind!} agents={roundAgents} />}
-                  <MessageView message={m} busy={state.running || !state.trusted} canReview={canReview} outOfQuota={outOfQuota} />
+                  {m.role === 'agent'
+                    ? runPieces(m).map((piece, k, all) => (
+                        <Fragment key={k}>
+                          {piece.before.map((id) => (takenIn.get(id) === m.id ? byId.get(id) : undefined)).map((u) => u && <Fragment key={u.id}>{view(u)}</Fragment>)}
+                          {view(m, { parts: piece.parts, first: k === 0, last: k === all.length - 1 })}
+                        </Fragment>
+                      ))
+                    : view(m)}
                   {followups
                     .filter((f) => f.work === m.id)
                     .map((f) => (

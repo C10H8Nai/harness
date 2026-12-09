@@ -122,17 +122,17 @@ export class ClaudeAdapter implements AgentAdapter {
  */
 class Inbox {
   private pipe?: StdinPipe;
-  private pending: { text: string; done: (how: 'adopted' | 'missed') => void }[] = [];
+  private pending: { text: string; done: (how: 'adopted' | 'missed') => void; taken?: () => void }[] = [];
   over = false;
 
   constructor(private readonly box: RunInbox) {}
 
   readonly open = (pipe: StdinPipe): void => {
     this.pipe = pipe;
-    this.box.write = (text) =>
+    this.box.write = (text, taken) =>
       new Promise((done) => {
         if (this.over || !pipe.write(userLine(text))) return done('missed');
-        this.pending.push({ text: text.trim(), done });
+        this.pending.push({ text: text.trim(), done, taken });
       });
   };
 
@@ -141,7 +141,12 @@ class Inbox {
     if (ev.type === 'user' && ev.isReplay === true) {
       const text = replayText(ev.message?.content);
       const i = this.pending.findIndex((p) => p.text === text);
-      if (i >= 0) this.pending.splice(i, 1)[0].done('adopted');
+      if (i >= 0) {
+        const p = this.pending.splice(i, 1)[0];
+        // Now, not when the promise settles: the events after the echo in this same read belong below the message.
+        p.taken?.();
+        p.done('adopted');
+      }
     } else if (ev.type === 'result') {
       this.over = true;
       this.pipe?.end();

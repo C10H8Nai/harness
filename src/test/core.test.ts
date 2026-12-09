@@ -223,8 +223,9 @@ test('claude adapter: replays a recorded stream', async () => {
 });
 
 test('claude adapter: a message written mid-turn counts only when echoed before the result (P01S04C03)', async () => {
-  // Replays the recorded run: its first step, then the echo of the message written after it, then the rest once a
-  // second message comes, which it never echoes. Left running, it would answer that one in another turn.
+  // Replays the recorded run: its first step, then the echo of the message written after it with the words that follow
+  // in the same read, then the rest once a second message comes, which it never echoes. Left running, it would answer
+  // that one in another turn.
   const dir = mkdtempSync(join(tmpdir(), 'harness-steer-'));
   const bin = join(dir, 'cli');
   const lines = readFileSync(join(__dirname, '../src/test/fixtures/claude-steer.jsonl'), 'utf8').trim().split('\n');
@@ -237,9 +238,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   got.push(JSON.parse(l));
   require('node:fs').writeFileSync(${JSON.stringify(join(dir, 'stdin.json'))}, JSON.stringify(got));
   if (got.length === 1) console.log(lines.slice(0, 4).join('\\n'));
-  if (got.length === 2) console.log(lines[4]);
+  if (got.length === 2) console.log(lines.slice(4, 7).join('\\n'));
   if (got.length === 3) {
-    console.log(lines.slice(5).join('\\n'));
+    console.log(lines.slice(7).join('\\n'));
     setTimeout(() => (console.log(JSON.stringify({ type: 'result', subtype: 'success', result: 'another turn' })), process.exit(0)), 3000);
   }
 });
@@ -253,7 +254,11 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   const run = new ClaudeAdapter(() => bin).run({ prompt: 'read the files', cwd: dir, autonomy: 'full', inbox: box }, (e) => events.push(e), new AbortController().signal);
   while (!events.some((e) => e.kind === 'tool_done')) await new Promise((r) => setTimeout(r, 10));
 
-  assert.equal(await box.write!('Change of plan: skip 2.txt for now. Read 3.txt next, then 2.txt.'), 'adopted', 'echoed after its step');
+  const said = () => events.filter((e) => e.kind === 'text').length;
+  let saidWhenTaken = -1;
+  const how = box.write!('Change of plan: skip 2.txt for now. Read 3.txt next, then 2.txt.', () => (saidWhenTaken = said()));
+  assert.equal(await how, 'adopted', 'echoed after its step');
+  assert.deepEqual([saidWhenTaken, said()], [0, 1], 'taken in at the echo, before the words read with it (P01S04C06)');
   const late = box.write!('one more');
   const out = await run;
   assert.equal(await late, 'missed', 'the turn ended first');
