@@ -807,6 +807,7 @@ export class Controller implements vscode.Disposable {
 
   private viewState(session: ChatSession): ViewState {
     const busy = session.orch.busyAgents();
+    const background = session.orch.backgroundRunning();
     const returned = session.orch.returned;
     return {
       ...(session.chatMissing && { chatMissing: true }),
@@ -824,6 +825,7 @@ export class Controller implements vscode.Disposable {
         error: this.statuses[id]?.error,
         limits: this.limits[id],
         busy: busy.has(id),
+        ...(background[id] && { background: background[id] }),
         models: this.modelChoices(id),
         efforts: this.adapters[id]?.modelEfforts?.(),
         ...(this.adapters[id] instanceof OpenCodeAdapter && { cliAgents: cliAgentsOf(this.extra.get(id)) }),

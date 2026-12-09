@@ -2,7 +2,7 @@ import { homedir } from 'node:os';
 import { relative, isAbsolute } from 'node:path';
 import { t } from '../../i18n';
 import { prompts } from '../prompts';
-import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, ContextUsage, LimitWindow, RunInbox, RunOutcome, RunRequest, Usage } from '../types';
+import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, BackgroundTask, ContextUsage, LimitWindow, RunInbox, RunOutcome, RunRequest, Usage } from '../types';
 import { type Logger, nullLogger, resolveBinary, runJsonl, runText, type StdinPipe, truncate, tryParseJson } from '../proc';
 import { localTime } from '../quota';
 
@@ -76,10 +76,12 @@ export class ClaudeAdapter implements AgentAdapter {
       args,
       { cwd: req.cwd, stdin: inbox ? userLine(prompt) : prompt, onStdin: inbox?.open, signal, log: this.log },
       (line) => {
-        // The turn is over: whatever a process ended for that reason still prints doesn't change its result.
-        if (inbox?.over) return;
+        // The process was ended for a message it would have taken in after its turn: what it still prints doesn't
+        // change the result. Otherwise the run goes on until the process exits: background tasks keep it going after
+        // the turn's result and wake it with how they ended, a turn of its own in this same run (P01S14).
+        if (inbox?.cut) return;
         const ev = tryParseJson(line);
-        inbox?.handle(ev);
+        inbox?.handle(ev, state.backgroundRunning);
         state.handle(ev);
       },
     );
@@ -87,7 +89,8 @@ export class ClaudeAdapter implements AgentAdapter {
 
     if (res.aborted) return { ok: false, text: state.text, sessionId: state.sessionId, error: t().cli.stopped, context: state.context() };
     const r = state.result;
-    if (r && !r.is_error && r.subtype === 'success') {
+    // A turn woken after the result (a background task ended) that never got its own result: the CLI broke off.
+    if (r && !r.is_error && r.subtype === 'success' && !state.unfinished) {
       return {
         ok: true,
         text: typeof r.result === 'string' ? r.result : state.text,
@@ -98,7 +101,7 @@ export class ClaudeAdapter implements AgentAdapter {
       };
     }
     const error =
-      (r && (typeof r.result === 'string' && r.is_error ? r.result : r.subtype)) ||
+      (!state.unfinished && r && (typeof r.result === 'string' && r.is_error ? r.result : r.subtype)) ||
       lastLines(res.stderr) ||
       t().cli.exited('claude', res.code);
     return { ok: false, text: state.text, sessionId: state.sessionId, error, usage: state.usage, context: state.context() };
@@ -183,11 +186,18 @@ export function parseClaudeModels(msg: any): string[] {
  * part of the turn. Once the turn is over stdin closes, so the CLI exits. A message written but not echoed by then
  * would start another turn in the same process, so the process ends instead, and the message counts as missed only
  * once that process is gone: whoever reads it next can't run alongside it.
+ *
+ * Background tasks keep the process going after its turn (P01S14). Ending it then would end them too, so it is left
+ * to take in what waits in its input as its next turn: echoed, a message counts as taken in by this run; if the
+ * process exits first, as missed. Either way once.
  */
 class Inbox {
   private pipe?: StdinPipe;
-  private pending: { text: string; done: (how: 'adopted' | 'missed') => void; taken?: () => void }[] = [];
+  private pending: { text: string; done: (how: 'adopted' | 'late' | 'missed') => void; taken?: (late: boolean) => void }[] = [];
+  /** The turn this run was started for is over: nothing more is written. */
   over = false;
+  /** The process was ended for a message it would have taken in after its turn. */
+  cut = false;
 
   constructor(private readonly box: RunInbox) {}
 
@@ -200,21 +210,27 @@ class Inbox {
       });
   };
 
-  handle(ev: any): void {
-    if (this.over || !ev || typeof ev !== 'object' || ev.parent_tool_use_id) return;
+  /** `background`: the CLI has background tasks running, which keep its process going after the turn. */
+  handle(ev: any, background = false): void {
+    if (this.cut || !ev || typeof ev !== 'object' || ev.parent_tool_use_id) return;
     if (ev.type === 'user' && ev.isReplay === true) {
       const text = replayText(ev.message?.content);
       const i = this.pending.findIndex((p) => p.text === text);
       if (i >= 0) {
         const p = this.pending.splice(i, 1)[0];
+        // Echoed after the turn's result: past the turn's deadline, the CLI read it in a later turn (P01S14).
+        const late = this.over;
         // Now, not when the promise settles: the events after the echo in this same read belong below the message.
-        p.taken?.();
-        p.done('adopted');
+        p.taken?.(late);
+        p.done(late ? 'late' : 'adopted');
       }
-    } else if (ev.type === 'result') {
+    } else if (ev.type === 'result' && !this.over) {
       this.over = true;
       this.pipe?.end();
-      if (this.pending.length) this.pipe?.kill();
+      if (this.pending.length && !background) {
+        this.cut = true;
+        this.pipe?.kill();
+      }
     }
   }
 
@@ -243,7 +259,9 @@ function replayText(content: unknown): string {
 
 class StreamState {
   sessionId?: string;
+  /** The last turn's result: background tasks may wake further turns after the first. */
   result?: any;
+  /** All the turns' tokens: each result counts its own turn only. */
   usage?: Usage;
   text = '';
   private streamedMessages = new Set<string>();
@@ -254,6 +272,13 @@ class StreamState {
   private request?: { model?: string; input: number; output: number };
   private requestModel?: string;
   private contextWindow?: number;
+  /** A result came and no new turn has begun since (P01S14). */
+  private afterResult = false;
+  /** Descriptions of the tool calls, for the background tasks they start. */
+  private toolDescriptions = new Map<string, string>();
+  /** Background tasks seen, and those still running. Other tasks (a foreground sub-agent) aren't followed. */
+  private backgroundSeen = new Set<string>();
+  private backgroundLive = new Set<string>();
 
   constructor(
     private readonly cwd: string,
@@ -268,16 +293,22 @@ class StreamState {
     switch (ev.type) {
       case 'system':
         if (ev.subtype === 'init') {
+          // A turn woken after the result (a background task ended) starts over with init.
+          this.turnStarts();
           if (ev.session_id) this.setSession(ev.session_id);
           if (ev.model) this.emit({ kind: 'model', model: ev.model });
+        } else {
+          this.handleTask(ev);
         }
         break;
 
       case 'stream_event':
+        if (ev.event?.type === 'message_start') this.turnStarts();
         this.handleStreamEvent(ev.event);
         break;
 
       case 'assistant': {
+        this.turnStarts();
         const msg = ev.message ?? {};
         const streamed = msg.id && this.streamedMessages.has(msg.id);
         if (msg.usage) this.request = { model: msg.model, input: inputTokens(msg.usage), output: msg.usage.output_tokens ?? 0 };
@@ -285,6 +316,7 @@ class StreamState {
           if (block.type === 'text' && !streamed && block.text) {
             this.pushText(block.text, true);
           } else if (block.type === 'tool_use') {
+            if (typeof block.input?.description === 'string') this.toolDescriptions.set(block.id, block.input.description);
             this.emit({ kind: 'tool', id: block.id, name: block.name, detail: describeTool(block.name, block.input, this.cwd) });
           }
         }
@@ -295,7 +327,13 @@ class StreamState {
         const content = ev.message?.content;
         if (!Array.isArray(content)) break;
         for (const block of content) {
-          if (block.type === 'tool_result') this.emit({ kind: 'tool_done', id: block.tool_use_id, ok: !block.is_error });
+          if (block.type !== 'tool_result') continue;
+          this.emit({ kind: 'tool_done', id: block.tool_use_id, ok: !block.is_error });
+          // A command sent to the background answers at once with the task's id: the task itself runs on.
+          const task = ev.tool_use_result?.backgroundTaskId;
+          if (typeof task === 'string' && task) {
+            this.taskSeen(task, { toolId: block.tool_use_id, description: this.toolDescriptions.get(block.tool_use_id) });
+          }
         }
         break;
       }
@@ -311,15 +349,81 @@ class StreamState {
         if (ev.session_id) this.setSession(ev.session_id);
         this.contextWindow = contextWindow(ev.modelUsage, this.request?.model);
         if (ev.usage) {
+          const had = this.usage;
           this.usage = {
-            input: (ev.usage.input_tokens ?? 0) + (ev.usage.cache_creation_input_tokens ?? 0) + (ev.usage.cache_read_input_tokens ?? 0),
-            output: ev.usage.output_tokens ?? 0,
-            cached: ev.usage.cache_read_input_tokens ?? 0,
+            input: (had?.input ?? 0) + (ev.usage.input_tokens ?? 0) + (ev.usage.cache_creation_input_tokens ?? 0) + (ev.usage.cache_read_input_tokens ?? 0),
+            output: (had?.output ?? 0) + (ev.usage.output_tokens ?? 0),
+            cached: (had?.cached ?? 0) + (ev.usage.cache_read_input_tokens ?? 0),
           };
           this.emit({ kind: 'usage', usage: this.usage });
         }
+        this.afterResult = true;
+        this.emit({ kind: 'turn', ended: true });
         break;
     }
+  }
+
+  /** A turn began after the last result and hasn't ended with one of its own (P01S14). */
+  get unfinished(): boolean {
+    return !!this.result && !this.afterResult;
+  }
+
+  /** Background tasks still running, as far as the CLI has said: they keep its process going after the turn. */
+  get backgroundRunning(): boolean {
+    return this.backgroundLive.size > 0;
+  }
+
+  private turnStarts(): void {
+    if (!this.afterResult) return;
+    this.afterResult = false;
+    this.emit({ kind: 'turn', ended: false });
+  }
+
+  /** The CLI's task events (P01S14): started, updated, ended (notification), and the list still running. */
+  private handleTask(ev: any): void {
+    const id = typeof ev.task_id === 'string' ? ev.task_id : undefined;
+    switch (ev.subtype) {
+      case 'task_started':
+        if (id && ev.is_backgrounded === true) {
+          this.taskSeen(id, { description: ev.description, toolId: ev.tool_use_id, startedAt: epoch(ev.start_time) });
+        }
+        break;
+      case 'task_updated':
+        if (id) this.taskEnds(id, ev.patch?.status);
+        break;
+      case 'task_notification':
+        if (id) this.taskEnds(id, ev.status);
+        break;
+      case 'background_tasks_changed':
+        for (const task of Array.isArray(ev.tasks) ? ev.tasks : []) {
+          if (typeof task?.task_id === 'string' && !this.backgroundSeen.has(task.task_id)) {
+            this.taskSeen(task.task_id, { description: task.description });
+          }
+        }
+        break;
+    }
+  }
+
+  private taskSeen(id: string, info: { description?: unknown; toolId?: unknown; startedAt?: number }): void {
+    const first = !this.backgroundSeen.has(id);
+    this.backgroundSeen.add(id);
+    if (first) this.backgroundLive.add(id);
+    this.emit({
+      kind: 'background',
+      id,
+      ...(typeof info.description === 'string' && info.description && { description: info.description }),
+      ...(typeof info.toolId === 'string' && { toolId: info.toolId }),
+      ...(info.startedAt && { startedAt: info.startedAt }),
+      ...(first && { status: 'running' as const }),
+    });
+  }
+
+  private taskEnds(id: string, raw: unknown): void {
+    const status = typeof raw === 'string' && Object.hasOwn(TASK_STATUS, raw) ? TASK_STATUS[raw] : undefined;
+    // Only the tasks this run sent to the background; a foreground sub-agent's task isn't one.
+    if (!status || !this.backgroundSeen.has(id)) return;
+    if (status !== 'running') this.backgroundLive.delete(id);
+    this.emit({ kind: 'background', id, status });
   }
 
   private handleStreamEvent(se: any): void {
@@ -379,6 +483,22 @@ function contextWindow(usage: any, model?: string): number | undefined {
   return typeof hit?.contextWindow === 'number' && hit.contextWindow > 0 ? hit.contextWindow : undefined;
 }
 
+/** The CLI's task states, as Harness shows them: a task the CLI killed was stopped. */
+const TASK_STATUS: Record<string, BackgroundTask['status']> = {
+  pending: 'running',
+  running: 'running',
+  completed: 'completed',
+  failed: 'failed',
+  killed: 'stopped',
+  stopped: 'stopped',
+};
+
+/** A time the CLI gave, in milliseconds since the epoch (seconds are scaled up). */
+function epoch(v: unknown): number | undefined {
+  if (typeof v !== 'number' || !(v > 0)) return undefined;
+  return v < 1e12 ? v * 1000 : v;
+}
+
 export function parseClaudeLimits(info: any): AgentLimits | undefined {
   if (!info) return undefined;
   const toWindow = (w: any) =>
@@ -422,7 +542,9 @@ export function describeTool(name: string, input: any, cwd: string): string | un
     case 'NotebookEdit':
       return rel(input.file_path ?? input.notebook_path);
     case 'Bash':
-      return truncate(String(input.command ?? ''), 140);
+    case 'PowerShell':
+      // The one line the model gives about a command reads better than the command itself (P01S14).
+      return truncate(typeof input.description === 'string' && input.description.trim() ? input.description.trim() : String(input.command ?? ''), 140);
     case 'Grep':
       return truncate(input.path ? t().cli.inPath(input.pattern ?? '', rel(input.path)!) : String(input.pattern ?? ''), 140);
     case 'Glob':

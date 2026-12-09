@@ -195,6 +195,8 @@ export const en = {
     readAfterStep: 'Read after this step',
     /** On the CEO's message: the member took it into the turn it was running (P01S04C03). */
     steered: 'Taken into this turn',
+    /** On the CEO's message: the member's turn had ended, and its CLI read the message in a later turn (P01S14). */
+    steeredLate: 'Read in a later turn',
     readAfterTurn: 'Read after this turn',
     aheadRouting: 'choosing who answers…',
     suggestionHint: 'Press Tab to use the suggestion, then edit it or send it with Enter',
@@ -269,6 +271,12 @@ export const en = {
     error: 'Error',
     stopped: 'Stopped',
     interrupted: 'Interrupted',
+    background: 'Background tasks',
+    backgroundRunning: (n: number) => `${n} background task${n === 1 ? '' : 's'} running`,
+    backgroundStatus: { running: 'running', completed: 'completed', failed: 'failed', stopped: 'stopped', unknown: 'status unknown' } as Record<
+      'running' | 'completed' | 'failed' | 'stopped' | 'unknown',
+      string
+    >,
     route: {
       defaultModel: 'default',
       model: 'Model',
@@ -357,6 +365,7 @@ export const en = {
       return `${ceo()} asked for a stronger run`;
     },
     retry: 'retry after an error',
+    retryStopped: 'retry after a stop',
     takeover: (from: string) => `instead of ${from}, who ran out of quota`,
     debate: 'discussion round',
     brainstorm: 'brainstorm',

@@ -148,8 +148,10 @@ function AgentPill({ agent, pinned, effort, levels, context, open, onOpen, onPin
   const left = !off && agent.excluded;
   const status = !agent.installed ? a.notInstalled : !agent.enabled ? a.disabled : agent.busy ? a.working : left ? a.notInChat : a.ready;
   const until = exhaustedUntil(agent.limits);
+  const background = agent.background ? t().message.backgroundRunning(agent.background) : '';
   const tooltip = [
     `${agent.label}${agent.version ? ` ${agent.version}` : ''} — ${status}`,
+    background,
     !agent.installed && agent.error ? agent.error : '',
     until ? `${a.outOfQuota} (${formatReset(until)}): ${agent.limits?.exhausted?.message}` : '',
     agent.installed ? limitsTooltip(agent.limits) : '',

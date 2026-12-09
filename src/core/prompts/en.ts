@@ -121,6 +121,7 @@ export const en = {
     return `${ceo(true)} asks you to redo this task more thoroughly and in more depth (you now have a stronger model and more reasoning).`;
   },
   retry: 'The previous attempt failed with an error. Do the task again.',
+  retryStopped: 'The user stopped the previous attempt before it finished. Finish the task.',
   takeover: (from: string) =>
     `${from} started this task but ran out of its subscription quota. It may have done part of the work: check the current state (git status / git diff, the files involved), then finish the task.`,
   taskQuote: (task: string) => `Task:\n"""\n${task}\n"""`,

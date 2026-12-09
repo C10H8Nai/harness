@@ -109,11 +109,14 @@ export interface RunRequest {
 /**
  * Messages written into a run while it works (P01S04C03). The adapter sets `write` once its CLI can take them and
  * clears it when the run ends: `adopted` when the CLI took the message into this turn, `missed` when the turn ended
- * first (resolved only once the process is gone, so nothing of it still runs). `taken` runs the moment the CLI takes
- * the message in, before any event read after it (P01S04C06): the promise settles only after the rest of that read.
+ * first (resolved only once the process is gone, so nothing of it still runs). `late`: the turn ended first, but the
+ * process went on (background tasks) and read the message in a later turn of the same run (P01S14): read once, so not
+ * sent again, yet not part of the turn it was written into. `taken` runs the moment the CLI takes the message in,
+ * before any event read after it (P01S04C06), `late` telling which of the two: the promise settles only after the rest
+ * of that read.
  */
 export interface RunInbox {
-  write?: (text: string, taken?: () => void) => Promise<'adopted' | 'missed'>;
+  write?: (text: string, taken?: (late: boolean) => void) => Promise<'adopted' | 'late' | 'missed'>;
 }
 
 /** Normalised stream events emitted by every adapter. */
@@ -125,6 +128,13 @@ export type AgentEvent =
   | { kind: 'tool'; id: string; name: string; detail?: string }
   | { kind: 'tool_done'; id: string; ok: boolean }
   | { kind: 'reconnecting'; message: string }
+  /**
+   * What the CLI said about a background task (P01S14): fields it didn't give are left out. `startedAt` only when the
+   * CLI gave the time.
+   */
+  | { kind: 'background'; id: string; description?: string; startedAt?: number; status?: BackgroundTask['status']; toolId?: string }
+  /** The agent's turn ended (`ended`), or a new one began in the same process, e.g. woken by a background task (P01S14). */
+  | { kind: 'turn'; ended: boolean }
   | { kind: 'usage'; usage: Usage }
   | { kind: 'limits'; limits: AgentLimits }
   | { kind: 'error'; message: string };
@@ -189,6 +199,21 @@ export interface ToolPart {
   name: string;
   detail?: string;
   status: 'running' | 'ok' | 'error';
+  /** When the tool started and ended (P01S14): the view shows how long it has run, then how long it took. */
+  startedAt?: number;
+  endedAt?: number;
+}
+
+/** A task the agent left running in the background (Claude's `run_in_background`, P01S14), as the CLI reported it. */
+export interface BackgroundTask {
+  id: string;
+  description?: string;
+  /** The CLI's start time, or when the task was first seen. */
+  startedAt: number;
+  /** `unknown`: the run was cut off (a crash, a reload) before the CLI said how the task ended. */
+  status: 'running' | 'completed' | 'failed' | 'stopped' | 'unknown';
+  /** The tool call that started it. */
+  toolId?: string;
 }
 export interface TextPart {
   type: 'text';
@@ -287,6 +312,8 @@ export interface ChatMessage {
    * shown to them again as chat context.
    */
   steered?: AgentId[];
+  /** Of `steered`, those whose CLI read it only after the turn it was written into had ended (P01S14). */
+  steeredLate?: AgentId[];
   /**
    * The CEO messages this run took in mid-turn (P01S04C06), in the order taken: `at` is the index of the first part
    * written after `message`. The view shows that message between the parts, where the agent read it; the answer
@@ -295,6 +322,13 @@ export interface ChatMessage {
   splits?: { at: number; message: string }[];
   /** Stopped because the window went away (a crash, a reload) while it ran, not by the CEO (P01S13). */
   interrupted?: boolean;
+  /** Tasks this run left running in the background, and how each ended (P01S14). */
+  background?: BackgroundTask[];
+  /**
+   * The agent's turn has ended while its process goes on, waiting for background tasks to wake it with how they ended
+   * (P01S14).
+   */
+  turnEnded?: boolean;
   createdAt: number;
   endedAt?: number;
 }
@@ -381,6 +415,8 @@ export interface AgentView {
   error?: string;
   limits?: AgentLimits;
   busy: boolean;
+  /** Background tasks this agent's runs in this chat still have running (P01S14). */
+  background?: number;
   /** Models to pin, for the agent card's menu. */
   models: string[];
   /** The effort levels a model takes, when its CLI says so: the effort slider only offers those. */

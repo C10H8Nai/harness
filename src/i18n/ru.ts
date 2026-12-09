@@ -192,6 +192,7 @@ export const ru: Strings = {
     followup: 'Уточнение',
     readAfterStep: 'Прочтёт после этого шага',
     steered: 'Принято в этом ходе',
+    steeredLate: 'Прочитано в следующем ходе',
     readAfterTurn: 'Прочтёт после этого хода',
     aheadRouting: 'выбираем, кто ответит…',
     suggestionHint: 'Нажмите Tab, чтобы вставить подсказку, затем отредактируйте её или отправьте по Enter',
@@ -265,6 +266,9 @@ export const ru: Strings = {
     error: 'Ошибка',
     stopped: 'Остановлено',
     interrupted: 'Прервано',
+    background: 'Фоновые задачи',
+    backgroundRunning: (n) => `Фоновых задач выполняется: ${n}`,
+    backgroundStatus: { running: 'выполняется', completed: 'завершена', failed: 'ошибка', stopped: 'остановлена', unknown: 'статус неизвестен' },
     route: {
       defaultModel: 'по умолчанию',
       model: 'Модель',
@@ -351,6 +355,7 @@ export const ru: Strings = {
       return `${ceo()} попросил сильнее`;
     },
     retry: 'повтор после ошибки',
+    retryStopped: 'повтор после остановки',
     takeover: (from) => `вместо ${from}: у него кончился лимит`,
     debate: 'раунд обсуждения',
     brainstorm: 'брейншторм',
