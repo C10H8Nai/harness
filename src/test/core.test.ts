@@ -9,14 +9,14 @@ import { CodexAdapter, parseCodexModels, parseCodexRateLimits, readCodexContext 
 import { GeminiAdapter, agyError, outsideDirs, parseAgyModels } from '../core/agents/gemini';
 import { OpenCodeAdapter, type OpenCodeMember } from '../core/agents/opencode';
 import { resolveLocale, setLocale, t } from '../i18n';
-import { Orchestrator, discussionTier, handoffMentions, mentionTaken, parseMentions, sessionContext, teamBrief } from '../core/orchestrator';
+import { Orchestrator, discussionTier, handoffMentions, mentionTaken, newConversation, parseMentions, sessionContext, teamBrief } from '../core/orchestrator';
 import { parsePlan, parseStatus, stripPlanBlock } from '../core/plan';
 import { prompts } from '../core/prompts';
 import { exhaustedUntil, quotaError } from '../core/quota';
 import { manualMembers, registerMembers } from '../core/roster';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
 import { contextText, menuLeft } from '../webview/util';
-import { AGENT_IDS, AGENT_LABELS, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type Autonomy, type Prefs, type RunInbox, type RunRequest } from '../core/types';
+import { AGENT_IDS, AGENT_LABELS, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type Autonomy, type Conversation, type Prefs, type RunInbox, type RunRequest } from '../core/types';
 
 const pkg = require('../../package.json');
 const props = pkg.contributes.configuration.properties;
@@ -1117,4 +1117,138 @@ test('gemini (agy) adapter: --effort only for model slugs that do not carry one'
     assert.ok(out.ok, out.error);
   }
   assert.deepEqual(runs.map((r) => r.includes('--effort low')), [false, false, false, true]);
+});
+
+test('crash resume (P01S13): the session is kept as the CLI names it, saves come at most every few seconds, a run cut off is marked interrupted and resumed by the next prompt', async () => {
+  let release!: () => void;
+  let finish!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  const last = new Promise<void>((r) => (finish = r));
+  const asked: RunRequest[] = [];
+  const claude = {
+    id: 'claude',
+    detect: async () => ({ id: 'claude', installed: true }),
+    async run(req: RunRequest, onEvent: (e: AgentEvent) => void) {
+      asked.push(req);
+      onEvent({ kind: 'session', id: 'S1' });
+      onEvent({ kind: 'tool', id: 't1', name: 'Read', detail: '1.txt' });
+      onEvent({ kind: 'tool_done', id: 't1', ok: true });
+      onEvent({ kind: 'tool', id: 't2', name: 'Read', detail: '2.txt' });
+      for (let i = 1; i <= 5; i++) onEvent({ kind: 'text', delta: `step ${i}. ` });
+      if (asked.length === 1) {
+        await held;
+        // Written after the chat was saved: saved in its turn, a few seconds later.
+        onEvent({ kind: 'text', delta: 'step 6. ' });
+        await last;
+      }
+      return { ok: true, text: '', sessionId: 'S1' };
+    },
+  } as unknown as AgentAdapter;
+  const adapters = { claude, codex: claude, gemini: claude } as Record<AgentId, AgentAdapter>;
+  const saves: Conversation[] = [];
+  const orch = new Orchestrator({
+    adapters,
+    router: new Router(() => ({ classifier: 'heuristic', affinity: {}, models: {}, strengths: {} }), adapters, () => tmpdir()),
+    log: { info: () => {}, error: () => {} },
+    cwd: () => tmpdir(),
+    available: () => ['claude'],
+    limits: () => ({}),
+    onLimits: () => {},
+    onExhausted: () => {},
+    onRunEnd: () => {},
+    onChange: () => {},
+    onSettled: () => {},
+    onCheckpoint: (conv) => saves.push(structuredClone(conv)),
+    maxIterations: () => 1,
+    hasQueued: () => false,
+    maxHandoffs: () => 0,
+  });
+  const prefs = { mode: 'auto', profile: 'balanced', autonomy: 'readonly', autopilot: false } as const;
+  const until = async (ok: () => boolean) => {
+    for (let i = 0; i < 500 && !ok(); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(ok());
+  };
+  const running = orch.send('@claude sort the test data', prefs);
+  await until(() => asked.length === 1);
+  assert.equal(orch.conversation.sessions.claude?.id, 'S1', 'kept before the run ends');
+  assert.equal(saves.length, 1, 'the first change is saved at once, the burst after it waits');
+  assert.deepEqual(saves[0].messages.map((m) => m.role), ['user'], 'the prompt is kept before the CLI says anything');
+  await until(() => saves.length === 2);
+  const crashed = saves[1];
+  const cut = crashed.messages.find((m) => m.agent === 'claude')!;
+  const words = (m: typeof cut) => m.parts.flatMap((p) => (p.type === 'text' ? [p.text] : []));
+  assert.deepEqual([cut.status, words(cut)], ['streaming', ['step 1. step 2. step 3. step 4. step 5. ']], 'the last change saved too');
+  release();
+  await until(() => saves.some((c) => c.messages.some((m) => m.parts.some((p) => p.type === 'text' && p.text.endsWith('step 6. ')))));
+  finish();
+  await running;
+
+  // Reopened from what was saved before the crash: the run keeps its words, interrupted, and the next prompt carries on.
+  orch.load(crashed);
+  const kept = orch.conversation.messages.find((m) => m.agent === 'claude')!;
+  const tools = kept.parts.flatMap((p) => (p.type === 'tool' ? [p.status] : []));
+  assert.deepEqual([kept.status, kept.interrupted, words(kept).length, tools], ['stopped', true, 1, ['ok', 'error']], 'a tool cut off stops spinning');
+  await orch.send('@claude where were we?', prefs);
+  assert.equal(asked[1].sessionId, 'S1', 'resumes the session it was cut off in');
+  assert.equal(orch.conversation.messages.filter((m) => m.agent === 'claude').length, 2, 'a new message, not the interrupted one');
+});
+
+test('crash resume (P01S13): a chat opened while another one\'s save waits is saved too; closing the window marks a run interrupted, Stop does not', async () => {
+  const asked: RunRequest[] = [];
+  const claude = {
+    id: 'claude',
+    detect: async () => ({ id: 'claude', installed: true }),
+    async run(req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal) {
+      asked.push(req);
+      const n = asked.length;
+      onEvent({ kind: 'session', id: `S${n}` });
+      onEvent({ kind: 'text', delta: `answer ${n}` });
+      // After the first, runs wait quietly (a long tool) until stopped.
+      if (n > 1) await new Promise<void>((r) => signal.addEventListener('abort', () => r()));
+      return { ok: !signal.aborted, text: '', sessionId: `S${n}` };
+    },
+  } as unknown as AgentAdapter;
+  const adapters = { claude, codex: claude, gemini: claude } as Record<AgentId, AgentAdapter>;
+  const saves: Conversation[] = [];
+  const orch = new Orchestrator({
+    adapters,
+    router: new Router(() => ({ classifier: 'heuristic', affinity: {}, models: {}, strengths: {} }), adapters, () => tmpdir()),
+    log: { info: () => {}, error: () => {} },
+    cwd: () => tmpdir(),
+    available: () => ['claude'],
+    limits: () => ({}),
+    onLimits: () => {},
+    onExhausted: () => {},
+    onRunEnd: () => {},
+    onChange: () => {},
+    onSettled: () => {},
+    onCheckpoint: (conv) => saves.push(structuredClone(conv)),
+    maxIterations: () => 1,
+    hasQueued: () => false,
+    maxHandoffs: () => 0,
+  });
+  const prefs = { mode: 'auto', profile: 'balanced', autonomy: 'readonly', autopilot: false } as const;
+  const until = async (ok: () => boolean) => {
+    for (let i = 0; i < 500 && !ok(); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(ok());
+  };
+  const said = (conv: Conversation, text: string) => conv.messages.some((m) => m.parts.some((p) => p.type === 'text' && p.text === text));
+
+  await orch.send('@claude first', prefs);
+  const b = newConversation();
+  orch.load(b);
+  const second = orch.send('@claude second', prefs);
+  await until(() => asked.length === 2);
+  await until(() => saves.some((c) => c.id === b.id && c.sessions.claude?.id === 'S2' && said(c, 'answer 2')));
+  orch.stop(true);
+  await second;
+  const closed = b.messages.find((m) => m.agent === 'claude')!;
+  assert.deepEqual([closed.status, closed.interrupted], ['stopped', true], 'closing the window');
+
+  const third = orch.send('@claude third', prefs);
+  await until(() => asked.length === 3);
+  orch.stop();
+  await third;
+  const stopped = b.messages.filter((m) => m.agent === 'claude').at(-1)!;
+  assert.deepEqual([stopped.status, stopped.interrupted], ['stopped', undefined], 'the CEO\'s Stop');
 });

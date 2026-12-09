@@ -293,6 +293,8 @@ export interface ChatMessage {
    * itself stays one message.
    */
   splits?: { at: number; message: string }[];
+  /** Stopped because the window went away (a crash, a reload) while it ran, not by the CEO (P01S13). */
+  interrupted?: boolean;
   createdAt: number;
   endedAt?: number;
 }

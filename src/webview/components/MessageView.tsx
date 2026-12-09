@@ -202,7 +202,7 @@ function AgentMessage({ message: m, busy, review, outOfQuota, piece }: Props) {
             <span>{m.error || s.error}</span>
           </div>
         )}
-        {tail && m.status === 'stopped' && <div className="stopped">{s.stopped}</div>}
+        {tail && m.status === 'stopped' && <div className="stopped">{m.interrupted ? s.interrupted : s.stopped}</div>}
 
         {tail && !live && <Footer m={m} busy={busy} review={review} text={text} handOver={!!m.agent && outOfQuota.has(m.agent)} />}
       </div>

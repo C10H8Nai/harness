@@ -268,6 +268,7 @@ export const en = {
     thinking: 'Thinking',
     error: 'Error',
     stopped: 'Stopped',
+    interrupted: 'Interrupted',
     route: {
       defaultModel: 'default',
       model: 'Model',

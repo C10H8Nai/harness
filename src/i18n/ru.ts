@@ -264,6 +264,7 @@ export const ru: Strings = {
     thinking: 'Думает',
     error: 'Ошибка',
     stopped: 'Остановлено',
+    interrupted: 'Прервано',
     route: {
       defaultModel: 'по умолчанию',
       model: 'Модель',

@@ -64,6 +64,8 @@ export interface OrchestratorDeps {
    * the first token, during routing or mid-relay doesn't lose it or the replies before it.
    */
   onRunStart?: () => void;
+  /** Runs in progress wrote something: persist, at most every few seconds, so a crash loses little (P01S13). */
+  onCheckpoint?: (conv: Conversation) => void;
   /** Autopilot: how many plan → tasks → check iterations one team run may take. */
   maxIterations: () => number;
   /** The CEO queued a message: autopilot yields to it at the next iteration boundary. */
@@ -119,6 +121,8 @@ interface DispatchOpts {
 const WORK_KINDS = new Set<MessageKind | undefined>(['answer', 'task', 'fix']);
 
 const CONTEXT_CHAR_BUDGET = 24_000;
+/** How often a chat with runs in progress is saved at most (P01S13): a crash loses no more than this. */
+const CHECKPOINT_MS = 3000;
 const PER_MESSAGE_CHARS = 4_000;
 
 /** Replies whose @mentions hand the turn to a colleague. Brainstorms discuss in parallel; team runs follow the lead's plan. */
@@ -201,6 +205,13 @@ export class Orchestrator {
   private lastSent = 0;
   /** Runs in progress that can take a message mid-turn (P01S04C03), by their message. */
   private inboxes = new Map<string, RunInbox>();
+  /**
+   * When chats were last saved mid-run, the save waiting for the rest of that interval, and the chats it saves (P01S13):
+   * one opened while another's save waits is saved with it.
+   */
+  private checkpointAt = 0;
+  private checkpointTimer?: ReturnType<typeof setTimeout>;
+  private unsaved = new Set<Conversation>();
 
   constructor(private readonly deps: OrchestratorDeps) {}
 
@@ -217,11 +228,13 @@ export class Orchestrator {
 
   load(conv: Conversation): void {
     this.stop();
-    // Runs interrupted by a reload can't be resumed: mark them stopped.
+    // Runs cut off by a crash or a reload can't be resumed: they keep what they wrote, marked interrupted (P01S13);
+    // the agent's session was kept when it started, so the next prompt carries on from there.
     for (const m of conv.messages) {
       if (m.status === 'streaming' || m.status === 'routing') {
         m.status = 'stopped';
         finishRunSuggestion(m);
+        m.interrupted = true;
       }
       // Tools end the way they do when a run ends: only a finished reply counts them as done.
       for (const p of m.parts) if (p.type === 'tool' && p.status === 'running') p.status = m.status === 'done' ? 'ok' : 'error';
@@ -234,11 +247,13 @@ export class Orchestrator {
   }
 
   /**
-   * `closing`: the window goes away. Messages sent ahead and not read yet then stay with the chat, to go back to the
-   * input when it is restored; otherwise they go back now (P01S04 D7 b).
+   * `closing`: the window goes away, not the CEO's Stop. Messages sent ahead and not read yet then stay with the chat,
+   * to go back to the input when it is restored; otherwise they go back now (P01S04 D7 b). What still runs is marked
+   * interrupted, saved as such and shown that way when the chat is opened again (P01S13).
    */
   stop(closing = false): void {
     if (!closing) this.takeBack(this.conversation);
+    if (closing) for (const m of this.conversation.messages) if (m.status === 'streaming' || m.status === 'routing') m.interrupted = true;
     for (const ac of this.controllers.keys()) ac.abort();
     for (const m of this.conversation.messages) if (m.status === 'routing') m.status = 'stopped';
     this.deps.onChange();
@@ -1205,7 +1220,14 @@ export class Orchestrator {
             ephemeral: o.ephemeral,
             inbox,
           },
-          (ev) => this.apply(msg, ev),
+          (ev) => {
+            // Kept as soon as the CLI names it, not when the run ends: a run cut off by a crash is then carried on by
+            // the next prompt in the same session (P01S13).
+            if (ev.kind === 'session' && !o.ephemeral) {
+              conv.sessions[route.agent] = { id: ev.id, seen: Math.max(session?.seen ?? -1, o.seenAfter) };
+            }
+            this.apply(msg, ev);
+          },
           ac.signal,
         );
 
@@ -1479,6 +1501,26 @@ export class Orchestrator {
         break;
     }
     this.deps.onChange();
+    this.checkpoint();
+  }
+
+  /** Saves the chats that changed at most every CHECKPOINT_MS, the last change included (P01S13). */
+  private checkpoint(): void {
+    if (!this.deps.onCheckpoint) return;
+    this.unsaved.add(this.conversation);
+    if (this.checkpointTimer) return;
+    const save = () => {
+      this.checkpointTimer = undefined;
+      this.checkpointAt = Date.now();
+      const chats = [...this.unsaved];
+      this.unsaved.clear();
+      for (const conv of chats) this.deps.onCheckpoint?.(conv);
+    };
+    const wait = this.checkpointAt + CHECKPOINT_MS - Date.now();
+    if (wait <= 0) return save();
+    this.checkpointTimer = setTimeout(save, wait);
+    // A pending save doesn't keep the process alive on its own.
+    this.checkpointTimer.unref?.();
   }
 
   /**
@@ -1545,6 +1587,8 @@ export class Orchestrator {
     this.conversation.messages.push(msg);
     this.conversation.updatedAt = Date.now();
     this.deps.onChange();
+    // The CEO's prompt and the work box are kept before routing or the CLI says anything, which can take a while.
+    this.checkpoint();
     return msg;
   }
 
