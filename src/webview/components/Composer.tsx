@@ -58,7 +58,13 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   }, [text]);
 
   useEffect(() => {
-    const focus = () => area.current?.focus();
+    const focus = () => {
+      // VS Code refocuses the webview before running Copy from its context menu.
+      // Moving focus to the composer here would discard the transcript selection.
+      if (document.activeElement === document.body && window.getSelection()?.isCollapsed !== false) {
+        area.current?.focus();
+      }
+    };
     window.addEventListener('focus', focus);
     focus();
     return () => window.removeEventListener('focus', focus);
