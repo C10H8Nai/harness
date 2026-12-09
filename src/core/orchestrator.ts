@@ -1223,8 +1223,11 @@ export class Orchestrator {
           (ev) => {
             // Kept as soon as the CLI names it, not when the run ends: a run cut off by a crash is then carried on by
             // the next prompt in the same session (P01S13).
-            if (ev.kind === 'session' && !o.ephemeral) {
-              conv.sessions[route.agent] = { id: ev.id, seen: Math.max(session?.seen ?? -1, o.seenAfter) };
+            // Recorded as at the end of a run: a side answer's session isn't kept, and the context the member card shows
+            // stays while the session is the same one (P01S12).
+            if (ev.kind === 'session' && !o.ephemeral && !o.side) {
+              const context = session?.id === ev.id ? session.context : undefined;
+              conv.sessions[route.agent] = { id: ev.id, seen: Math.max(session?.seen ?? -1, o.seenAfter), names, ...(context && { context }) };
             }
             this.apply(msg, ev);
           },

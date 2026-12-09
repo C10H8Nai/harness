@@ -269,6 +269,7 @@ export const zhTW: Strings = {
     thinking: '思考中',
     error: '錯誤',
     stopped: '已停止',
+    interrupted: '已中斷',
     route: {
       defaultModel: '預設',
       model: '模型',
