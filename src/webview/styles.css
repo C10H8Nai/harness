@@ -272,6 +272,13 @@ textarea:focus-visible {
   font-size: 11px;
 }
 
+/* Too narrow for the quota figure and the background count both: the dial stays, the tooltip has the figure. */
+@container (max-width: 105px) {
+  .agent-card-face:has(.bg-count) .quota-ring-value {
+    display: none;
+  }
+}
+
 .agent-card-status {
   min-width: 0;
   color: var(--muted);
