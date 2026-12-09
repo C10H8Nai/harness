@@ -40,6 +40,15 @@ const TASK_STATUS_ICONS: Record<TaskStatus, string> = {
   skipped: 'circle-slash',
 };
 
+/** One stretch of a run cut by the CEO messages it took in (P01S04C06). */
+export interface Piece {
+  parts: Part[];
+  /** Carries the head: badge, model, routing. */
+  first: boolean;
+  /** Carries the status and the footer. */
+  last: boolean;
+}
+
 interface Props {
   message: ChatMessage;
   /** Team or another message is running: actions that start work are disabled. */
@@ -48,9 +57,11 @@ interface Props {
   review: ReviewChoice;
   /** Agents whose last run hit the quota: retrying their failed work goes to a colleague. */
   outOfQuota: ReadonlySet<AgentId>;
+  /** The stretch of the run to show, when it took in messages mid-turn; the whole run otherwise. */
+  piece?: Piece;
 }
 
-export function MessageView({ message, busy, review, outOfQuota }: Props) {
+export function MessageView({ message, busy, review, outOfQuota, piece }: Props) {
   if (message.role === 'user') return <UserMessage message={message} />;
   if (message.role === 'system') {
     return (
@@ -59,7 +70,7 @@ export function MessageView({ message, busy, review, outOfQuota }: Props) {
       </div>
     );
   }
-  return <AgentMessage message={message} busy={busy} review={review} outOfQuota={outOfQuota} />;
+  return <AgentMessage message={message} busy={busy} review={review} outOfQuota={outOfQuota} piece={piece} />;
 }
 
 function UserMessage({ message }: { message: ChatMessage }) {
@@ -114,76 +125,86 @@ function MessageTime({ ts }: { ts: number }) {
   );
 }
 
-function AgentMessage({ message: m, busy, review, outOfQuota }: Props) {
+function AgentMessage({ message: m, busy, review, outOfQuota, piece }: Props) {
   const agent = m.agent;
   const live = m.status === 'streaming' || m.status === 'routing';
+  const head = piece?.first ?? true;
+  const tail = piece?.last ?? true;
+  const whole = head && tail;
   const raw = messageText(m);
   // Plans and checks end with machine-readable blocks for the orchestrator; hide them while they stream too.
   const isPlan = m.kind === 'plan' || m.kind === 'report';
   const text = isPlan ? stripPlanBlock(raw) : raw;
-  const parts = isPlan ? m.parts.map((p) => (p.type === 'text' ? { ...p, text: stripPlanBlock(p.text) } : p)) : m.parts;
+  const own = piece?.parts ?? m.parts;
+  const parts = isPlan ? own.map((p) => (p.type === 'text' ? { ...p, text: stripPlanBlock(p.text) } : p)) : own;
   const s = t().message;
   const kindLabel = m.kind ? s.kinds[m.kind] : undefined;
-  const collapsible = !live && (m.kind === 'brainstorm' || m.kind === 'debate') && text.length > 1400;
+  const collapsible = whole && !live && (m.kind === 'brainstorm' || m.kind === 'debate') && text.length > 1400;
   const [expanded, setExpanded] = useState(false);
+  // A stretch below a message the run took in waits on its own: what the run wrote above doesn't count.
+  const waiting =
+    m.status === 'streaming' &&
+    (whole
+      ? !text && !m.parts.some((p) => p.type === 'tool' && p.status === 'running')
+      : !own.some((p) => (p.type === 'text' ? p.text.trim() : p.status === 'running')));
 
   return (
     <div className={cx('msg', 'agent', agent && `agent-${agent}`, m.kind === 'synthesis' && 'synthesis', m.status === 'error' && 'failed')}>
-      <div className={cx('avatar', live && 'pulse')}>
+      <div className={cx('avatar', live && tail && 'pulse')}>
         {agent ? <AvatarFace agent={agent} /> : <i className="codicon codicon-loading codicon-modifier-spin" />}
       </div>
       <div className="msg-body">
         <div className="msg-head">
           <span className="msg-name">{agent ? agentName(agent) : s.router}</span>
-          {kindLabel && <span className="kind-badge">{kindLabel}</span>}
-          {m.route && <RouteChip route={m.route} />}
-          <MessageTime ts={m.createdAt} />
+          {head && kindLabel && <span className="kind-badge">{kindLabel}</span>}
+          {head && m.route && <RouteChip route={m.route} />}
+          {head && <MessageTime ts={m.createdAt} />}
         </div>
-        {m.subtitle && <div className="msg-subtitle">{m.subtitle}</div>}
+        {head && m.subtitle && <div className="msg-subtitle">{m.subtitle}</div>}
 
-        {m.status === 'routing' && <div className="thinking">{s.routing}</div>}
-        {m.route && (m.route.via === 'llm' || m.route.via === 'heuristic') && <RouteReason route={m.route} />}
+        {head && m.status === 'routing' && <div className="thinking">{s.routing}</div>}
+        {head && m.route && (m.route.via === 'llm' || m.route.via === 'heuristic') && <RouteReason route={m.route} />}
 
         <div className={cx('msg-content', collapsible && !expanded && 'collapsed')}>
-          <Parts parts={live ? hideStreamingSuggestion(parts) : parts} live={live} />
+          <Parts parts={live && tail ? hideStreamingSuggestion(parts) : parts} live={live && tail} />
         </div>
-        {isPlan && live && raw.includes('```team-') && (
+        {tail && isPlan && live && raw.includes('```team-') && (
           <div className="thinking">
             {raw.includes('```team-plan') ? s.assigning : s.summing}
             <span className="dots" />
           </div>
         )}
-        {m.teamStatus && (
+        {tail && m.teamStatus && (
           <div className={cx('team-status', m.teamStatus.status)}>
             <i className={`codicon codicon-${TEAM_STATUS_ICONS[m.teamStatus.status]}`} />
             <b>{teamStatusLabel(m.teamStatus)}</b>
             {m.teamStatus.reason && <span>— {m.teamStatus.reason}</span>}
           </div>
         )}
-        {m.plan && <PlanCard tasks={m.plan} title={m.kind === 'report' ? s.nextIteration((m.iteration ?? 1) + 1) : undefined} />}
+        {tail && m.plan && <PlanCard tasks={m.plan} title={m.kind === 'report' ? s.nextIteration((m.iteration ?? 1) + 1) : undefined} />}
         {collapsible && (
           <button className="link-button" onClick={() => setExpanded((v) => !v)}>
             {expanded ? s.collapse : s.expand}
           </button>
         )}
 
-        {m.status === 'streaming' && m.reconnectNotice && <div className="thinking" role="status">{m.reconnectNotice}</div>}
-        {m.status === 'streaming' && !m.reconnectNotice && !text && !m.parts.some((p) => p.type === 'tool' && p.status === 'running') && (
+        {tail && m.status === 'streaming' && m.reconnectNotice && <div className="thinking" role="status">{m.reconnectNotice}</div>}
+        {tail && !m.reconnectNotice && waiting && (
           <div className="thinking">
             {s.thinking}<span className="dots" />
           </div>
         )}
-        {live && <Elapsed since={m.createdAt} />}
+        {tail && live && <Elapsed since={m.createdAt} />}
 
-        {m.status === 'error' && (
+        {tail && m.status === 'error' && (
           <div className="error-box">
             <i className="codicon codicon-error" />
             <span>{m.error || s.error}</span>
           </div>
         )}
-        {m.status === 'stopped' && <div className="stopped">{s.stopped}</div>}
+        {tail && m.status === 'stopped' && <div className="stopped">{s.stopped}</div>}
 
-        {!live && <Footer m={m} busy={busy} review={review} text={text} handOver={!!m.agent && outOfQuota.has(m.agent)} />}
+        {tail && !live && <Footer m={m} busy={busy} review={review} text={text} handOver={!!m.agent && outOfQuota.has(m.agent)} />}
       </div>
     </div>
   );

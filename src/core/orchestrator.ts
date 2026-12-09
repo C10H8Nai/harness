@@ -458,15 +458,22 @@ export class Orchestrator {
     if (!f || !write) return 'unsupported';
     f.steering = true;
     this.deps.onChange();
-    const how = await write(ceoTask(f.text, false) + prompts().steerNote);
-    // Gone meanwhile: taken back with Stop, read after the run, or the chat replaced.
-    if (!conv.followups?.includes(f)) return how;
-    delete f.steering;
-    if (how === 'adopted') {
-      (this.post(f, agent).steered ??= []).push(agent);
+    const work = this.find(f.work!);
+    // Booked as the CLI takes it in, before any event read after it, so what the run writes from there on shows below
+    // the message (P01S04C06). An inbox that doesn't tell when has it booked once the write settles.
+    const take = () => {
+      // Gone meanwhile: taken back with Stop, read after the run, or the chat replaced.
+      if (!conv.followups?.includes(f)) return;
+      delete f.steering;
+      const asked = this.post(f, agent);
+      (asked.steered ??= []).push(agent);
+      if (work) (work.splits ??= []).push({ at: work.parts.length, message: asked.id });
       conv.followups = conv.followups.filter((g) => g !== f);
       tidy(conv);
-    }
+    };
+    const how = await write(ceoTask(f.text, false) + prompts().steerNote, take);
+    if (how === 'adopted') take();
+    else if (conv.followups?.includes(f)) delete f.steering;
     this.deps.onChange();
     return how;
   }
@@ -1440,7 +1447,9 @@ export class Orchestrator {
         break;
       case 'text': {
         const last = msg.parts[msg.parts.length - 1];
-        if (last?.type === 'text') last.text += (ev.newBlock ? '\n\n' : '') + ev.delta;
+        // Text after a message the run took in starts its own part, shown below that message (P01S04C06).
+        const cut = msg.splits?.some((s) => s.at === msg.parts.length);
+        if (last?.type === 'text' && !cut) last.text += (ev.newBlock ? '\n\n' : '') + ev.delta;
         else msg.parts.push({ type: 'text', text: ev.delta });
         break;
       }

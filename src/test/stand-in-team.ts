@@ -41,6 +41,8 @@ export function team(
      * The agent's runs take messages mid-turn (P01S04C03): each is taken in at once, or missed once the run ends.
      */
     steer?: Partial<Record<AgentId, 'adopted' | 'missed'>>;
+    /** Written in the same read as the CLI's echo of a message it took in (P01S04C06). */
+    echo?: Partial<Record<AgentId, string>>;
   } = {},
 ) {
   const runs: Run[] = [];
@@ -63,9 +65,12 @@ export function team(
           const missed: (() => void)[] = [];
           const steer = opts.steer?.[id];
           if (steer && req.inbox) {
-            req.inbox.write = (text) => {
+            req.inbox.write = (text, taken) => {
               run.steered.push(text);
-              return steer === 'adopted' ? Promise.resolve('adopted') : new Promise((r) => missed.push(() => r('missed')));
+              if (steer !== 'adopted') return new Promise((r) => missed.push(() => r('missed')));
+              taken?.();
+              if (opts.echo?.[id]) onEvent({ kind: 'text', delta: opts.echo[id]! });
+              return Promise.resolve('adopted');
             };
           }
           if (!classifier && opts.partial?.[id]) onEvent({ kind: 'text', delta: opts.partial[id]! });

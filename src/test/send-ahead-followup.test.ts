@@ -8,6 +8,7 @@ import test from 'node:test';
 import { prompts } from '../core/prompts';
 import { appendDraft, draftOf } from '../core/restore';
 import { messageText, type AgentId, type Conversation } from '../core/types';
+import { runPieces } from '../webview/util';
 import type { ChatSession } from '../host/session';
 import { until } from './session-host';
 import { PREFS, send, team, texts, tick } from './stand-in-team';
@@ -484,6 +485,27 @@ test('steer: a busy member whose CLI takes it mid-turn reads it after the curren
   const [resumed, fresh] = t.runs.filter((r) => r.agent === 'claude').slice(-2);
   assert.ok(resumed.sessionId && !fresh.sessionId, 'the session was gone: started afresh');
   assert.match(fresh.prompt, /skip the fixtures folder/, 'a new session is shown it again');
+});
+
+test('steer: what the run writes after taking it in shows below the message (P01S04C06)', async () => {
+  // Its next words come in the same read as the echo: the cut is made before they are applied.
+  const t = team({ steer: { claude: 'adopted' }, partial: { claude: 'Sorting the data.' }, echo: { claude: 'Skipping fixtures. ' } });
+  const a = t.chat();
+  const release = t.hold('claude');
+  void send(a, '@claude sort the test data');
+  await until(() => t.worked().includes('claude'), 'Claude at work');
+  await send(a, '@claude skip the fixtures folder', true);
+  await until(() => !a.orch.conversation.followups, 'taken into the turn');
+  release();
+  await until(() => !a.orch.running, 'done');
+  const { messages } = a.orch.conversation;
+  const run = messages.find((m) => m.agent === 'claude')!;
+  const asked = messages.find((m) => m.steered)!;
+  assert.deepEqual(run.splits, [{ at: 1, message: asked.id }], 'cut where it read the message');
+  const shown = (pieces: ReturnType<typeof runPieces>) => pieces.map((p) => [p.before, p.parts.map((x) => (x.type === 'text' ? x.text : x.id))]);
+  assert.deepEqual(shown(runPieces(run)), [[[], ['Sorting the data.']], [[asked.id], ['Skipping fixtures. claude: done']]], 'the text after it is a part of its own');
+  const cuts = [{ at: 0, message: 'a' }, { at: 1, message: 'b' }, { at: 1, message: 'c' }];
+  assert.deepEqual(shown(runPieces({ parts: run.parts, splits: cuts })), [[['a'], ['Sorting the data.']], [['b', 'c'], ['Skipping fixtures. claude: done']]], 'empty stretches pass their messages on');
 });
 
 test('steer: written in the order sent, also when the router took longer to place the first', async () => {

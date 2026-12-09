@@ -109,10 +109,11 @@ export interface RunRequest {
 /**
  * Messages written into a run while it works (P01S04C03). The adapter sets `write` once its CLI can take them and
  * clears it when the run ends: `adopted` when the CLI took the message into this turn, `missed` when the turn ended
- * first (resolved only once the process is gone, so nothing of it still runs).
+ * first (resolved only once the process is gone, so nothing of it still runs). `taken` runs the moment the CLI takes
+ * the message in, before any event read after it (P01S04C06): the promise settles only after the rest of that read.
  */
 export interface RunInbox {
-  write?: (text: string) => Promise<'adopted' | 'missed'>;
+  write?: (text: string, taken?: () => void) => Promise<'adopted' | 'missed'>;
 }
 
 /** Normalised stream events emitted by every adapter. */
@@ -286,6 +287,12 @@ export interface ChatMessage {
    * shown to them again as chat context.
    */
   steered?: AgentId[];
+  /**
+   * The CEO messages this run took in mid-turn (P01S04C06), in the order taken: `at` is the index of the first part
+   * written after `message`. The view shows that message between the parts, where the agent read it; the answer
+   * itself stays one message.
+   */
+  splits?: { at: number; message: string }[];
   createdAt: number;
   endedAt?: number;
 }
