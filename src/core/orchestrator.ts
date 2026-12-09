@@ -108,6 +108,24 @@ const WORK_KINDS = new Set<MessageKind | undefined>(['answer', 'task', 'fix']);
 const CONTEXT_CHAR_BUDGET = 24_000;
 const PER_MESSAGE_CHARS = 4_000;
 
+/**
+ * Folds what the CLI said about a background task into the run's list (P01S14): its first word adds the task; a time
+ * the CLI gave replaces the one first seen; an end, once reported, stays (a late start or a repeated notice changes
+ * nothing).
+ */
+export function mergeBackground(msg: ChatMessage, ev: Extract<AgentEvent, { kind: 'background' }>, now = Date.now()): void {
+  const list = (msg.background ??= []);
+  let task = list.find((x) => x.id === ev.id);
+  if (!task) {
+    task = { id: ev.id, startedAt: ev.startedAt ?? now, status: 'running' };
+    list.push(task);
+  }
+  if (ev.description && !task.description) task.description = ev.description;
+  if (ev.toolId && !task.toolId) task.toolId = ev.toolId;
+  if (ev.startedAt) task.startedAt = ev.startedAt;
+  if (ev.status && task.status === 'running') task.status = ev.status;
+}
+
 /** Replies whose @mentions hand the turn to a colleague. Brainstorms discuss in parallel; team runs follow the lead's plan. */
 const HANDOFF_KINDS = new Set<MessageKind | undefined>(['answer', 'review', 'fix']);
 
@@ -180,6 +198,16 @@ export class Orchestrator {
     return busy;
   }
 
+  /** Background tasks still running in this chat, by agent (P01S14): those whose end can't be known don't count. */
+  backgroundRunning(): Partial<Record<AgentId, number>> {
+    const counts: Partial<Record<AgentId, number>> = {};
+    for (const m of this.conversation.messages) {
+      const n = m.agent ? (m.background ?? []).filter((t) => t.status === 'running').length : 0;
+      if (n) counts[m.agent!] = (counts[m.agent!] ?? 0) + n;
+    }
+    return counts;
+  }
+
   load(conv: Conversation): void {
     this.stop();
     // Runs interrupted by a reload can't be resumed: mark them stopped.
@@ -188,6 +216,9 @@ export class Orchestrator {
       // Tools end the way they do when a run ends: only a finished reply counts them as done.
       for (const p of m.parts) if (p.type === 'tool' && p.status === 'running') p.status = m.status === 'done' ? 'ok' : 'error';
       for (const t of m.plan ?? []) if (t.status === 'running' || t.status === 'pending') t.status = 'stopped';
+      // Background tasks went with their process; how they ended is no longer known (P01S14).
+      for (const t of m.background ?? []) if (t.status === 'running') t.status = 'unknown';
+      delete m.turnEnded;
     }
     this.conversation = conv;
     // Nothing runs in a chat just loaded: what was sent ahead and never read (a reload, a crash) goes back to the input.
@@ -390,10 +421,12 @@ export class Orchestrator {
   /**
    * Writes a message sent ahead and hanging under `agent`'s run into that run's turn (P01S04C03): the agent reads it
    * after the step it is on. `adopted`: it did, so the message joins the chat as part of that turn and isn't read
-   * again. `missed`: the turn ended first, and the run's process is gone; the message hangs on, to be read right after
-   * the run (D6). `unsupported`: this run can't take messages mid-turn; it is read after the run, as before.
+   * again. `late`: the turn ended first, but the process read it in a later turn of the run (P01S14): it joins the chat
+   * all the same, marked as read late. `missed`: the turn ended first, and the run's process is gone; the message
+   * hangs on, to be read right after the run (D6). `unsupported`: this run can't take messages mid-turn; it is read
+   * after the run, as before.
    */
-  async steer(id: string, agent: AgentId): Promise<'adopted' | 'missed' | 'unsupported'> {
+  async steer(id: string, agent: AgentId): Promise<'adopted' | 'late' | 'missed' | 'unsupported'> {
     const conv = this.conversation;
     const f = conv.followups?.find((g) => g.id === id && g.agent === agent && !g.back);
     const write = f?.work ? this.inboxes.get(f.work)?.write : undefined;
@@ -403,18 +436,19 @@ export class Orchestrator {
     const work = this.find(f.work!);
     // Booked as the CLI takes it in, before any event read after it, so what the run writes from there on shows below
     // the message (P01S04C06). An inbox that doesn't tell when has it booked once the write settles.
-    const take = () => {
+    const take = (late = false) => {
       // Gone meanwhile: taken back with Stop, read after the run, or the chat replaced.
       if (!conv.followups?.includes(f)) return;
       delete f.steering;
       const asked = this.post(f, agent);
       (asked.steered ??= []).push(agent);
+      if (late) (asked.steeredLate ??= []).push(agent);
       if (work) (work.splits ??= []).push({ at: work.parts.length, message: asked.id });
       conv.followups = conv.followups.filter((g) => g !== f);
       tidy(conv);
     };
     const how = await write(ceoTask(f.text, false) + prompts().steerNote, take);
-    if (how === 'adopted') take();
+    if (how === 'adopted' || how === 'late') take(how === 'late');
     else if (conv.followups?.includes(f)) delete f.steering;
     this.deps.onChange();
     return how;
@@ -510,13 +544,15 @@ export class Orchestrator {
     const target = this.find(messageId);
     if (!target?.agent) return;
     const question = this.find(target.replyTo ?? '');
+    // A run the CEO stopped is carried on, not redone as if it had failed (P01S14).
+    const stopped = target.status === 'stopped';
     if (target.kind === 'plan') {
-      // A failed plan: plan (and execute) again — from the CEO's message, or the next iteration after a check.
+      // A failed or stopped plan: plan (and execute) again — from the CEO's message, or the next iteration after a check.
       const goal = this.find(target.goal ?? '') ?? question;
-      if (question?.kind === 'report') return this.continueTeam(question.id, prefs);
+      if (question?.kind === 'report') return this.continueTeam(question.id, prefs, stopped);
       if (!goal) return;
       try {
-        return await this.teamwork(messageText(goal), goal, this.healthy(this.deps.available()), prefs);
+        return await this.teamwork(messageText(goal), goal, this.healthy(this.deps.available()), prefs, undefined, false, stopped);
       } finally {
         this.settle();
       }
@@ -541,14 +577,15 @@ export class Orchestrator {
       return;
     }
     const route = this.deps.router.forAgent(agent, '', ctx, stronger ? bumpTier(current) : current);
-    route.reason = from ? t().reasons.takeover(AGENT_LABELS[from]) : stronger ? t().reasons.stronger : t().reasons.retry;
+    route.reason = from ? t().reasons.takeover(AGENT_LABELS[from]) : stronger ? t().reasons.stronger : stopped ? t().reasons.retryStopped : t().reasons.retry;
     route.domain = domain;
     if (target.route && (target.readAhead || target.kind === 'brainstorm' || target.kind === 'debate' || target.kind === 'review' || target.kind === 'report')) {
       route.autonomy = target.route.autonomy;
     }
     if (target.side) route.autonomy = 'readonly';
     const last = this.conversation.messages.length - 1;
-    const instruction = from && WORK_KINDS.has(target.kind) ? prompts().takeover(AGENT_LABELS[from]) : stronger ? prompts().stronger : prompts().retry;
+    const instruction =
+      from && WORK_KINDS.has(target.kind) ? prompts().takeover(AGENT_LABELS[from]) : stronger ? prompts().stronger : stopped ? prompts().retryStopped : prompts().retry;
     const brief = target.prompt ?? (question ? prompts().taskQuote(messageText(question)) : '');
     const planTask = target.taskId ? question?.plan?.find((t) => t.id === target.taskId) : undefined;
     if (planTask) {
@@ -685,6 +722,8 @@ export class Orchestrator {
     routed?: { placeholder: ChatMessage; route: RouteInfo },
     /** A message sent ahead (P01S04): whoever takes the plan over comes from `team` too. */
     scoped = false,
+    /** Planning again after the CEO stopped the lead (P01S14): the lead is told so. */
+    afterStop = false,
   ): Promise<void> {
     const userIdx = this.conversation.messages.indexOf(user);
     const ctx = { ...this.routeContext(prefs, userIdx), available: team };
@@ -692,7 +731,7 @@ export class Orchestrator {
     if (!lead) return;
 
     const assessed = routed?.route.tier ?? heuristicAssessment(text).tier;
-    const reason = routed ? t().reasons.teamTask(routed.route.reason) : t().reasons.leadPlan;
+    const reason = afterStop ? t().reasons.retryStopped : routed ? t().reasons.teamTask(routed.route.reason) : t().reasons.leadPlan;
     const plan = await this.dispatch({
       route: this.deps.router.finish(
         lead,
@@ -706,7 +745,7 @@ export class Orchestrator {
       iteration: 1,
       contextUntil: userIdx - 1,
       seenAfter: userIdx,
-      task: prompts().lead(text, this.deps.router.roster(ctx)),
+      task: (afterStop ? `${prompts().retryStopped}\n\n` : '') + prompts().lead(text, this.deps.router.roster(ctx)),
       message: routed?.placeholder,
       failover: { prefs, ...(scoped && { exclude: AGENT_IDS.filter((a) => !team.includes(a)) }) },
     });
@@ -717,7 +756,7 @@ export class Orchestrator {
   }
 
   /** "Another iteration" under the lead's check: run the plan it already made, or plan the next step. */
-  async continueTeam(reportId: string, prefs: Prefs): Promise<void> {
+  async continueTeam(reportId: string, prefs: Prefs, afterStop = false): Promise<void> {
     const report = this.find(reportId);
     const goal = this.find(report?.goal ?? '');
     if (!report || !goal) return;
@@ -741,7 +780,12 @@ export class Orchestrator {
       const plan = await this.dispatch({
         route: this.deps.router.finish(
           lead,
-          { ...heuristicAssessment(''), tier: 'standard', domain: 'planning', reason: t().reasons.leadIterationPlan(iteration) },
+          {
+            ...heuristicAssessment(''),
+            tier: 'standard',
+            domain: 'planning',
+            reason: afterStop ? t().reasons.retryStopped : t().reasons.leadIterationPlan(iteration),
+          },
           { ...ctx, autonomy: 'readonly' },
           'system',
         ),
@@ -751,7 +795,7 @@ export class Orchestrator {
         iteration,
         contextUntil: last,
         seenAfter: last,
-        task: prompts().nextPlan(truncate(messageText(goal), 4000), iteration, this.deps.router.roster(ctx)),
+        task: (afterStop ? `${prompts().retryStopped}\n\n` : '') + prompts().nextPlan(truncate(messageText(goal), 4000), iteration, this.deps.router.roster(ctx)),
         failover: { prefs },
       });
       const tasks = this.takePlan(plan, this.stillIn(ctx));
@@ -1115,6 +1159,9 @@ export class Orchestrator {
       this.controllers.delete(ac);
       this.inboxes.delete(msg.id);
       for (const p of msg.parts) if (p.type === 'tool' && p.status === 'running') p.status = msg.status === 'done' ? 'ok' : 'error';
+      // Stopping ends the process and its background tasks with it; a process gone without a word leaves them unknown.
+      for (const t of msg.background ?? []) if (t.status === 'running') t.status = msg.status === 'stopped' ? 'stopped' : 'unknown';
+      delete msg.turnEnded;
       msg.endedAt = Date.now();
       conv.updatedAt = Date.now();
       this.deps.onChange();
@@ -1296,14 +1343,24 @@ export class Orchestrator {
       }
       case 'tool':
         if (!msg.parts.some((p) => p.type === 'tool' && p.id === ev.id)) {
-          msg.parts.push({ type: 'tool', id: ev.id, name: ev.name, detail: ev.detail, status: 'running' });
+          msg.parts.push({ type: 'tool', id: ev.id, name: ev.name, detail: ev.detail, status: 'running', startedAt: Date.now() });
         }
         break;
       case 'tool_done': {
         const part = msg.parts.find((p): p is ToolPart => p.type === 'tool' && p.id === ev.id);
-        if (part) part.status = ev.ok ? 'ok' : 'error';
+        if (part) {
+          part.status = ev.ok ? 'ok' : 'error';
+          part.endedAt ??= Date.now();
+        }
         break;
       }
+      case 'background':
+        mergeBackground(msg, ev);
+        break;
+      case 'turn':
+        if (ev.ended) msg.turnEnded = true;
+        else delete msg.turnEnded;
+        break;
       case 'usage':
         msg.usage = ev.usage;
         break;

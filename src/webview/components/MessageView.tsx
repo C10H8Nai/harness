@@ -3,6 +3,7 @@ import { stripPlanBlock } from '../../core/plan';
 import {
   AGENT_LABELS,
   type AgentId,
+  type BackgroundTask,
   type ChatMessage,
   type MessageKind,
   type Part,
@@ -71,7 +72,9 @@ function UserMessage({ message }: { message: ChatMessage }) {
       <div className="bubble">
         <Markdown text={messageText(message)} />
       </div>
-      {message.steered?.length ? <div className="msg-steered">{t().composer.steered}</div> : null}
+      {message.steered?.length ? (
+        <div className="msg-steered">{message.steeredLate?.length ? t().composer.steeredLate : t().composer.steered}</div>
+      ) : null}
     </div>
   );
 }
@@ -98,6 +101,9 @@ function AgentMessage({ message: m, busy, canReview, outOfQuota, piece }: Props)
     (whole
       ? !text && !m.parts.some((p) => p.type === 'tool' && p.status === 'running')
       : !own.some((p) => (p.type === 'text' ? p.text.trim() : p.status === 'running')));
+  // The turn is over but background tasks still run: the agent waits for them, it isn't thinking (P01S14).
+  const backgroundRunning = (m.background ?? []).filter((x) => x.status === 'running').length;
+  const awaitingBackground = m.status === 'streaming' && !!m.turnEnded && backgroundRunning > 0;
 
   return (
     <div className={cx('msg', 'agent', agent && `agent-${agent}`, m.kind === 'synthesis' && 'synthesis', m.status === 'error' && 'failed')}>
@@ -116,7 +122,8 @@ function AgentMessage({ message: m, busy, canReview, outOfQuota, piece }: Props)
         {head && m.route && (m.route.via === 'llm' || m.route.via === 'heuristic') && <RouteReason route={m.route} />}
 
         <div className={cx('msg-content', collapsible && !expanded && 'collapsed')}>
-          <Parts parts={parts} live={live && tail} />
+          {/* The turn over and only background tasks left (P01S14): its tools show as done, none is still going. */}
+          <Parts parts={parts} live={live && tail && !m.turnEnded} />
         </div>
         {tail && isPlan && live && raw.includes('```team-') && (
           <div className="thinking">
@@ -138,7 +145,9 @@ function AgentMessage({ message: m, busy, canReview, outOfQuota, piece }: Props)
           </button>
         )}
 
-        {tail && waiting && (
+        {tail && m.background?.length ? <BackgroundTasks tasks={m.background} /> : null}
+        {tail && awaitingBackground && <div className="bg-waiting">{s.backgroundRunning(backgroundRunning)}</div>}
+        {tail && waiting && !awaitingBackground && (
           <div className="thinking">
             {s.thinking}<span className="dots" />
           </div>
@@ -222,9 +231,16 @@ function ToolGroup({ tools, live }: { tools: ToolPart[]; live: boolean }) {
         <i className={cx('codicon', open ? 'codicon-chevron-down' : 'codicon-chevron-right')} />
         {current ? (
           <>
-            <i className="codicon codicon-loading codicon-modifier-spin" />
+            {/* Only a tool still running spins (P01S14). */}
+            <i
+              className={cx(
+                'codicon',
+                current.status === 'running' ? 'codicon-loading codicon-modifier-spin' : current.status === 'ok' ? 'codicon-check' : 'codicon-error',
+              )}
+            />
             <span className="tool-name">{current.name}</span>
             {current.detail && <span className="tool-detail">{current.detail}</span>}
+            <ToolElapsed tool={current} />
           </>
         ) : (
           <span>
@@ -247,6 +263,7 @@ function ToolGroup({ tools, live }: { tools: ToolPart[]; live: boolean }) {
                 ) : (
                   <span className="tool-detail">{t.detail}</span>
                 ))}
+              <ToolElapsed tool={t} />
               <i
                 className={cx(
                   'codicon',
@@ -380,6 +397,53 @@ function CopyButton({ text }: { text: string }) {
       <i className={cx('codicon', done ? 'codicon-check' : 'codicon-copy')} />
     </button>
   );
+}
+
+/** How long a tool has run, counting while it runs and fixed once it ends (P01S14). */
+function ToolElapsed({ tool }: { tool: ToolPart }) {
+  const running = tool.status === 'running' && !tool.endedAt;
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
+  // A tool cut off with its run (no end of its own) has no time to show.
+  const end = tool.endedAt ?? (running ? now : undefined);
+  if (!tool.startedAt || end === undefined) return null;
+  return <span className="tool-elapsed">{formatDuration(end - tool.startedAt)}</span>;
+}
+
+const BACKGROUND_ICONS: Record<BackgroundTask['status'], string> = {
+  running: 'codicon-loading codicon-modifier-spin',
+  completed: 'codicon-check',
+  failed: 'codicon-error',
+  stopped: 'codicon-debug-stop',
+  unknown: 'codicon-question',
+};
+
+/** The tasks a run left in the background (P01S14): what each is, when it began and how it ended. */
+function BackgroundTasks({ tasks }: { tasks: BackgroundTask[] }) {
+  const s = t().message;
+  return (
+    <div className="bg-tasks" aria-label={s.background}>
+      {tasks.map((x) => (
+        <div key={x.id} className={cx('bg-task', x.status)} data-id={x.id} data-status={x.status}>
+          <i className={cx('codicon', BACKGROUND_ICONS[x.status])} />
+          <span className="bg-desc">{x.description ?? x.id}</span>
+          <span className="bg-id">{x.id}</span>
+          <span className="bg-started">{clock(x.startedAt)}</span>
+          <span className="bg-status">{s.backgroundStatus[x.status]}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Local time of day, HH:MM:SS. */
+function clock(ms: number): string {
+  const d = new Date(ms);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':');
 }
 
 function Elapsed({ since }: { since: number }) {

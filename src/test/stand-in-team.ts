@@ -68,7 +68,7 @@ export function team(
             req.inbox.write = (text, taken) => {
               run.steered.push(text);
               if (steer !== 'adopted') return new Promise((r) => missed.push(() => r('missed')));
-              taken?.();
+              taken?.(false);
               if (opts.echo?.[id]) onEvent({ kind: 'text', delta: opts.echo[id]! });
               return Promise.resolve('adopted');
             };

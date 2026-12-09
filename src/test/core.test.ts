@@ -8,11 +8,12 @@ import { ClaudeAdapter, parseClaudeLimits, parseClaudeUsage } from '../core/agen
 import { CodexAdapter, parseCodexModels, parseCodexRateLimits } from '../core/agents/codex';
 import { GeminiAdapter, agyError, outsideDirs, parseAgyModels } from '../core/agents/gemini';
 import { resolveLocale, setLocale, t } from '../i18n';
-import { discussionTier, handoffMentions, parseMentions, teamBrief } from '../core/orchestrator';
+import { Orchestrator, discussionTier, handoffMentions, mergeBackground, parseMentions, teamBrief } from '../core/orchestrator';
 import { parsePlan, parseStatus, stripPlanBlock } from '../core/plan';
 import { exhaustedUntil, quotaError } from '../core/quota';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
-import type { AgentEvent, AgentId, AgentLimits, Autonomy, RunInbox } from '../core/types';
+import type { AgentAdapter, AgentEvent, AgentId, AgentLimits, Autonomy, ChatMessage, RunInbox, RunRequest, ToolPart } from '../core/types';
+import { prompts } from '../core/prompts';
 
 const pkg = require('../../package.json');
 const props = pkg.contributes.configuration.properties;
@@ -454,4 +455,264 @@ test('gemini (agy) adapter: read-only runs may read the files outside the worksp
   assert.match(runs[1], new RegExp(`--add-dir ${out}`), 'the conversation remembers the folders');
   await run(prompt, 'auto');
   assert.doesNotMatch(runs[2], /--add-dir/, 'the sandbox stays as it is');
+});
+
+test('claude adapter (P01S14): the turns background tasks wake after the result show, once each; commands tell what they do', async () => {
+  // Recorded: a foreground command, tasks A and B sent to the background, the turn's result; B fails and wakes a turn,
+  // A completes and wakes another. The run takes messages mid-turn, as every chat run does.
+  const events: AgentEvent[] = [];
+  const out = await new ClaudeAdapter(() => fakeCli('claude-background.jsonl')).run(
+    { prompt: 'x', cwd: tmpdir(), autonomy: 'readonly', inbox: {} },
+    (e) => events.push(e),
+    new AbortController().signal,
+  );
+  assert.ok(out.ok, out.error);
+  const said = events.flatMap((e) => (e.kind === 'text' ? [e.delta] : [])).join('');
+  for (const words of ['等待两个后台任务完成。', 'Task A is still running', 'Task A completed with exit code 0']) {
+    assert.equal(said.split(words).length, 2, `once: ${words}`);
+  }
+  assert.equal(out.text, 'Task A completed with exit code 0 (printed `A-done`), and Task B failed with exit code 3.', 'the last turn decides');
+  assert.deepEqual(
+    events.flatMap((e) => (e.kind === 'tool' ? [e.detail] : [])),
+    ['Print start', 'Task A', 'Task B'],
+    'a command shows its description',
+  );
+  assert.deepEqual(
+    events.flatMap((e) => (e.kind === 'turn' ? [e.ended] : [])),
+    [true, false, true, false, true],
+    'each result ends a turn; a woken turn begins',
+  );
+  const run = { background: [] } as unknown as ChatMessage;
+  for (const e of events) if (e.kind === 'background') mergeBackground(run, e);
+  assert.deepEqual(
+    run.background!.map((x) => [x.id, x.description, x.status, !!x.toolId]),
+    [
+      ['b2ph0tz5w', 'Task A', 'completed', true],
+      ['bc0bjh19u', 'Task B', 'failed', true],
+    ],
+  );
+  assert.equal(out.usage?.output, 541 + 122 + 36, "every turn's tokens");
+});
+
+test('claude adapter (P01S14): a message waiting when the turn ends is read by the next turn while background tasks run, as read late', async () => {
+  // The stand-in ends its turn right after the message arrives, takes it in afterwards (background work keeps it going),
+  // then is woken by the task's end. Ending the process at the result would have ended the task too.
+  const dir = mkdtempSync(join(tmpdir(), 'harness-bg-steer-'));
+  const bin = join(dir, 'cli');
+  const line = (o: object) => JSON.stringify(o);
+  const text = (t: string) => line({ type: 'assistant', message: { id: `m-${t}`, content: [{ type: 'text', text: t }] } });
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env node
+const out = (...l) => console.log(l.join('\\n'));
+let n = 0;
+require('node:readline').createInterface({ input: process.stdin }).on('line', (l) => {
+  n++;
+  if (n === 1) {
+    out(${JSON.stringify(line({ type: 'system', subtype: 'init', session_id: 'S1' }))},
+      ${JSON.stringify(line({ type: 'system', subtype: 'task_started', task_id: 'X', tool_use_id: 'tx', description: 'Tests', is_backgrounded: true }))},
+      ${JSON.stringify(text('Tests started.'))});
+  }
+  if (n === 2) {
+    const steer = JSON.parse(l).message;
+    out(${JSON.stringify(line({ type: 'result', subtype: 'success', result: 'Tests started.' }))});
+    setTimeout(() => {
+      out(JSON.stringify({ type: 'user', message: steer, isReplay: true }), ${JSON.stringify(text('Noted the change.'))},
+        ${JSON.stringify(line({ type: 'result', subtype: 'success', result: 'Noted the change.' }))},
+        ${JSON.stringify(line({ type: 'system', subtype: 'task_notification', task_id: 'X', status: 'completed' }))},
+        ${JSON.stringify(line({ type: 'system', subtype: 'init', session_id: 'S1' }))}, ${JSON.stringify(text('Tests passed.'))},
+        ${JSON.stringify(line({ type: 'result', subtype: 'success', result: 'Tests passed.' }))});
+      process.exit(0);
+    }, 300);
+  }
+});
+`,
+  );
+  chmodSync(bin, 0o755);
+  if (process.platform === 'win32') writeFileSync(`${bin}.cmd`, '@node "%~dp0cli" %*\r\n');
+  const box: RunInbox = {};
+  const events: AgentEvent[] = [];
+  const run = new ClaudeAdapter(() => bin).run({ prompt: 'run the tests', cwd: dir, autonomy: 'full', inbox: box }, (e) => events.push(e), new AbortController().signal);
+  while (!events.some((e) => e.kind === 'background')) await new Promise((r) => setTimeout(r, 10));
+  const takes: boolean[] = [];
+  const how = box.write!('Also run the slow ones.', (late) => takes.push(late));
+  const out = await run;
+  assert.equal(await how, 'late', 'read once, by this run, but not in the turn it was written into');
+  assert.deepEqual(takes, [true]);
+  assert.equal(events.flatMap((e) => (e.kind === 'text' ? [e.delta] : [])).join(' '), 'Tests started. Noted the change. Tests passed.');
+  assert.ok(out.ok, out.error);
+  assert.equal(out.text, 'Tests passed.');
+});
+
+test('claude adapter (P01S14): a turn a background task woke that breaks off before its own result fails the run', async () => {
+  // The recorded run cut off in the turn task B's failure woke: the first turn's result is not the run's.
+  const dir = mkdtempSync(join(tmpdir(), 'harness-bg-cut-'));
+  const bin = join(dir, 'cli');
+  const fixture = join(__dirname, '../src/test/fixtures/claude-background.jsonl');
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env node
+require('node:readline').createInterface({ input: process.stdin }).once('line', () => {
+  const lines = require('node:fs').readFileSync(${JSON.stringify(fixture)}, 'utf8').split('\\n').slice(0, 85);
+  process.stdout.write(lines.join('\\n') + '\\n', () => process.exit(1));
+});
+`,
+  );
+  chmodSync(bin, 0o755);
+  if (process.platform === 'win32') writeFileSync(`${bin}.cmd`, '@node "%~dp0cli" %*\r\n');
+  const events: AgentEvent[] = [];
+  const out = await new ClaudeAdapter(() => bin).run({ prompt: 'x', cwd: dir, autonomy: 'readonly', inbox: {} }, (e) => events.push(e), new AbortController().signal);
+  assert.match(events.flatMap((e) => (e.kind === 'text' ? [e.delta] : [])).join(''), /Task B failed/, 'the woken turn began');
+  assert.equal(out.ok, false);
+  assert.equal(out.error, t().cli.exited('claude', 1));
+});
+
+test('background tasks (P01S14): counted while they run, each end kept once; tool times; unknown after a reload; a retry after a stop carries on', async () => {
+  let next!: () => void;
+  const step = () => new Promise<void>((r) => (next = r));
+  const asked: RunRequest[] = [];
+  // Set by the last parts of this test: how the runs from there on go.
+  let then: ((req: RunRequest, signal: AbortSignal) => Promise<object>) | undefined;
+  let members: AgentId[] = ['claude'];
+  const claude = {
+    id: 'claude',
+    detect: async () => ({ id: 'claude', installed: true }),
+    async run(req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal) {
+      asked.push(req);
+      onEvent({ kind: 'session', id: 'S1' });
+      if (then) return then(req, signal);
+      if (asked.length > 1) {
+        // Later runs fail at once, or send a task to the background and wait until stopped; a retry just answers.
+        if (/fail/.test(req.prompt)) return { ok: false, text: '', error: 'boom', sessionId: 'S1' };
+        if (req.prompt.includes(prompts().retryStopped)) return { ok: true, text: 'Carried on.', sessionId: 'S1' };
+        onEvent({ kind: 'background', id: 'C', description: 'Task C', status: 'running' });
+        await new Promise<void>((r) => signal.addEventListener('abort', () => r()));
+        return { ok: false, text: '', sessionId: 'S1' };
+      }
+      onEvent({ kind: 'tool', id: 't1', name: 'PowerShell', detail: 'Run the tests' });
+      await step();
+      onEvent({ kind: 'tool_done', id: 't1', ok: true });
+      onEvent({ kind: 'background', id: 'A', description: 'Task A', status: 'running', toolId: 'ta' });
+      onEvent({ kind: 'background', id: 'B', description: 'Task B', status: 'running', toolId: 'tb' });
+      onEvent({ kind: 'turn', ended: true });
+      await step();
+      onEvent({ kind: 'background', id: 'B', status: 'failed' });
+      await step();
+      // A repeated notice and a late start don't undo how B ended.
+      onEvent({ kind: 'background', id: 'B', status: 'failed' });
+      onEvent({ kind: 'background', id: 'B', description: 'late', status: 'running' });
+      onEvent({ kind: 'background', id: 'A', status: 'completed' });
+      onEvent({ kind: 'turn', ended: false });
+      onEvent({ kind: 'text', delta: 'A completed, B failed.' });
+      return { ok: true, text: '', sessionId: 'S1' };
+    },
+  } as unknown as AgentAdapter;
+  const adapters = { claude, codex: claude, gemini: claude } as Record<AgentId, AgentAdapter>;
+  const orch = new Orchestrator({
+    adapters,
+    router: new Router(() => ({ classifier: 'heuristic', affinity: {}, models: {}, strengths: {} }), adapters, () => tmpdir()),
+    log: { info: () => {}, error: () => {} },
+    cwd: () => tmpdir(),
+    available: () => members,
+    limits: () => ({}),
+    onLimits: () => {},
+    onExhausted: () => {},
+    onRunEnd: () => {},
+    onChange: () => {},
+    onSettled: () => {},
+    maxIterations: () => 1,
+    hasQueued: () => false,
+    maxHandoffs: () => 0,
+  });
+  const prefs = { mode: 'auto', profile: 'balanced', autonomy: 'readonly', autopilot: false } as const;
+  const until = async (ok: () => boolean) => {
+    for (let i = 0; i < 300 && !ok(); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(ok());
+  };
+  const runs = () => orch.conversation.messages.filter((m) => m.agent === 'claude');
+  const tool = () => runs()[0].parts.find((p): p is ToolPart => p.type === 'tool')!;
+
+  const first = orch.send('@claude run the tests', prefs);
+  await until(() => !!runs()[0]?.parts.length);
+  assert.deepEqual([tool().status, typeof tool().startedAt, tool().endedAt], ['running', 'number', undefined], 'a tool running has a start');
+  next();
+  await until(() => !!runs()[0].turnEnded);
+  assert.ok(tool().endedAt! >= tool().startedAt!, 'and an end once done');
+  assert.deepEqual(orch.backgroundRunning(), { claude: 2 });
+  const saved = structuredClone(orch.conversation);
+  next();
+  await until(() => orch.backgroundRunning().claude === 1);
+  next();
+  await first;
+  const done = runs()[0];
+  assert.deepEqual(orch.backgroundRunning(), {});
+  assert.deepEqual(done.background!.map((x) => [x.id, x.description, x.status]), [
+    ['A', 'Task A', 'completed'],
+    ['B', 'Task B', 'failed'],
+  ]);
+  assert.deepEqual([done.status, done.turnEnded], ['done', undefined]);
+
+  // Reopened from a save made while both ran: their process is gone with the window.
+  orch.load(saved);
+  assert.deepEqual(runs()[0].background!.map((x) => x.status), ['unknown', 'unknown']);
+  assert.deepEqual([orch.backgroundRunning(), runs()[0].turnEnded], [{}, undefined]);
+
+  // Stopped while a task runs: the task ends with the process; the retry carries the work on.
+  const second = orch.send('@claude start the slow tests', prefs);
+  await until(() => orch.backgroundRunning().claude === 1);
+  orch.stop();
+  await second;
+  const stopped = runs().at(-1)!;
+  assert.deepEqual([stopped.status, stopped.background![0].status], ['stopped', 'stopped']);
+  await orch.rerun(stopped.id, prefs, false);
+  const retry = runs().at(-1)!;
+  assert.equal(retry.route?.reason, t().reasons.retryStopped);
+  assert.ok(asked.at(-1)!.prompt.includes(prompts().retryStopped), 'the agent is told it was stopped, not that it failed');
+  // A failed run is retried as before.
+  await orch.send('@claude fail now', prefs);
+  const failed = runs().at(-1)!;
+  assert.equal(failed.status, 'error');
+  await orch.rerun(failed.id, prefs, false);
+  assert.equal(runs().at(-1)!.route?.reason, t().reasons.retry);
+  assert.ok(asked.at(-1)!.prompt.includes(prompts().retry));
+
+  // Sent ahead and read only in a later turn (background work kept the process going): it joins the chat once, marked
+  // as read late, and isn't read again after the run.
+  then = (req) =>
+    new Promise((done) => {
+      req.inbox!.write = async (_text, taken) => {
+        taken?.(true);
+        done({ ok: true, text: 'Read it.', sessionId: 'S1' });
+        return 'late';
+      };
+    });
+  const long = orch.send('@claude run the long job', prefs);
+  await until(() => !!asked.at(-1)!.inbox?.write);
+  const ran = asked.length;
+  assert.ok(orch.hang('late-1', 'Also the slow ones.', 'claude', Date.now()));
+  assert.equal(await orch.steer('late-1', 'claude'), 'late');
+  await long;
+  const read = orch.conversation.messages.filter((m) => m.role === 'user' && m.parts.some((p) => p.type === 'text' && p.text === 'Also the slow ones.'));
+  assert.deepEqual(read.map((m) => [m.steered, m.steeredLate]), [[['claude'], ['claude']]]);
+  assert.deepEqual([orch.conversation.followups, asked.length], [undefined, ran], 'not read again after the run');
+
+  // A lead stopped while planning: the plan is made again, the lead told it was stopped.
+  members = ['claude', 'codex'];
+  const team = { ...prefs, mode: 'team' } as const;
+  let plans = 0;
+  then = (_req, signal) =>
+    plans++
+      ? Promise.resolve({ ok: true, text: 'Planned again.', sessionId: 'S1' })
+      : new Promise((done) => signal.addEventListener('abort', () => done({ ok: false, text: '', sessionId: 'S1' })));
+  const planned = asked.length;
+  const goal = orch.send('plan the release', team);
+  await until(() => asked.length > planned);
+  orch.stop();
+  await goal;
+  const plan = orch.conversation.messages.at(-1)!;
+  assert.deepEqual([plan.kind, plan.status], ['plan', 'stopped']);
+  await orch.rerun(plan.id, team, false);
+  const again = orch.conversation.messages.filter((m) => m.kind === 'plan').at(-1)!;
+  assert.equal(again.route?.reason, t().reasons.retryStopped);
+  assert.ok(asked.at(-1)!.prompt.includes(prompts().retryStopped), 'the lead is told it was stopped');
 });

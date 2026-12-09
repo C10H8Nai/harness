@@ -928,6 +928,79 @@ textarea:focus-visible {
   margin-left: auto;
 }
 
+/* P01S14: how long a tool has run, then took. */
+.tool-elapsed {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tool-summary .tool-elapsed {
+  margin-left: auto;
+}
+
+.tool .tool-elapsed + .tool-status {
+  margin-left: 6px;
+}
+
+/* P01S14: the tasks a run left in the background, and the wait for them. */
+.bg-tasks {
+  margin: 4px 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 12px;
+}
+
+.bg-task {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 1px 0;
+}
+
+.bg-desc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bg-id,
+.bg-started,
+.bg-status {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bg-id {
+  font-family: var(--mono);
+}
+
+.bg-task.completed .codicon {
+  color: var(--ok);
+}
+
+.bg-task.failed .codicon {
+  color: var(--bad);
+}
+
+.bg-task.stopped .codicon,
+.bg-task.unknown .codicon {
+  color: var(--muted);
+}
+
+.bg-waiting {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 4px;
+}
+
 .tool.ok .tool-status {
   color: var(--ok);
 }
