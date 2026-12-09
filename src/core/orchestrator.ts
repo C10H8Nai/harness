@@ -638,8 +638,8 @@ export class Orchestrator {
         this.settle();
       }
     }
-    // A run the CEO stopped is carried on, not redone as if it had failed (P01S14).
-    const stopped = target.status === 'stopped';
+    // A run the CEO stopped, or a crash cut off (P01S13), is carried on, not redone as if it had failed (P01S14).
+    const stopped = retryAfter(target);
     if (target.kind === 'plan') {
       // A failed or stopped plan: plan (and execute) again — from the CEO's message, or the next iteration after a check.
       const goal = this.find(target.goal ?? '') ?? question;
@@ -676,14 +676,14 @@ export class Orchestrator {
       return;
     }
     const route = this.deps.router.forAgent(agent, '', ctx, stronger ? bumpTier(current) : current);
-    route.reason = from ? t().reasons.takeover(agentName(from)) : stronger ? t().reasons.stronger : stopped ? t().reasons.retryStopped : t().reasons.retry;
+    route.reason = from ? t().reasons.takeover(agentName(from)) : stronger ? t().reasons.stronger : stopped ? t().reasons[stopped] : t().reasons.retry;
     route.domain = domain;
     // Discussions follow the current setting: lowering it applies to reruns of earlier answers too.
     if (target.kind === 'brainstorm' || target.kind === 'debate') route.autonomy = this.discussionAutonomy();
     else if (target.route && (target.readAhead || target.kind === 'review' || target.kind === 'report')) route.autonomy = target.route.autonomy;
     if (target.side) route.autonomy = 'readonly';
     const last = this.conversation.messages.length - 1;
-    const instruction = from && WORK_KINDS.has(target.kind) ? prompts().takeover(agentName(from)) : stronger ? prompts().stronger : stopped ? prompts().retryStopped : prompts().retry;
+    const instruction = from && WORK_KINDS.has(target.kind) ? prompts().takeover(agentName(from)) : stronger ? prompts().stronger : stopped ? prompts()[stopped] : prompts().retry;
     // A review is redone as a review: of the same answer, by whoever runs it now.
     const reviewed = target.kind === 'review' && question?.agent ? question : undefined;
     const brief = reviewed
@@ -840,8 +840,8 @@ export class Orchestrator {
     scoped = false,
     /** The agents the CEO's message named, when they make up the team. */
     named?: AgentId[],
-    /** Planning again after the CEO stopped the lead (P01S14): the lead is told so. */
-    afterStop = false,
+    /** Planning again after the CEO stopped the lead (P01S14), or a crash cut it off: the lead is told so. */
+    afterStop?: RetryAfter,
   ): Promise<void> {
     const userIdx = this.conversation.messages.indexOf(user);
     // A team the CEO named only of members that wait to be named may be led by one of them.
@@ -858,7 +858,7 @@ export class Orchestrator {
     if (!lead) return;
 
     const assessed = routed?.route.tier ?? heuristicAssessment(text).tier;
-    const reason = afterStop ? t().reasons.retryStopped : routed ? t().reasons.teamTask(routed.route.reason) : t().reasons.leadPlan;
+    const reason = afterStop ? t().reasons[afterStop] : routed ? t().reasons.teamTask(routed.route.reason) : t().reasons.leadPlan;
     const plan = await this.dispatch({
       route: this.deps.router.finish(
         lead,
@@ -872,7 +872,7 @@ export class Orchestrator {
       iteration: 1,
       contextUntil: userIdx - 1,
       seenAfter: userIdx,
-      task: (afterStop ? `${prompts().retryStopped}\n\n` : '') + prompts().lead(text, this.deps.router.roster(ctx)),
+      task: (afterStop ? `${prompts()[afterStop]}\n\n` : '') + prompts().lead(text, this.deps.router.roster(ctx)),
       message: routed?.placeholder,
       ...(picked ? { picked: true } : { failover: { prefs, ...(scoped && { exclude: AGENT_IDS.filter((a) => !team.includes(a)) }) } }),
     });
@@ -883,7 +883,7 @@ export class Orchestrator {
   }
 
   /** "Another iteration" under the lead's check: run the plan it already made, or plan the next step. */
-  async continueTeam(reportId: string, prefs: Prefs, afterStop = false): Promise<void> {
+  async continueTeam(reportId: string, prefs: Prefs, afterStop?: RetryAfter): Promise<void> {
     const report = this.find(reportId);
     const goal = this.find(report?.goal ?? '');
     if (!report || !goal) return;
@@ -914,7 +914,7 @@ export class Orchestrator {
             ...heuristicAssessment(''),
             tier: 'standard',
             domain: 'planning',
-            reason: afterStop ? t().reasons.retryStopped : t().reasons.leadIterationPlan(iteration),
+            reason: afterStop ? t().reasons[afterStop] : t().reasons.leadIterationPlan(iteration),
           },
           { ...ctx, autonomy: 'readonly' },
           'system',
@@ -925,7 +925,7 @@ export class Orchestrator {
         iteration,
         contextUntil: last,
         seenAfter: last,
-        task: (afterStop ? `${prompts().retryStopped}\n\n` : '') + prompts().nextPlan(truncate(messageText(goal), 4000), iteration, this.deps.router.roster(ctx)),
+        task: (afterStop ? `${prompts()[afterStop]}\n\n` : '') + prompts().nextPlan(truncate(messageText(goal), 4000), iteration, this.deps.router.roster(ctx)),
         ...(picked ? { picked: true } : { failover: { prefs } }),
       });
       const tasks = this.takePlan(plan, this.stillIn(ctx));
@@ -1760,6 +1760,14 @@ export class Orchestrator {
     this.deps.onChange();
     this.deps.onSettled(this.conversation);
   }
+}
+
+/** How a stopped run is run again (P01S14): after the CEO's Stop, or after a crash or a reload cut it off (P01S13). */
+type RetryAfter = 'retryStopped' | 'retryInterrupted';
+
+function retryAfter(msg: ChatMessage): RetryAfter | undefined {
+  if (msg.status !== 'stopped') return undefined;
+  return msg.interrupted ? 'retryInterrupted' : 'retryStopped';
 }
 
 function finishRunSuggestion(msg: ChatMessage): void {

@@ -199,6 +199,7 @@ export const zhTW: Strings = {
     followup: '引導',
     readAfterStep: '做完這一步就讀',
     steered: '已送入本輪',
+    steeredLate: '下一輪已讀',
     readAfterTurn: '做完這一輪就讀',
     aheadRouting: '正在決定由誰回答…',
     retract: '收回',
@@ -270,6 +271,9 @@ export const zhTW: Strings = {
     error: '錯誤',
     stopped: '已停止',
     interrupted: '已中斷',
+    background: '背景工作',
+    backgroundRunning: (n) => `背景工作 ${n} 個執行中`,
+    backgroundStatus: { running: '執行中', completed: '完成', failed: '失敗', stopped: '已停止', unknown: '狀態未確認' },
     route: {
       defaultModel: '預設',
       model: '模型',
@@ -354,6 +358,8 @@ export const zhTW: Strings = {
       return `${zhUser('r')}要求加強重做`;
     },
     retry: '發生錯誤後重試',
+    retryStopped: '停止後重試',
+    retryInterrupted: '中斷後重試',
     takeover: (from) => `接替額度用完的 ${from}`,
     debate: '討論回合',
     brainstorm: '腦力激盪',

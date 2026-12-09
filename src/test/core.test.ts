@@ -1511,4 +1511,13 @@ test('background tasks (P01S14): counted while they run, each end kept once; too
   const again = orch.conversation.messages.filter((m) => m.kind === 'plan').at(-1)!;
   assert.equal(again.route?.reason, t().reasons.retryStopped);
   assert.ok(asked.at(-1)!.prompt.includes(prompts().retryStopped), 'the lead is told it was stopped');
+
+  // Runs a crash cut off, as load() leaves them (P01S13): retried as interrupted, the plan as well.
+  for (const cut of [plan, stopped]) {
+    cut.interrupted = true;
+    await orch.rerun(cut.id, cut === plan ? team : prefs, false);
+    const retried = orch.conversation.messages.filter((m) => m.agent && m.status === 'done').at(-1)!;
+    assert.equal(retried.route?.reason, t().reasons.retryInterrupted);
+    assert.ok(asked.at(-1)!.prompt.includes(prompts().retryInterrupted), 'told it was cut off, not stopped');
+  }
 });

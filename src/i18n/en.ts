@@ -366,6 +366,8 @@ export const en = {
     },
     retry: 'retry after an error',
     retryStopped: 'retry after a stop',
+    /** A run cut off by a crash or a reload (P01S13), run again. */
+    retryInterrupted: 'retry after an interruption',
     takeover: (from: string) => `instead of ${from}, who ran out of quota`,
     debate: 'discussion round',
     brainstorm: 'brainstorm',

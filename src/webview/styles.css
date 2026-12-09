@@ -257,6 +257,21 @@ textarea:focus-visible {
   font-weight: 600;
 }
 
+/* P01S14: the background tasks a member still has running, counted on its capsule. */
+.agent-card .bg-count {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-card .bg-count .codicon {
+  font-size: 11px;
+}
+
 .agent-card-status {
   min-width: 0;
   color: var(--muted);

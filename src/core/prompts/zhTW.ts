@@ -105,6 +105,10 @@ export const zhTW: Prompts = {
     return `${ceo('r')}請你更仔細、更深入地重做這個任務（你現在用的是更強的模型與更多的思考）。`;
   },
   retry: '上一次嘗試因錯誤而失敗。請重新執行這個任務。',
+  get retryStopped() {
+    return `上一次在完成前被${ceo('lr')}停止。請接著完成這個任務。`;
+  },
+  retryInterrupted: '上一次因視窗關閉或當機而中斷。請接著完成這個任務。',
   takeover: (from) =>
     `${from} 開始了這個任務，但訂閱額度用完了。它可能已經做了一部分：先確認目前狀態（git status／git diff、相關檔案），再把任務完成。`,
   taskQuote: (task) => `任務：\n"""\n${task}\n"""`,

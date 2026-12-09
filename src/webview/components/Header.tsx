@@ -183,6 +183,13 @@ function AgentPill({ agent, pinned, effort, levels, context, open, onOpen, onPin
         ) : (
           <QuotaRing limits={agent.limits} out={!!until} />
         )}
+        {/* Its runs' background tasks still going in this chat (P01S14): the count stays on the capsule, the tooltip says what it is. */}
+        {!off && agent.background ? (
+          <span className="bg-count">
+            <i className="codicon codicon-server-process" />
+            {agent.background}
+          </span>
+        ) : null}
       </button>
       {open && <AgentMenu agent={agent} pinned={pinned} effort={effort} levels={levels} context={context} until={until} onPin={onPin} onEffort={onEffort} onLooks={onLooks} onClose={() => onOpen(false)} />}
     </div>

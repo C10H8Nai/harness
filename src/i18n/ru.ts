@@ -356,6 +356,7 @@ export const ru: Strings = {
     },
     retry: 'повтор после ошибки',
     retryStopped: 'повтор после остановки',
+    retryInterrupted: 'повтор после прерывания',
     takeover: (from) => `вместо ${from}: у него кончился лимит`,
     debate: 'раунд обсуждения',
     brainstorm: 'брейншторм',
