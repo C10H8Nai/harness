@@ -205,6 +205,8 @@ export interface ChatMessage {
   error?: string;
   /** The run failed because the agent's subscription quota is spent. */
   outOfQuota?: boolean;
+  /** Stopped because the window went away (a crash, a reload) while it ran, not by the CEO (P01S13). */
+  interrupted?: boolean;
   createdAt: number;
   endedAt?: number;
 }

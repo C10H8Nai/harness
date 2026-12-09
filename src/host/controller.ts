@@ -89,6 +89,7 @@ export class Controller implements vscode.Disposable {
       },
       onChange: () => this.scheduleEmit(),
       onSettled: (conv) => this.onSettled(conv),
+      onCheckpoint: (conv) => void this.store.save(conv),
       maxIterations: () => vscode.workspace.getConfiguration('harness').get<number>('team.maxIterations', 5),
       maxHandoffs: () => vscode.workspace.getConfiguration('harness').get<number>('team.maxHandoffs', 6),
       hasQueued: () => this.queue.length > 0,
@@ -398,7 +399,8 @@ export class Controller implements vscode.Disposable {
   }
 
   dispose(): void {
-    this.orch.stop();
+    // The window goes away: runs still going are saved as interrupted, not as stopped by the CEO (P01S13).
+    this.orch.stop(true);
     clearTimeout(this.emitTimer);
     clearTimeout(this.saveTimer);
     clearInterval(this.pollTimer);
