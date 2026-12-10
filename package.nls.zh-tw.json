@@ -11,6 +11,7 @@
   "command.telegramConnect": "連接 Telegram",
   "command.telegramDisconnect": "中斷 Telegram 連線",
   "command.addMember": "新增成員",
+  "command.copyLink": "複製連結",
   "config.language.auto": "跟隨 VS Code 的顯示語言（俄文用俄文，繁體中文用繁體中文，其餘用英文）。",
   "config.language.en": "English",
   "config.language.ru": "Русский",
