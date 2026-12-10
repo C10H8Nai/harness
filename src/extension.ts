@@ -27,6 +27,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('harness.showLog', () => log.show()),
     vscode.commands.registerCommand('harness.telegram.connect', () => c.telegram.connect()),
     vscode.commands.registerCommand('harness.telegram.disconnect', () => c.telegram.disconnect()),
+    // The webview's context menu passes the link's `data-vscode-context`.
+    vscode.commands.registerCommand('harness.copyLink', (context: unknown) => c.copyLink(context)),
   );
 
   void c.init();

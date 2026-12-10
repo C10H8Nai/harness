@@ -6,6 +6,15 @@ import { post } from '../vscode';
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true });
 
 const escape = md.utils.escapeHtml;
+/** What the webview's context menu passes to "Copy Link" (`harness.copyLink`); `webviewSection` shows the item. */
+const linkContext = (link: string, linkKind: 'link' | 'file') => JSON.stringify({ webviewSection: 'link', link, linkKind });
+
+md.renderer.rules.link_open = (tokens, idx, options, _env, self) => {
+  const href = tokens[idx].attrGet('href');
+  if (href) tokens[idx].attrSet('data-vscode-context', linkContext(href, 'link'));
+  return self.renderToken(tokens, idx, options);
+};
+
 const FILE_REF = /^(?:\.{1,2}\/|\/)?[\w@.\-[\]]+(?:\/[\w@.\-[\]]+)*\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+(?::\d+)?)?$/;
 
 md.renderer.rules.fence = (tokens, idx) => {
@@ -21,7 +30,7 @@ md.renderer.rules.fence = (tokens, idx) => {
 md.renderer.rules.code_inline = (tokens, idx) => {
   const content = tokens[idx].content;
   if (FILE_REF.test(content) && !/^\d/.test(content)) {
-    return `<code class="file-ref" data-path="${escape(content)}" title="${escape(t().openFile)}">${escape(content)}</code>`;
+    return `<code class="file-ref" data-path="${escape(content)}" data-vscode-context="${escape(linkContext(content, 'file'))}" title="${escape(t().openFile)}">${escape(content)}</code>`;
   }
   return `<code>${escape(content)}</code>`;
 };

@@ -106,9 +106,27 @@
         "command": "harness.telegram.disconnect",
         "title": "%command.telegramDisconnect%",
         "category": "Harness"
+      },
+      {
+        "command": "harness.copyLink",
+        "title": "%command.copyLink%",
+        "category": "Harness"
       }
     ],
     "menus": {
+      "webview/context": [
+        {
+          "command": "harness.copyLink",
+          "when": "(webviewId == 'harness.chat' || webviewId == 'harness.panel') && webviewSection == 'link'",
+          "group": "navigation@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "harness.copyLink",
+          "when": "false"
+        }
+      ],
       "view/title": [
         {
           "command": "harness.newChat",

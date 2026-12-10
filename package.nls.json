@@ -7,6 +7,7 @@
   "command.showLog": "Show log",
   "command.telegramConnect": "Connect Telegram",
   "command.telegramDisconnect": "Disconnect Telegram",
+  "command.copyLink": "Copy Link",
   "config.language.auto": "Follow the VS Code display language (Russian for Russian, English otherwise).",
   "config.language.en": "English",
   "config.language.ru": "Русский",

@@ -377,10 +377,36 @@ export class Controller implements vscode.Disposable {
     this.statusItem.tooltip = busy.length ? t().host.statusBusy : t().host.statusIdle;
   }
 
-  private async openFile(ref: string): Promise<void> {
-    const m = /^(.*?)(?::(\d+))?(?::(\d+))?$/.exec(ref.trim());
-    const file = m?.[1] ?? ref;
-    const line = m?.[2] ? Math.max(0, Number(m[2]) - 1) : undefined;
+  /**
+   * "Copy Link" in the context menu of a link or a file reference: a web address (any scheme) as written; a file as
+   * the absolute path it opens, with the line it points at, so the copy names the same file wherever it is pasted.
+   * A file that can't be found is copied as written.
+   */
+  async copyLink(context: unknown): Promise<void> {
+    const { link, linkKind } = (context ?? {}) as { link?: unknown; linkKind?: unknown };
+    if (typeof link !== 'string' || !link) return;
+    let ref = link;
+    if (linkKind !== 'file') {
+      // `C:/…` is a Windows path, not a scheme.
+      if (/^[a-z][a-z0-9+.-]*:/i.test(link) && !/^[a-z]:[\\/]/i.test(link)) return vscode.env.clipboard.writeText(link);
+      const [path, anchor = ''] = link.split('#');
+      if (!path) return vscode.env.clipboard.writeText(link);
+      try {
+        ref = decodeURIComponent(path); // markdown-it percent-encodes spaces and non-ASCII names
+      } catch {
+        ref = path;
+      }
+      const line = /^L(\d+)/.exec(anchor)?.[1];
+      if (line) ref += `:${line}`;
+    }
+    // path, path:line, path:line:col, path:line-line
+    const [, file, at] = /^(.*?)((?::\d+(?:-\d+)?(?::\d+)?)?)$/.exec(ref.trim())!;
+    const uri = await this.findFile(file);
+    await vscode.env.clipboard.writeText(uri ? `${nativePath(uri)}${at}` : ref);
+  }
+
+  /** The file a reply names: an absolute path, one under the workspace, or the first found by that name in it. */
+  private async findFile(file: string): Promise<vscode.Uri | undefined> {
     const root = vscode.workspace.workspaceFolders?.[0]?.uri;
     let uri: vscode.Uri | undefined = isAbsolute(file) ? vscode.Uri.file(file) : root && vscode.Uri.joinPath(root, file);
     if (uri && !(await exists(uri))) uri = undefined;
@@ -388,6 +414,14 @@ export class Controller implements vscode.Disposable {
       const found = await vscode.workspace.findFiles(`**/${file.replace(/^\.?\//, '')}`, '**/node_modules/**', 1);
       uri = found[0];
     }
+    return uri;
+  }
+
+  private async openFile(ref: string): Promise<void> {
+    const m = /^(.*?)(?::(\d+))?(?::(\d+))?$/.exec(ref.trim());
+    const file = m?.[1] ?? ref;
+    const line = m?.[2] ? Math.max(0, Number(m[2]) - 1) : undefined;
+    const uri = await this.findFile(file);
     if (!uri) return void vscode.window.showWarningMessage(t().host.fileNotFound(file));
     const selection = line !== undefined ? new vscode.Range(line, 0, line, 0) : undefined;
     await vscode.window.showTextDocument(uri, {
@@ -410,6 +444,11 @@ export class Controller implements vscode.Disposable {
 /** `harness.language`, or VS Code's display language when it is `auto`. */
 function applyLocale(): void {
   setLocale(resolveLocale(vscode.workspace.getConfiguration('harness').get('language'), vscode.env.language));
+}
+
+/** A file's path as the system writes it; VS Code gives a Windows drive letter in lower case. */
+function nativePath(uri: vscode.Uri): string {
+  return uri.fsPath.replace(/^[a-z]:/, (d) => d.toUpperCase());
 }
 
 async function exists(uri: vscode.Uri): Promise<boolean> {

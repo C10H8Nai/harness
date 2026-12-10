@@ -1,7 +1,7 @@
 // Extension host end-to-end: activation → webview → chat flows, with `vscode` mocked and
 // fake CLIs replaying recorded streams (no quota spent).
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -130,6 +130,24 @@ test('extension host: chat, mentions, brainstorm, review, persistence', async ()
   // File references open in the editor.
   webview.send({ type: 'openFile', path: 'package.json:3' });
   await until(() => vscode.mock.opened.length > 0 || vscode.mock.warnings.length > 0, 'openFile handled');
+
+  // "Copy Link": a file as the absolute path it opens, with its line, from a link or a file reference; a web address,
+  // or a file that isn't there, as written.
+  mkdirSync(join(vscode.mock.workspaceDir, 'docs'));
+  writeFileSync(join(vscode.mock.workspaceDir, 'docs', '設計 稿.md'), '');
+  const design = join(vscode.mock.workspaceDir, 'docs', '設計 稿.md');
+  const copied: string[] = [];
+  for (const [link, linkKind] of [
+    ['docs/%E8%A8%AD%E8%A8%88%20%E7%A8%BF.md#L12', 'link'],
+    ['docs/設計 稿.md:3-8', 'file'],
+    [`${design}:5`, 'file'],
+    ['https://example.com/a?b=1#top', 'link'],
+    ['docs/missing.md#L2', 'link'],
+  ]) {
+    await vscode.mock.commands.get('harness.copyLink')!({ webviewSection: 'link', link, linkKind });
+    copied.push(vscode.mock.clipboard);
+  }
+  assert.deepEqual(copied, [`${design}:12`, `${design}:3-8`, `${design}:5`, 'https://example.com/a?b=1#top', 'docs/missing.md:2']);
 
   // New chat, then reopen the saved one.
   webview.send({ type: 'newChat' });
