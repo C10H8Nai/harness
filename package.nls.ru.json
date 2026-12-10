@@ -11,6 +11,7 @@
   "command.telegramConnect": "Подключить Telegram",
   "command.addMember": "Добавить участника",
   "command.telegramDisconnect": "Отключить Telegram",
+  "command.copyLink": "Копировать ссылку",
   "config.language.auto": "Как язык VS Code (русский для русского, традиционный китайский для традиционного китайского, иначе английский).",
   "config.language.en": "English",
   "config.language.ru": "Русский",

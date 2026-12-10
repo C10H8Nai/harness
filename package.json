@@ -139,9 +139,21 @@
         "title": "%command.addMember%",
         "category": "Harness",
         "icon": "$(person-add)"
+      },
+      {
+        "command": "harness.copyLink",
+        "title": "%command.copyLink%",
+        "category": "Harness"
       }
     ],
     "menus": {
+      "webview/context": [
+        {
+          "command": "harness.copyLink",
+          "when": "(webviewId == 'harness.chat' || webviewId == 'harness.panel') && webviewSection == 'link'",
+          "group": "navigation@1"
+        }
+      ],
       "view/title": [
         {
           "command": "harness.sidebar.newChat",
@@ -183,6 +195,7 @@
       ],
       "commandPalette": [
         { "command": "harness.sidebar.newChat", "when": "false" },
+        { "command": "harness.copyLink", "when": "false" },
         {
           "command": "harness.open",
           "when": "false"
