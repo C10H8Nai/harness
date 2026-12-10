@@ -157,7 +157,7 @@ function AgentMessage({ message: m, busy, review, outOfQuota, piece }: Props) {
   return (
     <div className={cx('msg', 'agent', agent && `agent-${agent}`, m.kind === 'synthesis' && 'synthesis', m.status === 'error' && 'failed')}>
       <div className={cx('avatar', live && tail && 'pulse')}>
-        {agent ? <AvatarFace agent={agent} /> : <i className="codicon codicon-loading codicon-modifier-spin" />}
+        {agent ? <AvatarFace agent={agent} /> : <i className={m.status === 'routing' ? 'codicon codicon-loading codicon-modifier-spin' : 'codicon codicon-git-branch'} />}
       </div>
       <div className="msg-body">
         <div className="msg-head">
