@@ -76,6 +76,7 @@ export function startHost(
   vscode.mock.workspaceDir = join(root, 'project');
   mkdirSync(vscode.mock.workspaceDir);
   vscode.mock.panels.length = 0;
+  vscode.window.tabGroups.activeTabGroup.viewColumn = 1;
   vscode.mock.executed.length = 0;
   vscode.mock.warnings = [];
   vscode.mock.fsGate = opts.fsGate;

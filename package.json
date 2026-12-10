@@ -183,13 +183,7 @@
       ],
       "editor/title": [
         {
-          "command": "harness.open",
-          "when": "activeWebviewPanelId != 'harness.panel'",
-          "group": "navigation"
-        },
-        {
           "command": "harness.newTab",
-          "when": "activeWebviewPanelId == 'harness.panel'",
           "group": "navigation"
         }
       ],

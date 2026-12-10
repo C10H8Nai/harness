@@ -228,6 +228,7 @@ export const workspace = {
 const outputChannel = () => ({ info: () => {}, error: () => {}, show: () => {}, dispose: () => {} });
 
 export const window = {
+  tabGroups: { activeTabGroup: { viewColumn: 1 } },
   createOutputChannel: outputChannel,
   createStatusBarItem: () => ({ text: '', tooltip: '', command: '', show: () => {}, dispose: () => {} }),
   registerWebviewViewProvider(id: string, provider: any) {
@@ -239,7 +240,8 @@ export const window = {
     return new Disposable(() => mock.panelSerializers.delete(viewType));
   },
   createWebviewPanel: (_type: string, _title: string, column: number) => {
-    const panel = fakePanel(column);
+    const active = window.tabGroups.activeTabGroup.viewColumn;
+    const panel = fakePanel(column === ViewColumn.Active ? active : column === ViewColumn.Beside ? active + 1 : column);
     mock.panels.push(panel);
     panel.setActive(true);
     return panel;
@@ -343,7 +345,10 @@ export function fakePanel(viewColumn = 1) {
     reveals: 0,
     reveal() { panel.reveals++; panel.setActive(true); },
     setActive(value: boolean) {
-      if (value) for (const other of mock.panels) if (other !== panel && other.active) other.setActive(false);
+      if (value) {
+        window.tabGroups.activeTabGroup.viewColumn = panel.viewColumn;
+        for (const other of mock.panels) if (other !== panel && other.active) other.setActive(false);
+      }
       panel.active = value;
       for (const fn of focusListeners) fn();
     },

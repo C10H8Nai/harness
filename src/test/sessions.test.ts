@@ -7,7 +7,7 @@ import { acceptDraft, panelMemory, readPanelMemory } from '../core/restore';
 import type { Prefs, ViewState } from '../core/types';
 import { deactivate } from '../extension';
 import { chat, PREFS, silentCli, startHost, until } from './session-host';
-import { fakeWebview, memento, mock } from './vscode-mock';
+import { fakeWebview, memento, mock, window } from './vscode-mock';
 
 process.env.CODEX_HOME = mkdtempSync(join(tmpdir(), 'harness-sessions-'));
 type Web = ReturnType<typeof fakeWebview>;
@@ -180,7 +180,7 @@ test('tabs: restore each preference, give up only untouched startup history and 
   } finally { await deactivate(); host.dispose(); }
 });
 
-test('tabs: the title button of a team tab opens a new chat tab in its group, even after the sidebar had the focus', async (t) => {
+test('tabs: the editor title action opens a fresh chat in the active group for team and non-team tabs', async (t) => {
   const { sidebar, dispose } = startHost();
   t.after(dispose);
   await snapshot(sidebar);
@@ -196,4 +196,15 @@ test('tabs: the title button of a team tab opens a new chat tab in its group, ev
   assert.equal(b.viewColumn, a.viewColumn);
   assert.notEqual((await snapshot(b.webview)).conversation.id, latest(a.webview).conversation.id);
   assert.equal((await snapshot(sidebar)).conversation.id, sidebarId, 'the sidebar keeps its chat');
+  b.setActive(false);
+  window.tabGroups.activeTabGroup.viewColumn = 1;
+  assert.notEqual(b.viewColumn, 1, 'a different group now has a non-team editor');
+  await mock.commands.get('harness.newTab')!();
+  const c = mock.panels.at(-1)!;
+  const state = await snapshot(c.webview);
+  assert.equal(c.viewColumn, 1);
+  assert.equal(mock.panels.length, count + 2);
+  assert.notEqual(state.conversation.id, latest(b.webview).conversation.id);
+  assert.deepEqual(state.conversation.messages, []);
+  assert.equal((await snapshot(sidebar)).conversation.id, sidebarId);
 });

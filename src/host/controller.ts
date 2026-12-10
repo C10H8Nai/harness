@@ -456,10 +456,9 @@ export class Controller implements vscode.Disposable {
     this.focused(session);
   }
 
-  /** The title button of a team tab: a new chat in a tab of that tab's group. */
+  /** The editor title action opens a fresh chat in the active group, including locked groups. */
   newTab(): void {
-    const here = [...this.sessions].find((s) => s.panel?.active) ?? this.panelsByFocus[0];
-    this.showPanel(this.createSession('panel'), here?.panel?.viewColumn);
+    this.showPanel(this.createSession('panel'), vscode.window.tabGroups.activeTabGroup.viewColumn);
   }
 
   async revealEditor(): Promise<void> {

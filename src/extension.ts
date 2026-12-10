@@ -28,9 +28,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('harness.sidebar.newChat', () => c.newSidebarChat()),
     vscode.commands.registerCommand('harness.newChat', () => c.newChat()),
     vscode.commands.registerCommand('harness.openInEditor', () => c.openInEditor()),
-    // 編輯器標題列回到最近使用的團隊分頁。
     vscode.commands.registerCommand('harness.open', () => c.revealEditor()),
-    // 團隊分頁自己的標題列：在同一群組開新的對話分頁。
     vscode.commands.registerCommand('harness.newTab', () => c.newTab()),
     vscode.commands.registerCommand('harness.refreshAgents', () => c.refreshAgents().then(() => c.refreshLimits(undefined, true))),
     vscode.commands.registerCommand('harness.showLog', () => log.show()),
