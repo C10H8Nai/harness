@@ -13,6 +13,8 @@ import { Router, type RouterConfig } from '../core/router';
 import {
   AGENT_IDS,
   AGENT_LABELS,
+  chatName,
+  keptChat,
   type AgentAdapter,
   type AgentId,
   type AgentLimits,
@@ -33,6 +35,8 @@ const RUNS_AGENTS = new Set<ToHost['type']>(['send', 'review', 'fix', 'rerun', '
 /** Quotas go stale when the CLIs are also used outside Harness, so they are re-read now and then (no model calls). */
 const LIMITS_POLL_MS = 5 * 60_000;
 const LIMITS_MIN_GAP_MS = 60_000;
+/** An editor tab's title while its chat has no name of the user's. */
+const PANEL_TITLE = 'AI Team';
 
 export class Controller implements vscode.Disposable {
   private readonly adapters: Record<AgentId, AgentAdapter>;
@@ -287,7 +291,7 @@ export class Controller implements vscode.Disposable {
   }
 
   private showPanel(session: ChatSession, column = vscode.ViewColumn.Active): void {
-    const panel = vscode.window.createWebviewPanel('harness.panel', 'AI Team', column, { retainContextWhenHidden: true });
+    const panel = vscode.window.createWebviewPanel('harness.panel', PANEL_TITLE, column, { retainContextWhenHidden: true });
     this.bindPanel(session, panel);
     this.connectPanel(session, panel);
     this.focused(session);
@@ -334,6 +338,44 @@ export class Controller implements vscode.Disposable {
     if (panel.active) this.focused(session);
   }
 
+  /** The team tab the user is on: the editor commands below act on it. */
+  private activeTab(): ChatSession | undefined {
+    return [...this.sessions].find((s) => s.panel?.active);
+  }
+
+  /**
+   * Names the chat of the team tab in front (P01S01C04). The chat is remembered when the box opens, so the name goes
+   * to it even if the tab shows another chat or the focus moves meanwhile; cancelling or leaving only spaces keeps
+   * the current name.
+   */
+  async renameTab(): Promise<void> {
+    const session = this.activeTab();
+    if (!session) return;
+    const conv = session.orch.conversation;
+    const s = t().host;
+    const name = (await vscode.window.showInputBox({ title: s.renameTitle, prompt: s.renamePrompt, value: chatName(conv, t().newChat) }))?.trim();
+    if (!name) return;
+    const owner = this.owner(conv.id);
+    if (owner) {
+      await owner.rename(name);
+      // At once, not with the next batched update: the tab and the header change as the box closes.
+      return this.emit(owner);
+    }
+    // The tab moved on to another chat meanwhile (picked from the phone, say). That chat object is no longer changed
+    // by anyone, so it is saved as it is with the name; the store skips a chat deleted in the meantime.
+    conv.name = name;
+    await this.store.save(conv, false);
+    this.scheduleEmit();
+  }
+
+  /** Moves the team tab in front into a new floating window (VS Code's own command): same panel, same chat and run. */
+  async moveTabToNewWindow(): Promise<void> {
+    const panel = this.activeTab()?.panel;
+    if (!panel) return;
+    panel.reveal(panel.viewColumn, false);
+    await vscode.commands.executeCommand('workbench.action.moveEditorToNewWindow');
+  }
+
   private owner(id: string): ChatSession | undefined {
     return [...this.sessions].find((s) => s.orch.conversation.id === id);
   }
@@ -362,7 +404,7 @@ export class Controller implements vscode.Disposable {
       return;
     }
     if (!conv) return void vscode.window.showWarningMessage(t().host.chatNotFound);
-    if (!inPlace && session.kind === 'panel' && (session.orch.running || session.orch.conversation.messages.length)) {
+    if (!inPlace && session.kind === 'panel' && (session.orch.running || keptChat(session.orch.conversation))) {
       const next = this.createSession('panel');
       await next.load(conv);
       this.showPanel(next, session.panel?.viewColumn);
@@ -452,6 +494,9 @@ export class Controller implements vscode.Disposable {
   }
 
   private emit(session: ChatSession): void {
+    // The tab shows the name the user gave the chat (P01S01C04); a chat without one keeps the usual title.
+    const title = session.orch.conversation.name || PANEL_TITLE;
+    if (session.panel && session.panel.title !== title) session.panel.title = title;
     if (session.webview) void session.webview.postMessage({ type: 'state', state: this.viewState(session) } satisfies ToWebview);
   }
 
@@ -558,7 +603,7 @@ export class Controller implements vscode.Disposable {
     return (this.closing ??= (async () => {
       const last = this.target.kind === 'panel' && !this.target.panel ? this.target : this.sidebar;
       await Promise.all([...this.sessions].map((s) => s.shutdown()));
-      await this.store.setLast(last.orch.conversation.messages.length ? last.orch.conversation.id : undefined);
+      await this.store.setLast(keptChat(last.orch.conversation) ? last.orch.conversation.id : undefined);
     })());
   }
 

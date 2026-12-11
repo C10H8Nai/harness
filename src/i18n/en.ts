@@ -207,6 +207,8 @@ export const en = {
     fileNotFound: (file: string) => `File not found: ${file}`,
     statusBusy: 'The team is working: open the chat',
     statusIdle: 'Open the team chat',
+    renameTitle: 'Rename tab',
+    renamePrompt: 'The name stays with this chat, also after a reload.',
   },
 
   notices: {

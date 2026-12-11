@@ -1,10 +1,15 @@
 import * as vscode from 'vscode';
-import type { Conversation } from '../core/types';
+import { keptChat, type Conversation } from '../core/types';
 
 interface IndexEntry {
   id: string;
+  /** From the first message: what Telegram shows. */
   title: string;
   updatedAt: number;
+  /** The user's name for the chat (P01S01C04): what the window shows. */
+  name?: string;
+  /** Named before its first message: listed in the window only, as Telegram's list never had such chats. */
+  blank?: true;
 }
 
 const INDEX_KEY = 'harness.conversations';
@@ -53,11 +58,18 @@ export class ConversationStore {
   /**
    * Saves the conversation as it is now (later changes don't leak into a write still waiting its turn).
    * `last`: also make it the chat the window reopens with; off for a chat the CEO has already left.
+   * A chat with no messages is kept only once the user has named it: its tab comes back with that name.
    */
   save(conv: Conversation, last = true): Promise<void> {
-    if (!conv.messages.length || this.removed.has(conv.id)) return this.writes;
+    if (!keptChat(conv) || this.removed.has(conv.id)) return this.writes;
     const json = JSON.stringify(conv);
-    const entry: IndexEntry = { id: conv.id, title: conv.title, updatedAt: conv.updatedAt };
+    const entry: IndexEntry = {
+      id: conv.id,
+      title: conv.title,
+      updatedAt: conv.updatedAt,
+      ...(conv.name && { name: conv.name }),
+      ...(!conv.messages.length && { blank: true as const }),
+    };
     return this.queued(async () => {
       await vscode.workspace.fs.createDirectory(this.dir);
       await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(this.dir, `${entry.id}.json`), Buffer.from(json));

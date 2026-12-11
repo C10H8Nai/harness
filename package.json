@@ -93,6 +93,16 @@
         "icon": "$(link-external)"
       },
       {
+        "command": "harness.renameTab",
+        "title": "%command.renameTab%",
+        "category": "Harness"
+      },
+      {
+        "command": "harness.moveTabToNewWindow",
+        "title": "%command.moveTabToNewWindow%",
+        "category": "Harness"
+      },
+      {
         "command": "harness.refreshAgents",
         "title": "%command.refreshAgents%",
         "category": "Harness",
@@ -117,7 +127,23 @@
       }
     ],
     "menus": {
-      "commandPalette": [{ "command": "harness.sidebar.newChat", "when": "false" }],
+      "commandPalette": [
+        { "command": "harness.sidebar.newChat", "when": "false" },
+        { "command": "harness.renameTab", "when": "activeWebviewPanelId == 'harness.panel'" },
+        { "command": "harness.moveTabToNewWindow", "when": "activeWebviewPanelId == 'harness.panel'" }
+      ],
+      "editor/title": [
+        {
+          "command": "harness.renameTab",
+          "when": "activeWebviewPanelId == 'harness.panel'",
+          "group": "1_harness@1"
+        },
+        {
+          "command": "harness.moveTabToNewWindow",
+          "when": "activeWebviewPanelId == 'harness.panel'",
+          "group": "1_harness@2"
+        }
+      ],
       "view/title": [
         {
           "command": "harness.sidebar.newChat",

@@ -203,6 +203,8 @@ export const ru: Strings = {
     fileNotFound: (file) => `Файл не найден: ${file}`,
     statusBusy: 'Команда работает — открыть чат',
     statusIdle: 'Открыть чат команды',
+    renameTitle: 'Переименовать вкладку',
+    renamePrompt: 'Имя остаётся у этого чата, в том числе после перезагрузки.',
   },
 
   notices: {

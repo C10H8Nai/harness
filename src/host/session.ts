@@ -1,6 +1,6 @@
 import type * as vscode from 'vscode';
 import { newConversation, Orchestrator, type OrchestratorDeps } from '../core/orchestrator';
-import type { Conversation, Prefs } from '../core/types';
+import { keptChat, type Conversation, type Prefs } from '../core/types';
 import type { ToHost } from '../protocol';
 import type { ConversationStore } from './store';
 
@@ -66,11 +66,20 @@ export class ChatSession {
     }
   }
 
+  /** Names the chat on screen (P01S01C04) and saves it, empty or not; the history lists it by that name. */
+  async rename(name: string): Promise<void> {
+    const conv = this.orch.conversation;
+    conv.name = name;
+    this.changed();
+    await this.store.save(conv, this.kind === 'sidebar');
+    this.historyChanged();
+  }
+
   load(conv = newConversation()): Promise<void> {
     void this.flush();
     this.queue.length = 0;
     this.orch.load(conv);
-    return this.kind === 'sidebar' ? this.store.setLast(conv.messages.length ? conv.id : undefined) : Promise.resolve();
+    return this.kind === 'sidebar' ? this.store.setLast(keptChat(conv) ? conv.id : undefined) : Promise.resolve();
   }
 
   private settled(conv: Conversation): void {

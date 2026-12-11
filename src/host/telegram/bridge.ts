@@ -379,8 +379,10 @@ export class TelegramBridge {
 
   private chats(state: ViewState): Promise<unknown> {
     const s = t().telegram;
-    if (!state.history.length) return this.reply(s.noChats, { silent: true });
-    const keyboard = state.history.slice(0, 10).map((h) => [{ text: `${h.id === state.conversation.id ? '✓ ' : ''}${truncate(h.title, 48)}`, callback_data: `o:${h.id}` }]);
+    // A blank chat named in the window (P01S01C04) was never in this list: the phone keeps the chats it always had.
+    const history = state.history.filter((h) => !h.blank);
+    if (!history.length) return this.reply(s.noChats, { silent: true });
+    const keyboard = history.slice(0, 10).map((h) => [{ text: `${h.id === state.conversation.id ? '✓ ' : ''}${truncate(h.title, 48)}`, callback_data: `o:${h.id}` }]);
     return this.reply(s.chats, { keyboard, silent: true });
   }
 

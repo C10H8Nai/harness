@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { exhaustedUntil } from '../../core/quota';
-import type { AgentView, LimitWindow, Prefs, TelegramView, ViewState } from '../../core/types';
+import { chatName, type AgentView, type LimitWindow, type Prefs, type TelegramView, type ViewState } from '../../core/types';
 import { formatReset, t } from '../../i18n';
 import { AGENT_SHORT, cx, limitLevel, limitsTooltip, liveWindow, relativeTime } from '../util';
 import { post } from '../vscode';
@@ -14,7 +14,6 @@ interface Props {
 export function Header({ state, prefs, onPrefs }: Props) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const { conversation, history } = state;
-  const hasMessages = conversation.messages.length > 0;
   const s = t();
 
   return (
@@ -22,7 +21,7 @@ export function Header({ state, prefs, onPrefs }: Props) {
       <div className="bar-inner">
       <div className="header-row">
         <button className="title-button" onClick={() => setHistoryOpen((v) => !v)} title={s.header.history}>
-          <span className="title-text">{hasMessages ? conversation.title : s.newChat}</span>
+          <span className="title-text">{chatName(conversation, s.newChat)}</span>
           <i className={cx('codicon', historyOpen ? 'codicon-chevron-up' : 'codicon-chevron-down')} />
         </button>
         <div className="spacer" />
@@ -233,7 +232,7 @@ function HistoryMenu({ items, currentId, onClose }: { items: ViewState['history'
               onClose();
             }}
           >
-            <span className="history-title">{h.title}</span>
+            <span className="history-title">{h.name || h.title}</span>
             <span className="history-time">{relativeTime(h.updatedAt)}</span>
           </button>
           <button className="icon-button subtle" title={s.header.delete} onClick={() => post({ type: 'deleteChat', id: h.id })}>

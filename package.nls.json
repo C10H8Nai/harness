@@ -3,6 +3,8 @@
   "untrusted.description": "Agents run commands and edit files in the project, so in Restricted Mode the chat only opens for reading history.",
   "command.newChat": "New chat",
   "command.openInEditor": "Open chat in an editor tab",
+  "command.renameTab": "Rename Tab…",
+  "command.moveTabToNewWindow": "Move Tab to New Window",
   "command.refreshAgents": "Check agents",
   "command.showLog": "Show log",
   "command.telegramConnect": "Connect Telegram",

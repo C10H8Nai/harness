@@ -217,7 +217,10 @@ export interface AgentSession {
 
 export interface Conversation {
   id: string;
+  /** From the first message, set by the orchestrator. */
   title: string;
+  /** The name the user gave the chat's tab (P01S01C04): shown instead of `title`. Older chats don't have one. */
+  name?: string;
   createdAt: number;
   updatedAt: number;
   messages: ChatMessage[];
@@ -256,7 +259,8 @@ export interface TelegramView {
 
 export interface ViewState {
   conversation: Conversation;
-  history: { id: string; title: string; updatedAt: number }[];
+  /** `name` and `blank`: see the store's index (P01S01C04). */
+  history: { id: string; title: string; updatedAt: number; name?: string; blank?: true }[];
   agents: AgentView[];
   running: boolean;
   /** Messages the CEO sent while the team was busy. */
@@ -271,6 +275,16 @@ export interface ViewState {
   /** This panel came back after a reload, but its chat no longer exists: the draft in it was written for that chat. */
   chatMissing?: boolean;
   incomingDraft?: string;
+}
+
+/** A chat worth keeping: it has messages, or the user named it (P01S01C04). Any other is just a blank new chat. */
+export function keptChat(conv: Pick<Conversation, 'name' | 'messages'>): boolean {
+  return conv.messages.length > 0 || !!conv.name;
+}
+
+/** The chat's name on screen: the user's own, else the title of its first message, else `untitled` (a new chat). */
+export function chatName(conv: Pick<Conversation, 'name' | 'title' | 'messages'>, untitled: string): string {
+  return conv.name || (conv.messages.length ? conv.title : untitled);
 }
 
 export function messageText(m: ChatMessage): string {
