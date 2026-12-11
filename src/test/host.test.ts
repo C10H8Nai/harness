@@ -410,7 +410,7 @@ process.stdin.on('end', () => {
     writeFileSync(join(dir, 'broken'), '');
     m.openDialog = process.execPath;
     let shown = await wizard(['OpenCode', 'OpenCode 2.4.5', '←', 'Choose the CLI file…', '✕']);
-    assert.deepEqual(shown[0].items, ['OpenCode']);
+    assert.ok(shown[0].items?.includes('OpenCode') && shown[0].items.includes('Qwen Code'));
     assert.deepEqual(shown[1].items, FILES);
     assert.match(shown[2].placeholder ?? '', /No agents to pick .*boom/);
     assert.deepEqual(shown[2].items, [DEFAULT, 'Another config folder…']);
@@ -905,4 +905,69 @@ test('CLI bridges: guides ship with the extension; drafts wait for the user; onb
     m.quickPick = undefined;
     dispose();
   }
+});
+
+test('CLI detectors: tier-three onboarding comes from the installed guide and tier-two directory entries cannot register a member', async (ctx) => {
+  const bin = mkdtempSync(join(tmpdir(), 'harness-catalogue-'));
+  const oldPath = process.env.PATH;
+  const log = join(bin, 'calls');
+  writeFileSync(log, '');
+  for (const name of ['aider', 'qwen']) {
+    const file = join(bin, name);
+    writeFileSync(
+      file,
+      '#!/usr/bin/env node\n' +
+        'const args=process.argv.slice(2);require("fs").appendFileSync(' +
+        JSON.stringify(log) +
+        ',JSON.stringify(args)+"\\n");' +
+        'if(args.join(" ")==="--version") console.log("1.2.3"); else process.exitCode=78;',
+    );
+    chmodSync(file, 0o755);
+    if (process.platform === 'win32') writeFileSync(file + '.cmd', '@node "%~dp0' + name + '" %*\r\n');
+  }
+  process.env.PATH = bin + delimiter + oldPath;
+  const { webview, dispose } = startHost({ 'harness.language': 'en', 'harness.extraAgents': [] });
+  ctx.after(() => {
+    dispose();
+    process.env.PATH = oldPath;
+    rmSync(bin, { recursive: true, force: true });
+  });
+  const m = vscode.mock;
+  mkdirSync(join(m.workspaceDir, '.qwen', 'agents'), { recursive: true });
+  writeFileSync(join(m.workspaceDir, '.qwen', 'agents', 'worker.md'), '---\nname: Local Worker\ndescription: reads files\n---\nprivate prompt');
+  webview.send({ type: 'ready' });
+  m.quickInputs = ['Aider', 'Copy onboarding instructions'];
+  await m.commands.get('harness.addMember')!();
+  assert.deepEqual(m.quickInputs, []);
+  assert.match(m.clipboard, /Onboarding Aider to Harness/);
+  const trusted = m.trusted;
+  try {
+    m.trusted = false;
+    m.quickInputs = ['Qwen Code', shown => {
+      assert.ok(!shown.items?.includes('Local Worker'), 'restricted mode ignores project definitions');
+      return '✕';
+    }];
+    await m.commands.get('harness.addMember')!();
+    assert.deepEqual(m.quickInputs, []);
+  } finally {
+    m.trusted = trusted;
+  }
+  m.quickInputs = [
+    'Qwen Code',
+    (shown) => {
+      assert.ok(shown.items?.includes('Local Worker'));
+      assert.ok(!shown.items?.some((item) => /save/i.test(item)));
+      return 'Open the bridge guide';
+    },
+  ];
+  await m.commands.get('harness.addMember')!();
+  assert.deepEqual(m.quickInputs, []);
+  assert.equal(m.opened.at(-1)?.path, join(resolve(__dirname, '..'), 'docs', 'cli-bridges', 'qwen-code.md'));
+  assert.deepEqual(m.settings['harness.extraAgents'], []);
+  assert.ok(
+    readFileSync(log, 'utf8')
+      .trim()
+      .split('\n')
+      .every((args) => args === '["--version"]'),
+  );
 });

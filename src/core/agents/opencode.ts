@@ -185,13 +185,16 @@ export class OpenCodeAdapter implements AgentAdapter {
    * The version of the file a new member would run, once its help says it is OpenCode: any program prints a version,
    * and a member on another program would only fail at its first message. Calls no model; `signal` stops both calls.
    */
-  async probe(signal?: AbortSignal): Promise<{ version: string } | { error: string }> {
+  async probe(signal?: AbortSignal, knownVersion?: string): Promise<{ version: string } | { error: string }> {
     const path = await this.binary();
     if (!path) return { error: t().cli.notFound(this.member().path?.trim() || 'opencode') };
     const [version, help] = await Promise.all([
-      this.cli(path, ['--version'], homedir(), {}, signal),
-      this.cli(path, ['--help'], homedir(), {}, signal),
+      knownVersion === undefined
+        ? this.cli(path, ['--version'], homedir(), {}, signal, 10_000)
+        : Promise.resolve({ out: knownVersion, stderr: '', code: 0, aborted: false }),
+      this.cli(path, ['--help'], homedir(), {}, signal, 10_000),
     ]);
+    if (version.aborted || help.aborted) return { error: signal?.aborted ? t().addMember.cancel : t().detectors.timeout };
     if (version.code !== 0) return { error: version.stderr.trim() || t().cli.exited('opencode', version.code) };
     if (!/\bopencode\b/i.test(`${help.out}\n${help.stderr}`)) return { error: t().cli.notOpenCode };
     // Some builds print "opencode v2.4.5": the wizard already says OpenCode.
@@ -202,13 +205,13 @@ export class OpenCodeAdapter implements AgentAdapter {
    * The agents a new member can run as, with what each says it does, or why there are none: the add-member wizard
    * shows the reason and still offers the CLI's default agent, so a failure is a value here, not an exception.
    */
-  async agentChoices(signal?: AbortSignal): Promise<{ agents: { id: string; description?: string }[] } | { error: string }> {
+  async agentChoices(signal?: AbortSignal, timeout = HELPER_TIMEOUT_MS): Promise<{ agents: { id: string; description?: string }[] } | { error: string }> {
     const path = await this.binary();
     if (!path) return { error: t().cli.notFound(this.member().path?.trim() || 'opencode') };
     const home = this.home();
     if (!home) return { error: t().cli.homeNotAbsolute(this.member().home ?? '') };
     try {
-      const agents = await this.agentList(path, homedir(), this.env('readonly', home), signal);
+      const agents = await this.agentList(path, homedir(), this.env('readonly', home), signal, timeout, true);
       return {
         agents: agents
           .filter((a) => a.mode === 'primary' && !a.hidden)
@@ -252,13 +255,16 @@ export class OpenCodeAdapter implements AgentAdapter {
     cwd: string,
     env: NodeJS.ProcessEnv,
     signal?: AbortSignal,
+    timeout = HELPER_TIMEOUT_MS,
+    allowEmpty = false,
   ): Promise<{ id: string; mode?: string; hidden?: boolean; description?: unknown }[]> {
-    const res = await this.cli(path, ['debug', 'agents', '--standalone'], cwd, env, signal);
+    const res = await this.cli(path, ['debug', 'agents', '--standalone'], cwd, env, signal, timeout);
+    if (res.aborted) throw new Error(signal?.aborted ? t().addMember.cancel : t().detectors.timeout);
     const list = tryParseJson(res.out);
     if (res.code !== 0 || !Array.isArray(list)) {
       throw new Error(t().cli.agentsUnreadable(res.stderr.trim().split('\n').slice(-3).join('\n') || t().cli.exited('opencode', res.code)));
     }
-    if (!list.length || list.some((a) => typeof a?.id !== 'string' || !a.id.trim())) throw new Error(t().cli.agentsInvalid);
+    if ((!allowEmpty && !list.length) || list.some((a) => typeof a?.id !== 'string' || !a.id.trim())) throw new Error(t().cli.agentsInvalid);
     return list;
   }
 
@@ -297,9 +303,9 @@ export class OpenCodeAdapter implements AgentAdapter {
   }
 
   /** A CLI call that reads no stdin (it is closed at once, so nothing waits on it) and is cut off if it hangs. */
-  private async cli(path: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<JsonlRun & { out: string }> {
+  private async cli(path: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal, timeout = HELPER_TIMEOUT_MS): Promise<JsonlRun & { out: string }> {
     const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(), HELPER_TIMEOUT_MS);
+    const timer = setTimeout(() => ac.abort(), timeout);
     const stop = () => ac.abort();
     if (signal?.aborted) ac.abort();
     else signal?.addEventListener('abort', stop, { once: true });

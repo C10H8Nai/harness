@@ -21,7 +21,7 @@ Windows note: the ACP Registry lists only macOS and Linux builds. The PowerShell
 - Output shape: Not verified.
 
 ## 2. List its agents
-- No non-interactive list command (Not verified; `/agent` is interactive). Scan project `.kiro/agents/*.yaml` and user `~/.kiro/agents/`.
+- No non-interactive list command (Not verified; `/agent` is interactive). CLI V3 uses JSON or Markdown files in project `.kiro/agents/` and user `~/.kiro/agents/`. See the [configuration reference](https://kiro.dev/docs/custom-agents/configuration-reference/).
 - Built-in: Default, Plan, Guide. An unknown `--agent <name>` exits with code `4`.
 - Default: pass no `--agent`.
 

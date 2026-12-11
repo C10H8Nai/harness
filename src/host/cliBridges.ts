@@ -1,3 +1,4 @@
+import { DETECTORS } from '../core/cliDetectors';
 import * as vscode from 'vscode';
 import { t } from '../i18n';
 
@@ -8,23 +9,7 @@ export interface BridgeBrand {
 }
 
 /** The CLIs that can't join as members yet but have a bridge page (P01S11 §5, tiers 2 and 3). */
-export const BRIDGE_BRANDS: readonly BridgeBrand[] = [
-  { id: 'gemini-cli', label: 'Gemini CLI' },
-  { id: 'qwen-code', label: 'Qwen Code' },
-  { id: 'kimi-code', label: 'Kimi Code CLI' },
-  { id: 'mistral-vibe', label: 'Mistral Vibe' },
-  { id: 'copilot-cli', label: 'GitHub Copilot CLI' },
-  { id: 'factory-droid', label: 'Factory Droid' },
-  { id: 'goose', label: 'Goose' },
-  { id: 'kiro-cli', label: 'Kiro CLI' },
-  { id: 'grok-build', label: 'Grok Build' },
-  { id: 'deepseek-dsh', label: 'DeepSeek Harness (dsh)' },
-  { id: 'cline', label: 'Cline CLI' },
-  { id: 'codebuddy', label: 'CodeBuddy Code' },
-  { id: 'pi', label: 'Pi' },
-  { id: 'crush', label: 'Crush' },
-  { id: 'aider', label: 'Aider' },
-];
+export const BRIDGE_BRANDS: readonly BridgeBrand[] = DETECTORS.filter(d => d.tier !== 1 && !d.builtin).map(({ id, label }) => ({ id, label }));
 
 /** The guides ship inside the extension, so a colleague with only the VSIX can open them. */
 export function guideUri(extension: vscode.Uri, brand?: string): vscode.Uri {

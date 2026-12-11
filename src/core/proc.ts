@@ -59,6 +59,7 @@ export function runJsonl(
 
     const start = launcher(cmd);
     const child = spawn(start.file, [...start.args, ...args], {
+      windowsHide: true,
       cwd: opts.cwd,
       env: { ...process.env, ...opts.env },
       stdio: ['pipe', 'pipe', 'pipe'],
