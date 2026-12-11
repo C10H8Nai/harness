@@ -28,6 +28,11 @@ const PALETTE = [
   "#8b8bff",
   "#9ccc65",
 ];
+/**
+ * The built-in agents' own colors (styles.css --c-claude, --c-codex, --c-gemini). Agents don't get each other's, so
+ * they stay apart in the chat; the user may take any of them.
+ */
+const AGENT_COLORS = ["#d97757", "#10a37f", "#4c8df6"];
 
 /** A face inside `.avatar`: the CEO's picture, or initials on the color (the user without a name: a person icon). */
 export function AvatarFace({ agent }: { agent: LookOwner }) {
@@ -308,7 +313,7 @@ function LookCard({
 
       <label className="look-label">{s.color}</label>
       <div className="look-swatches">
-        {[undefined, ...PALETTE].map((c) => (
+        {[undefined, ...(isUser ? AGENT_COLORS : []), ...PALETTE].map((c) => (
           <button
             key={c ?? "default"}
             className={cx(
