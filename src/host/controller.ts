@@ -3,6 +3,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';
 import * as vscode from 'vscode';
+import { findCliFiles, isWorkspaceFile, localLocations, listCliEntries, probeCli } from '../core/cliDetectors';
 import { ClaudeAdapter } from '../core/agents/claude';
 import { CodexAdapter } from '../core/agents/codex';
 import { GeminiAdapter } from '../core/agents/gemini';
@@ -353,11 +354,26 @@ export class Controller implements vscode.Disposable {
 
   private async runAddMember(origin: vscode.Webview | undefined, ui: WizardUi): Promise<void> {
     const s = t().addMember;
+    const locations = localLocations(vscode.workspace.workspaceFolders?.[0]?.uri.fsPath);
+    const originChat = origin ?? this.lastFocused ?? (this.panel?.active ? this.panel.webview : undefined);
     const done = await runAddMember({
       ui,
-      candidates: () => openCodeCandidates(savedPaths()),
-      probe: (path, signal) => new OpenCodeAdapter('opencode', () => ({ path }), this.logger()).probe(signal),
-      agents: (path, home, signal) => new OpenCodeAdapter('opencode', () => ({ path, home }), this.logger()).agentChoices(signal),
+      files: async d => {
+        if (d.id === 'opencode') return (await openCodeCandidates(savedPaths())).filter(f => isAbsolute(f.path));
+        const key = d.id === 'codex' ? 'openai.chatgpt' : d.id === 'claude' ? 'anthropic.claude-code' : undefined;
+        const bundled = key && vscode.extensions.getExtension(key)?.extensionPath;
+        const saved = d.builtin && vscode.workspace.getConfiguration('harness').inspect<string>('agents.' + d.builtin + '.path')?.globalValue;
+        return findCliFiles(d, { ...locations, bundled, saved: saved ? [saved] : [] });
+      },
+      version: async (d, file, signal) => {
+        if (await isWorkspaceFile(file, locations.workspace)) return { error: t().detectors.workspaceFile };
+        return probeCli(d, file, signal);
+      },
+      identifyOpenCode: (path, version, signal) => new OpenCodeAdapter('opencode', () => ({ path }), this.logger()).probe(signal, version),
+      list: (d, file, signal) => listCliEntries(d, file, vscode.workspace.isTrusted ? locations : { ...locations, workspace: undefined }, signal),
+      bridge: (action, id) => action === 'draft' ? this.draftBridge(id, originChat) :
+        action === 'open' ? this.openBridgeGuide(id) : this.copyOnboarding(id),
+      agents: (path, home, signal) => new OpenCodeAdapter('opencode', () => ({ path, home }), this.logger()).agentChoices(signal, 10_000),
       taken: mentionTaken,
       save: saveMember,
     });

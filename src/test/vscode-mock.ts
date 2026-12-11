@@ -105,6 +105,7 @@ function quickInput(kind: 'pick' | 'input') {
   const hide = event<void>();
   const button = event<unknown>();
   const change = event<string>();
+  let disposed = false;
   const w: any = {
     items: [],
     activeItems: [],
@@ -116,13 +117,14 @@ function quickInput(kind: 'pick' | 'input') {
     onDidHide: hide.on,
     onDidTriggerButton: button.on,
     onDidChangeValue: change.on,
-    dispose() {},
+    dispose() { disposed = true; },
     show() {
       void answer();
     },
   };
   const answer = async () => {
-    for (let i = 0; i < 500 && (w.busy || (kind === 'pick' && !w.items.length)); i++) await new Promise((r) => setTimeout(r, 20));
+    for (let i = 0; i < 500 && !disposed && (w.busy || (kind === 'pick' && !w.items.length)); i++) await new Promise((r) => setTimeout(r, 20));
+    if (disposed) return;
     const shown: QuickShown = {
       step: w.step,
       placeholder: w.placeholder,
@@ -305,3 +307,7 @@ export function fakeWebview() {
     posted,
   };
 }
+
+export const extensions = { getExtension: (_id: string) => undefined };
+
+export const QuickPickItemKind = { Separator: -1 };

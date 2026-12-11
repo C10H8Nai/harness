@@ -1,11 +1,9 @@
 import * as vscode from 'vscode';
-import { samePath } from '../core/agents/opencode';
+import { CliCatalogue, type CatalogueDeps } from './cliCatalogue';
+import { DETECTORS, type Detector } from '../core/cliDetectors';
 import { labelProblem, memberKey, memberProblem } from '../core/roster';
 import type { AgentId, Autonomy } from '../core/types';
 import { t } from '../i18n';
-
-/** Where a CLI the wizard found came from. */
-export type Source = 'path' | 'desktop' | 'saved' | 'chosen';
 
 /** What the wizard writes into `harness.extraAgents`: one member. */
 export interface NewMember {
@@ -26,6 +24,7 @@ export interface PickItem<T> {
   description?: string;
   detail?: string;
   value: T;
+  group?: string;
 }
 
 /**
@@ -37,6 +36,8 @@ export interface PickOptions<T> {
   placeholder: string;
   items: PickItem<T>[] | Promise<{ items: PickItem<T>[]; placeholder?: string }>;
   canBack: boolean;
+  autoSelect?(items: PickItem<T>[]): T | undefined;
+  observe?(update: (items: PickItem<T>[]) => void, signal: AbortSignal): Promise<void>;
 }
 
 export interface WizardUi {
@@ -47,12 +48,7 @@ export interface WizardUi {
   error(message: string): void;
 }
 
-export interface WizardDeps {
-  ui: WizardUi;
-  /** OpenCode's files on this computer. */
-  candidates(): Promise<{ path: string; source: Exclude<Source, 'chosen'> }[]>;
-  /** The version a file reports once it is known to be OpenCode, or why it can't be used. Calls no model. */
-  probe(path: string, signal: AbortSignal): Promise<{ version: string } | { error: string }>;
+export interface WizardDeps extends CatalogueDeps {
   /** The agents of that file with that config folder, or why there are none. Calls no model. */
   agents(path: string, home: string | undefined, signal: AbortSignal): Promise<Agents>;
   /** Is the @word already someone's (the host's names: built-in aliases, the user's own words). */
@@ -64,7 +60,6 @@ export interface WizardDeps {
 /** The name or id (the message) is a member's in the user's settings, saved since the wizard checked or not in effect here. */
 export class NameTaken extends Error {}
 
-const INSTALL_URL = 'https://opencode.ai/docs';
 const STEPS = 5;
 const ID = /^[a-z0-9][a-z0-9-]{0,19}$/;
 
@@ -89,17 +84,11 @@ export async function runAddMember(deps: WizardDeps): Promise<{ member: NewMembe
 async function walk(deps: WizardDeps, signal: AbortSignal): Promise<{ member: NewMember; effective: boolean } | undefined> {
   const s = t().addMember;
   const { ui } = deps;
-  // The files found, and what each reports, are asked once: going back to the step doesn't look again.
-  let found: Promise<{ path: string; source: Source }[]> | undefined;
-  const probes = new Map<string, Promise<{ version: string } | { error: string }>>();
-  const probe = (p: string) => {
-    if (!probes.has(p)) probes.set(p, deps.probe(p, signal));
-    return probes.get(p)!;
-  };
-  // Files the user chose, newest first; one that can't be used is said once and dropped.
-  const chosen: string[] = [];
+  const catalogue = new CliCatalogue(deps);
+  let brand: Detector = DETECTORS[0];
+  let chooseInstallation = false;
   // Each file and folder asks the CLI once; a reply for another pair never lands on the current one.
-  const lists = new Map<string, Promise<Agents>>();
+  const lists = new Map<string, Agents>();
   let path: string | undefined;
   let version = '';
   let home: string | undefined;
@@ -117,10 +106,13 @@ async function walk(deps: WizardDeps, signal: AbortSignal): Promise<{ member: Ne
   const back = () => {
     step = trail.pop() ?? 'type';
   };
-  const agentsOf = (p: string, h: string | undefined) => {
-    const key = `${p}\n${h ?? ''}`;
-    if (!lists.has(key)) lists.set(key, deps.agents(p, h, signal));
-    return lists.get(key)!;
+  const agentsOf = async (p: string, h: string | undefined, stop = signal) => {
+    const key = JSON.stringify([p, h]);
+    const cached = lists.get(key);
+    if (cached) return cached;
+    const result = await deps.agents(p, h, stop);
+    if (!stop.aborted) lists.set(key, result);
+    return result;
   };
   const nameProblem = (m: { id: string; label: string }): string | undefined => {
     const kind = memberProblem(m, deps.taken);
@@ -131,56 +123,29 @@ async function walk(deps: WizardDeps, signal: AbortSignal): Promise<{ member: Ne
     // `go` and `back` move the step from closures, which the compiler doesn't follow: read it afresh each turn.
     const now = step as Step;
     if (now === 'type') {
-      const r = await ui.pick({ step: 1, placeholder: s.pickCli, canBack: false, items: [{ label: 'OpenCode', description: s.opencodeHint, value: 'opencode' as const }] });
+      const r = await catalogue.choose();
       if (r === undefined || r === BACK) return undefined;
+      brand = r;
+      chooseInstallation = false;
       go('binary');
     } else if (now === 'binary') {
-      found ??= deps.candidates();
-      // The files are checked while the step shows itself busy, so it can be left from the start. Every file found is
-      // listed, even when there is one: the user sees which file the member will run.
-      const listed = (async () => {
-        const all = [...chosen.map((p) => ({ path: p, source: 'chosen' as Source })), ...(await found!)].filter(
-          (c, i, xs) => xs.findIndex((x) => samePath(x.path, c.path)) === i,
-        );
-        const probed = await Promise.all(all.map(async (c) => ({ ...c, v: await probe(c.path) })));
-        const files = probed.flatMap((c) => ('version' in c.v ? [{ path: c.path, source: c.source, version: c.v.version }] : []));
-        const problems = probed.flatMap((c) => ('error' in c.v ? [{ path: c.path, chosen: c.source === 'chosen', why: s.notUsable(c.path, c.v.error) }] : []));
-        for (const p of problems) if (p.chosen) chosen.splice(chosen.indexOf(p.path), 1);
-        const mine = problems.filter((p) => p.chosen).map((p) => p.why);
-        return { files, note: mine.length ? mine.join('; ') : files.length ? undefined : s.noneFound(problems.map((p) => p.why).join('; ')) };
-      })();
-      type B = { kind: 'file'; path: string; version: string } | { kind: 'browse' } | { kind: 'install' };
-      const r = await ui.pick<B>({
-        step: 2,
-        placeholder: s.pickBinary,
-        canBack: true,
-        items: listed.then(({ files, note }) => ({
-          items: [
-            ...files.map((f) => ({ label: `OpenCode ${f.version}`, description: s.source[f.source], detail: f.path, value: { kind: 'file' as const, path: f.path, version: f.version } })),
-            { label: s.browse, value: { kind: 'browse' as const } },
-            { label: s.install, value: { kind: 'install' as const } },
-          ],
-          placeholder: note,
-        })),
-      });
+      const r = await catalogue.binary(brand, !chooseInstallation);
       if (r === undefined) return undefined;
-      if (r === BACK) back();
-      else if (r.kind === 'install') ui.open(INSTALL_URL);
-      else if (r.kind === 'browse') {
-        // Listed first on the step shown again, once checked like the others.
-        const file = await ui.file('file');
-        if (file && !chosen.some((p) => samePath(p, file))) chosen.unshift(file);
-      } else {
-        ({ path, version } = r);
-        go('agent');
+      if (r === BACK) { back(); continue; }
+      if (brand.id !== 'opencode') {
+        if (await catalogue.inspect(brand, r.path, r.version) === BACK) { chooseInstallation = true; continue; }
+        return undefined;
       }
+      ({ path, version } = r);
+      go('agent');
     } else if (now === 'agent') {
       type A = { kind: 'default' } | { kind: 'fixed'; id: string } | { kind: 'split' } | { kind: 'home' };
+      const agentStep = new AbortController();
       const r = await ui.pick<A>({
         step: 3,
         placeholder: s.pickAgent,
         canBack: true,
-        items: agentsOf(path!, home).then((res) => ({
+        items: agentsOf(path!, home, agentStep.signal).then((res) => ({
           items: [
             { label: s.cliDefault, description: s.cliDefaultHint, value: { kind: 'default' as const } },
             ...('agents' in res ? res.agents : []).map((a) => ({ label: a.id, description: a.description, value: { kind: 'fixed' as const, id: a.id } })),
@@ -189,7 +154,7 @@ async function walk(deps: WizardDeps, signal: AbortSignal): Promise<{ member: Ne
           ],
           placeholder: 'error' in res ? s.noAgents(res.error) : res.agents.length ? undefined : s.noAgents(s.emptyList),
         })),
-      });
+      }).finally(() => agentStep.abort());
       if (r === undefined) return undefined;
       if (r === BACK) back();
       else if (r.kind === 'home') {
@@ -375,20 +340,32 @@ export function quickInputUi(): WizardUi {
         const qp = vscode.window.createQuickPick<vscode.QuickPickItem & { value: T }>();
         qp.title = s.title;
         qp.step = o.step;
-        qp.totalSteps = STEPS;
+        qp.totalSteps = o.observe ? undefined : STEPS;
         qp.placeholder = o.placeholder;
         qp.ignoreFocusOut = true;
         qp.matchOnDescription = true;
+        qp.keepScrollPosition = !!o.observe;
         qp.buttons = o.canBack ? [vscode.QuickInputButtons.Back] : [];
+        const observation = new AbortController();
         let settled = false;
         const finish = (v: T | typeof BACK | undefined) => {
           if (settled) return;
           settled = true;
+          observation.abort();
           qp.dispose();
           done(v);
         };
         const show = (items: PickItem<T>[], placeholder?: string) => {
-          qp.items = items;
+          const automatic = o.autoSelect?.(items);
+          if (automatic !== undefined) { finish(automatic); return; }
+          const active = qp.activeItems[0]?.value;
+          qp.items = items.flatMap(item => item.group
+            ? [{ label: item.group, kind: vscode.QuickPickItemKind.Separator, value: item.value }, item]
+            : [item]);
+          if (active !== undefined && o.observe && !qp.value) {
+            const keep = qp.items.find(i => i.kind !== vscode.QuickPickItemKind.Separator && i.value === active);
+            if (keep) qp.activeItems = [keep];
+          }
           if (placeholder) qp.placeholder = placeholder;
           qp.busy = false;
         };
@@ -407,6 +384,8 @@ export function quickInputUi(): WizardUi {
         });
         qp.onDidHide(() => finish(undefined));
         qp.show();
+        if (!settled) void o.observe?.(items => { if (!settled) show(items); }, observation.signal)
+          .catch(e => { if (!settled) qp.placeholder = String(e); });
       });
     },
     input(o) {

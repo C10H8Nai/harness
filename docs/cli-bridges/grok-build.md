@@ -21,7 +21,7 @@ Warning: on 2026-12-08 the Cursor docs redirect to docs.grok.com. The CLI is in 
 - Output shape: Not verified. Look for `grok` first, then `cursor-agent` and `agent`.
 
 ## 2. List its agents
-- Command: `grok inspect --json` prints the rules, skills, plugins, hooks and MCP servers found in the current directory. The sources above do not say it lists named agents; Harness reads it as the closest thing to an agent list.
+- Command: `grok inspect --json` prints the rules, skills, plugins, hooks and MCP servers found in the current directory. The sources above do not say it lists named agents; Harness offers the CLI default. See the [CLI reference](https://docs.grok.com/build/cli/reference.md).
 - Built-in modes: Agent, Plan, Ask. Config: project `.grok/`, global `~/.grok/config.toml`; legacy `.cursor/rules/`.
 - Default: pass no mode or agent flag.
 

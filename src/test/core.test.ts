@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { DETECTORS, findCliFiles, isWorkspaceFile, listCliEntries, probeCli } from '../core/cliDetectors';
 import { fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
 import { ClaudeAdapter, parseClaudeLimits, parseClaudeUsage } from '../core/agents/claude';
 import { CodexAdapter, parseCodexModels, parseCodexRateLimits } from '../core/agents/codex';
@@ -810,4 +811,110 @@ test('bridge draft: goes after the input exactly as typed, as its own paragraph 
   assert.equal(appendDraft('a', 'D'), 'a\n\nD');
   assert.equal(appendDraft('a\n', 'D'), 'a\n\nD');
   assert.equal(appendDraft('a\n\n', 'D'), 'a\n\nD');
+});
+
+test('CLI detectors: inventory, EOF, definitions and list commands for every brand without dispatch', async (ctx) => {
+  const root = mkdtempSync(join(tmpdir(), 'harness-detectors-'));
+  ctx.after(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin'),
+    workspace = join(root, 'project'),
+    home = join(root, 'home');
+  for (const dir of [bin, workspace, home]) mkdirSync(dir);
+  const locations = { workspace, home, pathDirs: [workspace, bin, bin, '.'] };
+  const signal = new AbortController().signal;
+  const log = join(root, 'args.jsonl');
+  function standIn(dir: string, name: string, body: string) {
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, name);
+    writeFileSync(
+      file,
+      '#!/usr/bin/env node\n' +
+        'process.stdin.resume();process.stdin.once("end",()=>{const args=process.argv.slice(2);' +
+        'require("node:fs").appendFileSync(' +
+        JSON.stringify(log) +
+        ',JSON.stringify(args)+"\\n");' +
+        body +
+        '});',
+    );
+    chmodSync(file, 0o755);
+    if (process.platform !== 'win32') return file;
+    writeFileSync(file + '.cmd', '@node "%~dp0' + name + '" %*\r\n');
+    return file + '.cmd';
+  }
+  assert.equal(DETECTORS.length, 19);
+  for (const d of DETECTORS) {
+    const expectedVersion = d.id === 'grok-build' ? 'version' : '--version';
+    const script =
+      'if(args[0]===' +
+      JSON.stringify(expectedVersion) +
+      ')console.log("v1.0");' +
+      'else if(args.join(" ")==="recipe list --format json" || args.join(" ")==="config agents --json")console.log(JSON.stringify([{name:"tester",description:"public",prompt:"SECRET"}]));' +
+      'else if(args.join(" ")==="agents")console.log("tester");else process.exitCode=77;';
+    const executable = standIn(bin, d.names[0], script);
+    standIn(workspace, d.names[0], 'process.exitCode=78;');
+    const files = await findCliFiles(d, locations);
+    assert.deepEqual(
+      files.map(({ path, source }) => [path, source]),
+      [[executable, 'path']],
+      d.id,
+    );
+    assert.ok(await isWorkspaceFile(join(workspace, d.names[0]), workspace));
+    assert.deepEqual(await probeCli(d, executable, signal), { version: 'v1.0' }, d.id);
+    if (d.folders) {
+      const ext = d.folders.extensions.at(-1)!;
+      const source =
+        ext === '.json'
+          ? '{"name":"tester","description":"public","prompt":"SECRET"}'
+          : ext === '.toml'
+            ? 'name = "tester"\ndescription = "public"\n[prompt]\ndescription = "SECRET"'
+            : '---\nname: tester\ndescription: public\n---\ndescription: SECRET';
+      for (const [rootDir, dir, contents] of [
+        [home, d.folders.user[0], source.replace('public', 'old')],
+        [workspace, d.folders.project[0], source],
+      ]) {
+        mkdirSync(join(rootDir, dir), { recursive: true });
+        writeFileSync(join(rootDir, dir, 'definition' + ext), contents);
+      }
+    }
+    const found = await listCliEntries(d, executable, locations, signal);
+    if (d.folders || d.id === 'cline' || d.id === 'goose') {
+      assert.deepEqual(found.entries, [{ name: 'tester', description: 'public', kind: d.id === 'goose' ? 'recipe' : 'agent' }], d.id);
+    } else if (d.id === 'agy') assert.deepEqual(found.entries, [{ name: 'tester', kind: 'agent' }]);
+    else assert.deepEqual(found, { entries: [] }, d.id);
+  }
+  const calls: string[][] = readFileSync(log, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.equal(calls.length, DETECTORS.length + 3, 'only versions and the three supported inventory commands ran');
+  const claude = DETECTORS.find((d) => d.id === 'claude')!;
+  const bundled = join(root, 'extension');
+  const bundledFile = standIn(join(bundled, 'resources', 'native-binary'), 'claude', 'console.log("9.8.7");');
+  const installs = await findCliFiles(claude, { ...locations, bundled, saved: [bundledFile] });
+  assert.deepEqual(installs.map(f => f.source), ['path', 'extension']);
+  assert.deepEqual(await probeCli(claude, installs[1].path, signal), { version: '9.8.7' });
+  if (process.platform === 'win32') {
+    const linked = join(bin, 'linked.cmd');
+    writeFileSync(linked, '@node "' + join(workspace, 'claude') + '" %*');
+    assert.equal(await isWorkspaceFile(linked, workspace), true);
+  }
+  const d = DETECTORS.find((d) => d.id === 'copilot-cli')!;
+  const shim = standIn(join(root, 'launcher'), 'copilot', 'console.error("GitHub Copilot CLI was not found");process.exitCode=127;');
+  assert.ok('launcher' in (await probeCli(d, shim, signal)));
+  const bad = standIn(join(root, 'error'), 'copilot', 'console.error("another error");process.exitCode=127;');
+  assert.ok(!('launcher' in (await probeCli(d, bad, signal))));
+  const goose = DETECTORS.find((d) => d.id === 'goose')!;
+  const second = standIn(join(root, 'other'), 'goose', 'console.log("invalid list");');
+  const two = await findCliFiles(goose, { ...locations, saved: [second] });
+  assert.deepEqual(
+    two.map((f) => f.source),
+    ['path', 'saved'],
+  );
+  assert.ok((await listCliEntries(goose, second, locations, signal)).error);
+  const slow = standIn(join(root, 'slow'), 'goose', 'setInterval(()=>{},1000);');
+  assert.deepEqual(await listCliEntries(goose, slow, locations, signal, 250), { entries: [], error: t().detectors.timeout });
+  const ac = new AbortController();
+  const pending = probeCli(goose, slow, ac.signal);
+  ac.abort();
+  assert.deepEqual(await pending, { error: t().addMember.cancel });
 });
