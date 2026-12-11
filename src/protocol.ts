@@ -3,6 +3,7 @@ import type { AgentId, Autonomy, Prefs, ViewState } from './core/types';
 /** Webview → extension host. */
 export type ToHost =
   | { type: 'ready' }
+  | { type: 'focus' }
   | { type: 'send'; text: string; prefs: Prefs }
   | { type: 'stop' }
   | { type: 'prefs'; prefs: Prefs }

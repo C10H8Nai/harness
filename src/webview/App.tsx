@@ -46,8 +46,13 @@ export function App() {
       if (e.data?.type === 'draft') setDraft(e.data.text);
     };
     window.addEventListener('message', onMessage);
+    const onFocus = () => post({ type: 'focus' });
+    window.addEventListener('focus', onFocus);
     post({ type: 'ready' });
-    return () => window.removeEventListener('message', onMessage);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      window.removeEventListener('focus', onFocus);
+    };
   }, []);
 
   // Follow the stream while the user is at the bottom; leave them alone when they scroll up.

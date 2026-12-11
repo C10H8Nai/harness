@@ -87,6 +87,8 @@ export class Controller implements vscode.Disposable {
   /** A new member's @name or a bridge draft waiting for the chat view to load, and the views loaded (said they were ready). */
   private pendingInput?: InputMessage;
   private readonly loaded = new WeakSet<vscode.Webview>();
+  /** The chat view the user was last in: a bridge draft from the command palette goes there (P01S11C03). */
+  private lastFocused?: vscode.Webview;
   /** Each member's CLI agents, asked once while its settings stay the same: every card menu opening would rerun the CLI. */
   private cliAgentLists = new Map<AgentId, Promise<{ agents: { id: string; description?: string }[] } | { error: string }>>();
   /** Where each member's entry is in the list in effect. */
@@ -431,9 +433,10 @@ export class Controller implements vscode.Disposable {
    * finishes the task and sends it; whether the member may bridge is for the guide's rules, not for this draft.
    */
   async draftBridge(brand?: string, origin?: vscode.Webview): Promise<void> {
-    // Run from the command palette, the draft belongs to the chat the user was in: the editor tab if it was active.
+    // Run from the command palette, the draft belongs to the chat the user was last in. The editor tab stays the active
+    // editor while the side bar has the focus, so its `active` only decides when no chat has had the focus yet.
     // Taken before the picker opens, which moves the focus.
-    origin ??= this.panel?.active ? this.panel.webview : undefined;
+    origin ??= this.lastFocused ?? (this.panel?.active ? this.panel.webview : undefined);
     const pick = await this.pickBridge(brand);
     if (pick === undefined) return;
     const known = BRIDGE_BRANDS.find((b) => b.id === pick);
@@ -470,6 +473,9 @@ export class Controller implements vscode.Disposable {
   private async handle(m: ToHost, from?: vscode.Webview): Promise<void> {
     if (!vscode.workspace.isTrusted && RUNS_AGENTS.has(m.type)) return this.emit();
     switch (m.type) {
+      case 'focus':
+        if (from) this.lastFocused = from;
+        return;
       case 'ready':
         if (from) this.loaded.add(from);
         this.deliverMention();
