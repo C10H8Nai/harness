@@ -572,7 +572,7 @@ export function chatName(conv: Pick<Conversation, 'name' | 'title' | 'messages'>
 }
 
 /** What a team tab's title says about its chat (P01S01C03 D11). */
-export type TabStatus = 'running' | 'waiting' | 'done' | 'stopped' | 'error';
+export type TabStatus = 'running' | 'waiting' | 'done' | 'stopped' | 'error' | 'interrupted';
 
 /**
  * A team tab's status: running, or how the work since the CEO's last message ended as a whole. Stopped if any of it
@@ -589,7 +589,9 @@ export function tabStatus(conv: Pick<Conversation, 'messages'>, running: boolean
   const last = answers[answers.length - 1];
   if (!last) return undefined;
   const current = answers.filter((m, i) => !answers.slice(i + 1).some((n) => n.replyTo === m.replyTo && (n.agent === m.agent || m.outOfQuota)));
-  if (current.some((m) => m.status === 'stopped')) return 'stopped';
+  // Cut off only by a crash or a reload (P01S13): interrupted, not stopped by the CEO.
+  const stopped = current.filter((m) => m.status === 'stopped');
+  if (stopped.length) return stopped.every((m) => m.interrupted) ? 'interrupted' : 'stopped';
   if (current.some((m) => m.status === 'error')) return 'error';
   if (last.kind === 'report' && last.teamStatus && last.teamStatus.status !== 'done') return 'waiting';
   return last.status === 'done' ? 'done' : undefined;

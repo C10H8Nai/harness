@@ -371,6 +371,7 @@ test('tabs: a title tells the task and how its latest work ended; a second tab c
       // The tab closed with one member still at work, whichever answered first.
       after(answer('codex', 'done'), answer('claude', 'stopped')),
       after(answer('claude', 'stopped'), answer('codex', 'done')),
+      after(answer('claude', 'stopped', { interrupted: true }), answer('codex', 'done')),
       after(answer('claude', 'error'), answer('codex', 'done')),
       // Done over: a rerun, a colleague taking over when the quota ran out.
       after(answer('claude', 'stopped'), answer('claude', 'done')),
@@ -380,7 +381,7 @@ test('tabs: a title tells the task and how its latest work ended; a second tab c
       // A stop before the CEO's latest message is over.
       { ...q, messages: [ask, answer('claude', 'stopped'), { ...ask, id: 'next' }, answer('claude', 'done', { replyTo: 'next' })] },
     ].map((c) => tabStatus(c, false)),
-    [undefined, 'done', 'stopped', 'stopped', 'error', 'done', 'done', 'waiting', 'done', 'done'],
+    [undefined, 'done', 'stopped', 'stopped', 'interrupted', 'error', 'done', 'done', 'waiting', 'done', 'done'],
   );
   assert.equal(tabStatus(q, true), 'running');
 

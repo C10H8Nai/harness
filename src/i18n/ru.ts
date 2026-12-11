@@ -320,7 +320,7 @@ export const ru: Strings = {
     statusIdle: 'Открыть чат команды',
     renameTitle: 'Переименовать вкладку',
     renamePrompt: 'Имя остаётся у этого чата, в том числе после перезагрузки.',
-    tabStatus: { running: 'Выполняется', waiting: 'Ждёт вас', done: 'Готово', stopped: 'Остановлено', error: 'Ошибка' },
+    tabStatus: { running: 'Выполняется', waiting: 'Ждёт вас', done: 'Готово', stopped: 'Остановлено', error: 'Ошибка', interrupted: 'Прервано' },
     nothingToReopen: 'Нет закрытых вкладок команды.',
   },
 

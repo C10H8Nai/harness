@@ -331,7 +331,7 @@ export const en = {
     statusIdle: 'Open the team chat',
     renameTitle: 'Rename tab',
     renamePrompt: 'The name stays with this chat, also after a reload.',
-    tabStatus: { running: 'Running', waiting: 'Waiting for you', done: 'Done', stopped: 'Stopped', error: 'Failed' },
+    tabStatus: { running: 'Running', waiting: 'Waiting for you', done: 'Done', stopped: 'Stopped', error: 'Failed', interrupted: 'Interrupted' },
     nothingToReopen: 'No closed team tab to reopen.',
   },
 
