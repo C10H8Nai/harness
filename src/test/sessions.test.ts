@@ -208,3 +208,151 @@ test('tabs: the editor title action opens a fresh chat in the active group for t
   assert.deepEqual(state.conversation.messages, []);
   assert.equal((await snapshot(sidebar)).conversation.id, sidebarId);
 });
+
+test('tabs: a name given to a tab stays with its chat, through the focus moving, a reload and the first message (P01S01C04)', async () => {
+  const x = chat('X'), y = chat('Y'), old = chat('Old');
+  const globalState = memento(), workspaceState = memento();
+  let host = startHost({ saved: [x, y, old], last: x.id, globalState, workspaceState });
+  const ask = window.showInputBox;
+  try {
+    const a = host.restore(panelMemory(x.id, true, PREFS));
+    const b = host.restore(panelMemory(y.id, true, PREFS));
+    await Promise.all([a.done, b.done]);
+    await snapshot(a.panel.webview);
+    await snapshot(b.panel.webview);
+    // The box remembers the chat of the tab it was opened on: moving to B while typing still names A.
+    a.panel.setActive(true);
+    (window as any).showInputBox = async () => {
+      a.panel.setActive(false);
+      b.panel.setActive(true);
+      await b.panel.webview.send({ type: 'focus' });
+      return '  驗證報表  ';
+    };
+    await mock.commands.get('harness.renameTab')!();
+    (window as any).showInputBox = ask;
+    assert.equal(a.panel.title, '驗證報表');
+    assert.equal(b.panel.title, 'AI Team');
+    assert.equal(latest(a.panel.webview).conversation.name, '驗證報表');
+    assert.equal(host.onDisk(x.id)?.name, '驗證報表');
+    const entry = workspaceState.get<{ id: string; title: string; name?: string }[]>('harness.conversations')!.find((e) => e.id === x.id);
+    assert.deepEqual([entry?.name, entry?.title], ['驗證報表', 'X'], 'the window lists the name; the first message title stays for the phone');
+    // Cancelling, or leaving only spaces, keeps B's name.
+    for (const answer of [undefined, '   ']) {
+      mock.inputBox = answer;
+      await mock.commands.get('harness.renameTab')!();
+    }
+    assert.equal(b.panel.title, 'AI Team');
+    assert.equal(latest(b.panel.webview).conversation.name, undefined);
+    // A new tab named before its first message is saved with no messages; an unnamed new tab still isn't.
+    await mock.commands.get('harness.newChat')!();
+    const c = mock.panels.at(-1)!;
+    const blankId = (await snapshot(c.webview)).conversation.id;
+    await mock.commands.get('harness.newChat')!();
+    const unnamedId = (await snapshot(mock.panels.at(-1)!.webview)).conversation.id;
+    // Restored panels aren't in the mock's list, so B is put in the background by hand.
+    b.panel.setActive(false);
+    c.setActive(true);
+    mock.inputBox = '草稿頁';
+    await mock.commands.get('harness.renameTab')!();
+    assert.deepEqual([host.onDisk(blankId)?.name, host.onDisk(blankId)?.messages], ['草稿頁', []]);
+    assert.equal(host.onDisk(unnamedId), undefined);
+    const saved = [host.onDisk(x.id)!, y, old, host.onDisk(blankId)!];
+    await deactivate();
+    host.dispose();
+
+    // A stand-in Claude that answers at once (a node script, so this runs on Windows too).
+    const dir = mkdtempSync(join(tmpdir(), 'harness-named-'));
+    const release = join(dir, 'release');
+    writeFileSync(release, '');
+    const claude = silentCli({ calls: join(dir, 'calls'), release });
+    host = startHost({ saved, last: x.id, globalState, workspaceState, settings: { 'harness.agents.claude.path': claude } });
+    const a2 = host.restore(panelMemory(x.id, true, PREFS));
+    const c2 = host.restore(panelMemory(blankId, false, PREFS));
+    const o2 = host.restore(panelMemory(old.id, true, PREFS));
+    await Promise.all([a2.done, c2.done, o2.done]);
+    assert.equal((await snapshot(a2.panel.webview)).conversation.name, '驗證報表');
+    assert.equal(a2.panel.title, '驗證報表');
+    const blank = await snapshot(c2.panel.webview);
+    assert.deepEqual([blank.conversation.id, blank.conversation.name, blank.chatMissing], [blankId, '草稿頁', undefined]);
+    assert.equal(c2.panel.title, '草稿頁');
+    // A chat saved before names existed keeps the title of its first message.
+    assert.deepEqual([(await snapshot(o2.panel.webview)).conversation.name, o2.panel.title], [undefined, 'AI Team']);
+    // The first message titles the chat as before, but the tab keeps the user's name.
+    await until(() => latest(c2.panel.webview)?.agents.find((g) => g.id === 'claude')?.installed || undefined, 'Claude detected');
+    await c2.panel.webview.send({ type: 'send', text: '@claude first question', prefs: PREFS });
+    const answered = await until(() => {
+      const s = latest(c2.panel.webview);
+      return s?.conversation.messages.some((m) => m.agent === 'claude' && m.status === 'done') && !s.running ? s : undefined;
+    }, 'first answer');
+    assert.deepEqual([answered.conversation.name, c2.panel.title], ['草稿頁', '草稿頁']);
+    assert.notEqual(answered.conversation.title, '草稿頁');
+  } finally {
+    (window as any).showInputBox = ask;
+    mock.inputBox = undefined;
+    await deactivate();
+    host.dispose();
+  }
+});
+
+test('tabs: "Move Tab to New Window" hands the tab in front to VS Code\'s own command (P01S01C04)', async (t) => {
+  const { sidebar, dispose } = startHost({ saved: [chat('X')] });
+  t.after(dispose);
+  await snapshot(sidebar);
+  await mock.commands.get('harness.moveTabToNewWindow')!();
+  assert.ok(!mock.executed.includes('workbench.action.moveEditorToNewWindow'), 'no team tab in front: nothing moves');
+  const tab = await moveSidebar(sidebar);
+  tab.setActive(false);
+  const reveals = tab.reveals;
+  tab.setActive(true);
+  await mock.commands.get('harness.moveTabToNewWindow')!();
+  assert.equal(tab.reveals, reveals + 1, 'brought to the front first, so VS Code moves this tab');
+  assert.equal(mock.executed.at(-1), 'workbench.action.moveEditorToNewWindow');
+});
+
+test('tabs: a named blank chat reopens from the side bar after a reload; a name typed while its tab moved on still lands (P01S01C04)', async () => {
+  const x = chat('X'), y = chat('Y');
+  const globalState = memento(), workspaceState = memento();
+  let host = startHost({ saved: [x, y], last: x.id, globalState, workspaceState });
+  const ask = window.showInputBox;
+  try {
+    await snapshot(host.sidebar);
+    await moveSidebar(host.sidebar);
+    await mock.commands.get('harness.newChat')!();
+    const b = mock.panels.at(-1)!;
+    const blankId = (await snapshot(b.webview)).conversation.id;
+    // While the box is open, the blank tab is replaced by Y (as a pick from the history does): the name still goes to
+    // the blank chat it was typed for, and Y keeps no name.
+    (window as any).showInputBox = async () => {
+      await b.webview.send({ type: 'openChat', id: y.id });
+      return '草稿頁';
+    };
+    await mock.commands.get('harness.renameTab')!();
+    assert.deepEqual([host.onDisk(blankId)?.name, host.onDisk(blankId)?.messages], ['草稿頁', []]);
+    const shown = await snapshot(b.webview);
+    assert.deepEqual([shown.conversation.id, shown.conversation.name, b.title], [y.id, undefined, 'AI Team']);
+    // A chat deleted while its box is open stays deleted.
+    (window as any).showInputBox = async () => {
+      await b.webview.send({ type: 'deleteChat', id: y.id });
+      return 'too late';
+    };
+    await mock.commands.get('harness.renameTab')!();
+    (window as any).showInputBox = ask;
+    assert.equal(host.onDisk(y.id), undefined);
+    assert.ok(!workspaceState.get<{ id: string }[]>('harness.conversations')!.some((e) => e.id === y.id));
+    // Opened in the side bar from the history, the named blank chat is the one the window comes back to.
+    await host.sidebar.send({ type: 'openChat', id: blankId });
+    assert.equal((await snapshot(host.sidebar)).conversation.name, '草稿頁');
+    const saved = [host.onDisk(blankId)!, x];
+    await deactivate();
+    host.dispose();
+    assert.equal(workspaceState.get('harness.lastConversation'), blankId);
+    host = startHost({ saved, globalState, workspaceState });
+    await host.sidebar.send({ type: 'ready' });
+    const back = await until(() => (latest(host.sidebar)?.conversation.id === blankId ? latest(host.sidebar) : undefined), 'the named blank chat comes back');
+    assert.equal(back.conversation.name, '草稿頁');
+  } finally {
+    (window as any).showInputBox = ask;
+    await deactivate();
+    host.dispose();
+  }
+});

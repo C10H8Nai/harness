@@ -451,3 +451,29 @@ function nested(html: string): boolean {
   }
   return !stack.length;
 }
+
+test('telegram tabs: a name given in the window stays there; the phone keeps first-message titles and its chat list (P01S01C04)', async (testContext) => {
+  const { tg, host, a, state } = await pairedHost();
+  testContext.after(async () => { vscode.mock.inputBox = undefined; host.dispose(); await tg.close(); });
+  const words = strings().telegram;
+  const texts = () => tg.sent().map((c) => String(c.body.text));
+  a.setActive(true);
+  vscode.mock.inputBox = 'Desk name';
+  await vscode.mock.commands.get('harness.renameTab')!();
+  assert.ok(state(a).history.some((h) => h.name === 'Desk name' && h.blank), 'the window lists the named blank chat');
+  let before = texts().length;
+  tg.say('/chats');
+  await until(() => texts().slice(before).includes(words.noChats), 'the phone list has no blank chats');
+  tg.say('@codex hello from the phone');
+  await until(() => texts().some((x) => x.includes('<b>Codex</b>')), 'Codex answer');
+  before = texts().length;
+  tg.say('/status');
+  const status = await until(() => texts().slice(before).find((x) => x.includes('«@codex hello from the phone»')), 'status shows the first message title');
+  assert.ok(!status.includes('Desk name'));
+  before = tg.sent().length;
+  tg.say('/chats');
+  const list = await until(() => tg.sent().slice(before).find((c) => c.body.reply_markup?.inline_keyboard), 'chat list');
+  const buttons: string[] = list.body.reply_markup.inline_keyboard.flat().map((k: { text: string }) => k.text);
+  assert.ok(buttons.some((k) => k.includes('@codex hello from the phone')) && !buttons.some((k) => k.includes('Desk name')));
+  assert.equal(state(a).conversation.name, 'Desk name');
+});

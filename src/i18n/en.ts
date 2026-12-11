@@ -313,6 +313,8 @@ export const en = {
     attachSkipped: (name: string) => `Couldn’t attach ${name}: the file is empty, larger than 25 MB, or could not be saved`,
     statusBusy: 'The team is working: open the chat',
     statusIdle: 'Open the team chat',
+    renameTitle: 'Rename tab',
+    renamePrompt: 'The name stays with this chat, also after a reload.',
   },
 
   notices: {

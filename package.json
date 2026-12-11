@@ -112,6 +112,16 @@
         }
       },
       {
+        "command": "harness.renameTab",
+        "title": "%command.renameTab%",
+        "category": "Harness"
+      },
+      {
+        "command": "harness.moveTabToNewWindow",
+        "title": "%command.moveTabToNewWindow%",
+        "category": "Harness"
+      },
+      {
         "command": "harness.refreshAgents",
         "title": "%command.refreshAgents%",
         "category": "Harness",
@@ -205,6 +215,16 @@
         {
           "command": "harness.newTab",
           "group": "navigation"
+        },
+        {
+          "command": "harness.renameTab",
+          "when": "activeWebviewPanelId == 'harness.panel'",
+          "group": "1_harness@1"
+        },
+        {
+          "command": "harness.moveTabToNewWindow",
+          "when": "activeWebviewPanelId == 'harness.panel'",
+          "group": "1_harness@2"
         }
       ],
       "commandPalette": [
@@ -217,6 +237,14 @@
         {
           "command": "harness.newTab",
           "when": "false"
+        },
+        {
+          "command": "harness.renameTab",
+          "when": "activeWebviewPanelId == 'harness.panel'"
+        },
+        {
+          "command": "harness.moveTabToNewWindow",
+          "when": "activeWebviewPanelId == 'harness.panel'"
         }
       ]
     },

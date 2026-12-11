@@ -6,6 +6,8 @@
   "command.openInEditor": "Open chat in an editor tab",
   "command.newTab": "New chat in a tab",
   "command.open": "Open the AI team chat",
+  "command.renameTab": "Rename Tab…",
+  "command.moveTabToNewWindow": "Move Tab to New Window",
   "command.refreshAgents": "Check agents",
   "command.showLog": "Show log",
   "command.telegramConnect": "Connect Telegram",

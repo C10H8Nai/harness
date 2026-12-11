@@ -33,6 +33,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('harness.openInEditor', () => c.openInEditor()),
     vscode.commands.registerCommand('harness.open', () => c.revealEditor()),
     vscode.commands.registerCommand('harness.newTab', () => c.newTab()),
+    vscode.commands.registerCommand('harness.renameTab', () => c.renameTab()),
+    vscode.commands.registerCommand('harness.moveTabToNewWindow', () => c.moveTabToNewWindow()),
     vscode.commands.registerCommand('harness.refreshAgents', () => c.refreshAgents().then(() => c.refreshLimits(undefined, true))),
     vscode.commands.registerCommand('harness.showLog', () => log.show()),
     vscode.commands.registerCommand('harness.addMember', () => c.addMember()),

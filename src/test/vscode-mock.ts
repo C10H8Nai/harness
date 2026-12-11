@@ -340,6 +340,7 @@ export function fakePanel(viewColumn = 1) {
   const listeners: (() => void)[] = [];
   const panel = {
     webview: fakeWebview(),
+    title: undefined as string | undefined,
     iconPath: undefined as unknown,
     active: false,
     disposed: false,
