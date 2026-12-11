@@ -2235,6 +2235,7 @@ test('acp: Gemini at full access runs over agy acp; read-only, edits, routing an
   assert.ok(events.some((e) => e.kind === 'tool' && e.name === 'read' && e.detail === 'a.txt'));
   assert.ok(events.some((e) => e.kind === 'tool_done' && e.ok));
   assert.deepEqual(first.usage, { input: 110, output: 21, cached: 10 }, "a new session's first turn: the reply's tokens");
+  assert.deepEqual(first.context, { used: 2100, limit: 1048576 }, "the card's context is agy's figure, not an estimate (P01S12)");
   const log = fake.log();
   assert.deepEqual(log[0].start, ['acp', '--dangerously-skip-permissions']);
   assert.deepEqual(log.filter((m) => m.method === 'session/set_config_option').map((m) => [m.params.configId, m.params.value]), [['model', 'gemini-4-argon'], ['thought_level', 'low'], ['mode', 'default']]);
@@ -2251,15 +2252,17 @@ test('acp: Gemini at full access runs over agy acp; read-only, edits, routing an
   await run('readonly', { sessionId: 'S-new' });
   await run('readonly', { ephemeral: true, jsonSchema: { type: 'object' } });
   await run('full', { ephemeral: true });
+  await run('full', { noTools: true });
   await run('auto', { sessionId: 'S-new' });
   const prints = fake.log().filter((m) => m.print).map((m) => m.print.join(' '));
-  assert.equal(prints.length, 4);
+  assert.equal(prints.length, 5);
   assert.match(prints[0], /--settings|--mode plan/);
   assert.match(prints[0], /--conversation S-new/, 'a review in the tab continues the conversation ACP worked in');
   assert.doesNotMatch(prints[1], /--conversation/, 'a one-shot call carries no session');
   assert.match(prints[1], /--json-schema/);
   assert.doesNotMatch(prints[2], /--conversation/, 'a one-shot synthesis at full access stays in print mode too');
-  assert.match(prints[3], /--dangerously-skip-permissions --sandbox/, 'editable stays in print mode: the D9 gate did not pass');
+  assert.match(prints[3], /--settings/, 'routing without tools stays in print mode, read-only');
+  assert.match(prints[4], /--dangerously-skip-permissions --sandbox/, 'editable stays in print mode: the D9 gate did not pass');
   assert.equal(fake.log().filter((m) => m.start).length, 2, 'only the two full-access turns started agy acp');
 });
 

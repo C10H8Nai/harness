@@ -539,6 +539,13 @@ export const zhTW: Strings = {
     agentMissing: (agent) => `這個權限指定的 OpenCode agent「${agent}」不在 OpenCode 的 agent 清單裡，請在設定裡改選`,
     homeNotAbsolute: (dir) => `成員的家目錄「${dir}」要寫完整路徑（或以 ~ 開頭）`,
     configChanged: (files) => `OpenCode 的設定檔在這次執行中被改了：${files}`,
+    cannotResume: (cli) => `${cli} 無法接續先前的對話（沒有 session/resume，也沒有 session/load），這次沒有送出`,
+    blocked: (what) => `Harness 拒絕了：${what}`,
+    unexpectedAsk: (tool) => `${tool}（它要求權限，完全存取不會另外核准）`,
+    noTargetPath: (tool) => `${tool}（找不到要檢查的檔案路徑）`,
+    outsideWorkspace: (paths) => `${paths}（在工作區外）`,
+    maxTokens: (cli) => `${cli} 達到輸出上限，回答被截斷`,
+    maxTurns: (cli) => `${cli} 達到一輪的模型請求上限，工作沒有做完`,
   },
 
   addMember: {

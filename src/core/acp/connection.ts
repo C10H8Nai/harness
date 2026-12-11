@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { t } from '../../i18n';
-import { type Logger, nullLogger } from '../proc';
+import { type Logger, launcher, nullLogger } from '../proc';
 
 /** An error reply to one of our requests. */
 export class AcpError extends Error {
@@ -49,7 +49,9 @@ export class AcpConnection {
   ) {
     const log = opts.log ?? nullLogger;
     log.info(`$ ${cmd} ${args.join(' ')}  (cwd: ${opts.cwd})`);
-    this.child = spawn(cmd, args, {
+    // npm's .cmd shims can't be spawned directly on Windows: start the script they run with node instead.
+    const start = launcher(cmd);
+    this.child = spawn(start.file, [...start.args, ...args], {
       cwd: opts.cwd,
       env: { ...process.env, ...opts.env },
       stdio: ['pipe', 'pipe', 'pipe'],

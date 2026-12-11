@@ -142,22 +142,26 @@ export class GeminiAdapter implements AgentAdapter {
         emit,
         signal,
       );
-    const { window: _window, ...first } = await turn(brief + req.prompt, req.sessionId, onEvent);
+    const { window, ...first } = await turn(brief + req.prompt, req.sessionId, onEvent);
     let out: RunOutcome = first;
+    // The member card's context (P01S12): agy's own figure for the session, not an estimate from the tokens.
+    let last = window;
     // A broken model reply or a cut stream: resume the conversation, as print mode does. Not after a stop or a quota.
     for (let retry = 1; retry <= GLITCH_RETRIES && !out.ok && !signal.aborted && out.sessionId && MODEL_GLITCH.test(out.error ?? ''); retry++) {
       this.log.info(`agy: the ACP turn ended on ${truncate(out.error ?? '', 120)}, resuming ${out.sessionId} (${retry}/${GLITCH_RETRIES})`);
       let opened = false;
       const before = out;
       // The text of every attempt adds up to one reply: the next attempt starts a new paragraph.
-      const { window: _w, ...next } = await turn(prompts().glitchGemini, out.sessionId, (e) => {
+      const { window: w, ...next } = await turn(prompts().glitchGemini, out.sessionId, (e) => {
         if (e.kind === 'text' && !opened && before.text) e = { ...e, newBlock: true };
         if (e.kind === 'text') opened = true;
         onEvent(e);
       });
       const usage = before.usage && next.usage ? { input: before.usage.input + next.usage.input, output: before.usage.output + next.usage.output, cached: (before.usage.cached ?? 0) + (next.usage.cached ?? 0) } : undefined;
       out = { ...next, text: [before.text, next.text].filter(Boolean).join('\n\n'), usage };
+      last = w ?? last;
     }
+    if (last) out.context = { used: last.used, limit: last.size };
     // Later read-only runs in print mode read those folders with --add-dir, whichever path named them.
     if (out.sessionId && dirs.length) this.extraDirs.set(out.sessionId, dirs);
     return out;
@@ -190,7 +194,7 @@ const expand = (raw: string) => resolve(raw.startsWith('~') ? join(homedir(), ra
  * --settings for the deny rules and no --json-schema.
  */
 function overAcp(req: RunRequest): boolean {
-  if (req.ephemeral || req.jsonSchema) return false;
+  if (req.ephemeral || req.noTools || req.jsonSchema) return false;
   return req.autonomy === 'full' || (req.autonomy === 'auto' && EDITABLE_OVER_ACP);
 }
 
