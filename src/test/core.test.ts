@@ -1190,7 +1190,7 @@ test('crash resume (P01S13): the session is kept as the CLI names it, saves come
   orch.load(crashed);
   const kept = orch.conversation.messages.find((m) => m.agent === 'claude')!;
   const tools = kept.parts.flatMap((p) => (p.type === 'tool' ? [p.status] : []));
-  assert.deepEqual([kept.status, kept.interrupted, words(kept).length, tools], ['stopped', true, 1, ['ok', 'error']], 'a tool cut off stops spinning');
+  assert.deepEqual([kept.status, kept.interrupted, words(kept).length, tools], ['stopped', true, 1, ['ok', 'stopped']], 'a tool cut off stops spinning, stopped rather than failed');
   await orch.send('@claude where were we?', prefs);
   assert.equal(asked[1].sessionId, 'S1', 'resumes the session it was cut off in');
   assert.equal(orch.conversation.messages.filter((m) => m.agent === 'claude').length, 2, 'a new message, not the interrupted one');

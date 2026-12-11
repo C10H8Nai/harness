@@ -298,6 +298,7 @@ export const zhTW: Strings = {
     tierTask: (tier) => `${tier}任務`,
     tools: (n) => `${n} 個動作`,
     toolsFailed: (n) => `${n} 個失敗`,
+    toolsStopped: (n) => `${n} 個已停止`,
     teamTasks: '團隊任務',
     after: (tasks) => `在 ${tasks} 之後`,
     goToTask: '前往這次執行',
