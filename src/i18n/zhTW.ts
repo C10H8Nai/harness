@@ -538,6 +538,18 @@ export const zhTW: Strings = {
     useFile: '使用這個 CLI',
     useFolder: '使用這個資料夾',
   },
+  detectors: {
+    found: '在這台電腦上找到', notFound: '這台電腦上找不到', checking: '正在檢查…',
+    builtin: '已是內建成員', tier: { 1: '可以加入團隊', 2: '可偵測並查看橋接說明', 3: '提供橋接說明' },
+    source: { path: '來自 PATH', desktop: 'OpenCode Desktop 內附', extension: 'VS Code 擴充套件內附', known: '常見安裝位置', saved: '來自你的設定', chosen: '你選擇的檔案' },
+    kind: { agent: 'Agent', recipe: '配方' },
+    which: (cli: string) => `要使用哪一份 ${cli}？`, install: (cli: string) => `如何安裝 ${cli}`,
+    expected: (names: string) => `請選擇 CLI 執行檔（${names}）。`,
+    open: '開啟橋接說明', draft: '請成員代為呼叫這個 CLI', copy: '複製接入說明',
+    launcher: '找到啟動器，但尚未安裝 Copilot CLI', timeout: '查詢 CLI 逾時',
+    defaultOnly: '目前只能沿用 CLI 預設', workspaceFile: '請選擇目前專案以外的安裝位置',
+    noVersion: '執行檔沒有回報版本', invalid: '無法辨識 CLI 回傳的清單', startFailed: '無法啟動執行檔',
+  },
   bridges: {
     pickCli: '哪一款 CLI？',
     shared: '其他 CLI',
