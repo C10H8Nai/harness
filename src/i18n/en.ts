@@ -9,6 +9,9 @@ function ceo(): string {
 
 type Labeled = { label: string; title: string };
 
+/** Token counts as the CLIs show them: 27283 → 27.3k. */
+export const kTokens = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+
 /** UI strings, shared by the extension host and the webview. `ru.ts` mirrors this shape. */
 export const en = {
   /** For `toLocaleTimeString` / `toLocaleDateString`. */
@@ -140,6 +143,7 @@ export const en = {
   openFile: 'Open file',
 
   composer: {
+    commandsLabel: (agent: string) => `${agent}’s commands`,
     modes: {
       auto: { label: 'Auto', title: 'The router picks the assignee, model and effort, and hands big work to the whole team' },
       team: { label: 'Team', title: 'The lead makes a plan, assigns tasks to agents by their strengths, then checks the result' },
@@ -358,6 +362,27 @@ export const en = {
     sittingOut: (agents: string) => `Out of quota, sitting this one out: ${agents}.`,
   },
 
+  /** A member's own CLI commands: `@member /name` (P01S16C01). */
+  commands: {
+    loading: (agent: string) => `Reading ${agent}’s commands…`,
+    failed: (agent: string, why: string) => `Couldn’t read ${agent}’s commands (${why}), so nothing was sent.`,
+    unreadable: (agent: string, why: string) => `Couldn’t read ${agent}’s commands: ${why}`,
+    none: 'No command or skill by that name.',
+    unsupported: (agent: string) => `${agent}’s own commands can’t be run from the panel, so nothing was sent.`,
+    unknown: (agent: string, name: string) => `${agent} has no /${name} here, so nothing was sent. To send it as text, put a word before the slash.`,
+    builtin: (agent: string, name: string) => `/${name} isn’t run from the panel yet: use it in ${agent} in a terminal.`,
+    reset: (name: string) => `/${name} would start the chat over, so it isn’t offered here.`,
+    busy: (agent: string) => `${agent} is working: run the command when its turn ends.`,
+    routing: 'The team is still choosing who takes the last message: run the command once it has.',
+    pick: (agent: string) => `Pick one of ${agent}’s commands from the menu.`,
+    pickMember: 'Name a member first, e.g. @Claude /compact. To send it as text, put a word before the slash.',
+    noArgs: (agent: string, name: string) => `${agent}’s /${name} takes nothing after it: remove the extra text.`,
+    otherChat: 'The chat changed before the command was sent, so nothing ran.',
+    noSession: (agent: string) => `${agent} has no session in this chat yet: talk to it once, then compact.`,
+    compacted: 'Context compacted.',
+    compactedTokens: (before: number, after: number) => `Context compacted: ${kTokens(before)} → ${kTokens(after)} tokens.`,
+  },
+
   /** Why a run went to this agent and level: shown under the reply and in the model chip. */
   reasons: {
     review: (author: string) => `review of ${author}’s answer`,
@@ -490,6 +515,9 @@ export const en = {
     stopped: 'stopped',
     exited: (cli: string, code: number | null) => `${cli} exited with code ${code}`,
     notOpenCode: "its help doesn't say it is OpenCode",
+    noCommands: (cli: string) => `${cli} didn’t list its commands`,
+    notCompacted: (cli: string) => `${cli} didn’t confirm the compaction`,
+    timedOut: (cli: string) => `${cli} didn’t answer in time`,
     // Not "not found": the orchestrator reads that as a stale session.
     missingCwd: (dir: string) => `the working folder is missing: ${dir}`,
     turnFailed: 'the turn failed',

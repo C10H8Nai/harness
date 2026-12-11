@@ -1,9 +1,9 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { lookOf, mentionLabel } from '../../core/appearance';
+import { lookOf, mentionLabel, mentionTarget } from '../../core/appearance';
 import { usable } from '../../core/members';
 import { acceptDraft, appendDraft, chatMissingNote, draftOf } from '../../core/restore';
 import { pickedFor, ROLE_OF_MODE } from '../../core/roles';
-import { AGENT_LABELS, type AgentId, type AgentView, type Autonomy, type ComposerDraft, type Mode, type Prefs, type Profile, type QueuedView } from '../../core/types';
+import { AGENT_LABELS, parseNativeCommand, type AgentId, type AgentSession, type AgentView, type Autonomy, type ComposerDraft, type Mode, type NativeCommand, type Prefs, type Profile, type QueuedView } from '../../core/types';
 import { t } from '../../i18n';
 import { IMAGE_FILE } from '../../core/paths';
 import type { ToWebview } from '../../protocol';
@@ -26,6 +26,9 @@ export interface ComposerHandle {
   append(text: string): void;
 }
 
+/** Each member's commands as the host last read them; `error` when its CLI couldn't list them. */
+export type CommandLists = Partial<Record<AgentId, { list?: NativeCommand[]; error?: string }>>;
+
 interface Props {
   prefs: Prefs;
   onPrefs: (p: Prefs) => void;
@@ -41,7 +44,14 @@ interface Props {
   suggestion?: string;
   /** Text taken back from the chat (P01S04 D7 b), oldest first. */
   returned?: { id: string; text: string }[];
+  commands: CommandLists;
+  sessions: Partial<Record<AgentId, AgentSession>>;
+  /** The open chat: a command runs only in the chat it was typed in. */
+  chat: string;
 }
+
+/** Commands shown at once; typing narrows the rest down. */
+const MENU_SIZE = 40;
 
 interface MentionOption {
   id: string;
@@ -110,11 +120,14 @@ function attach(data: DataTransfer): boolean {
   return true;
 }
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue, discussionAutonomy, chatMissing, incomingDraft, suggestion, returned }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue, discussionAutonomy, chatMissing, incomingDraft, suggestion, returned, commands, sessions, chat }, ref) {
   const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
   // The missing-chat note travels with the draft in the view's state (read before the first render, like the draft).
   const [keptNote, setKeptNote] = useState(() => loadUiState<{ chatMissingNote: boolean }>().chatMissingNote === true);
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
+  const [slash, setSlash] = useState<{ agent: AgentId; query: string; start: number } | null>(null);
+  /** Why the typed command wasn't sent; cleared on the next edit. */
+  const [cmdNote, setCmdNote] = useState('');
   const [active, setActive] = useState(0);
   const [dragging, setDragging] = useState(false);
   /** Drops and pastes the host has not answered yet: the message waits for their paths. */
@@ -307,6 +320,64 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     } else {
       setMention(null);
     }
+    updateSlash(value, caret);
+  };
+
+  /** The member a message is addressed to, by any name it answers to, when its CLI lists commands. */
+  const commandMember = (name: string): AgentView | undefined => {
+    const id = mentionTarget(name);
+    return agents.find((a) => a.commands && a.id === id);
+  };
+
+  // `@member /query` at the start, up to the caret: the member's commands. The list is re-read each time it opens.
+  const updateSlash = (value: string, caret: number) => {
+    const m = /^@([\p{L}\p{N}_-]+)\s+\/([\w.:-]*)$/u.exec(value.slice(0, caret));
+    const member = m && commandMember(m[1]);
+    if (!m || !member) return setSlash(null);
+    if (slash?.agent !== member.id) post({ type: 'listCommands', agent: member.id });
+    setSlash({ agent: member.id, query: m[2], start: caret - m[2].length - 1 });
+    setActive(0);
+  };
+  const slashList = slash ? commands[slash.agent] : undefined;
+  const slashOptions = (() => {
+    if (!slash || !slashList?.list) return [];
+    const q = slash.query.toLowerCase();
+    const hits = slashList.list.filter((o) => o.name.toLowerCase().includes(q));
+    // Names that start with what was typed come first.
+    return [...hits.filter((o) => o.name.toLowerCase().startsWith(q)), ...hits.filter((o) => !o.name.toLowerCase().startsWith(q))].slice(0, MENU_SIZE);
+  })();
+  const slashLabel = slash ? (agents.find((a) => a.id === slash.agent)?.label ?? slash.agent) : '';
+  const blockedReason = (o: NativeCommand, label: string) =>
+    o.kind === 'builtin' ? s.commands.builtin(label, o.name) : o.kind === 'reset' ? s.commands.reset(o.name) : undefined;
+
+  const insertCommand = (o: NativeCommand) => {
+    if (!slash || blockedReason(o, slashLabel)) return;
+    const caret = area.current?.selectionStart ?? text.length;
+    const next = `${text.slice(0, slash.start)}/${o.name} ${text.slice(caret)}`;
+    setText(next);
+    setSlash(null);
+    const pos = slash.start + o.name.length + 2;
+    requestAnimationFrame(() => area.current?.setSelectionRange(pos, pos));
+  };
+
+  /** Why `@member /name` can't be sent now; undefined when it can. Nothing unlisted goes out as a prompt. */
+  const commandProblem = (member: AgentView, name: string, args: string): string | undefined => {
+    const cm = s.commands;
+    const listed = commands[member.id];
+    if (!listed || (!listed.list && !listed.error)) {
+      post({ type: 'listCommands', agent: member.id });
+      return cm.loading(member.label);
+    }
+    if (listed.error) return cm.failed(member.label, listed.error);
+    if (!name) return cm.pick(member.label);
+    const command = listed.list!.find((o) => o.name === name);
+    if (!command) return cm.unknown(member.label, name);
+    const blocked = blockedReason(command, member.label);
+    if (blocked) return blocked;
+    if (command.kind === 'compact' && args && !command.argumentHint) return cm.noArgs(member.label, name);
+    if (member.busy) return cm.busy(member.label);
+    if (command.kind === 'compact' && !sessions[member.id]) return cm.noSession(member.label);
+    return undefined;
   };
 
   const insertMention = (opt: MentionOption) => {
@@ -322,6 +393,20 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   /** `priority`: "Send ahead" for this message (P01S04); the mode Enter uses is `ahead`. */
   const send = (priority = false) => {
     setSendMenu(false);
+    const cmd = parseNativeCommand(text);
+    // A slash command needs a member to run it; `@Gemini /x` and other members without a list stay text.
+    if (cmd && !cmd.mention) return setCmdNote(s.commands.pickMember);
+    const member = cmd?.mention ? commandMember(cmd.mention) : undefined;
+    if (cmd && member) {
+      const problem = commandProblem(member, cmd.name, cmd.args);
+      if (problem) return setCmdNote(problem);
+      // A command runs at once and carries no files: the attachments stay on the draft for the next message.
+      post({ type: 'nativeCommand', text: text.trim(), agent: member.id, name: cmd.name, args: cmd.args, prefs, chat });
+      setText('');
+      setMention(null);
+      setSlash(null);
+      return;
+    }
     // Attachments go at the end of the message, one path in backticks per line: the chat shows the images among them as pictures.
     const body = [text.trim(), attachments.map((p) => `\`${p}\``).join('\n')].filter(Boolean).join('\n\n');
     if (!body || attaching) return;
@@ -329,6 +414,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     setText('');
     setAttachments([]);
     setMention(null);
+    setSlash(null);
   };
   /** Picks the send mode from the menu; a draft goes out with it right away. */
   const pick = (priority: boolean) => {
@@ -338,6 +424,26 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slash && slashOptions.length) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        setActive((i) => (i + (e.key === 'ArrowDown' ? 1 : slashOptions.length - 1)) % slashOptions.length);
+        return;
+      }
+      const picked = slashOptions[Math.min(active, slashOptions.length - 1)];
+      // Enter on a name typed out in full sends it; otherwise Enter and Tab complete the highlighted one.
+      const typed = e.key === 'Enter' && picked.name === slash.query;
+      if (((e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) || e.key === 'Tab') && !typed) {
+        e.preventDefault();
+        insertCommand(picked);
+        return;
+      }
+    }
+    if (slash && e.key === 'Escape') {
+      e.preventDefault();
+      setSlash(null);
+      return;
+    }
     // Give the open mention menu first use of Tab and Enter so completing a name keeps the draft.
     if (mention && options.length) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -395,7 +501,47 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
         </div>
       )}
 
+      {cmdNote && (
+        <div className="composer-note">
+          <i className="codicon codicon-warning" />
+          <span>{cmdNote}</span>
+        </div>
+      )}
+
       <div className={cx('input-wrap', prefs.mode !== 'auto' && prefs.mode, dragging && 'dragging')}>
+        {slash && (
+          <div className="mention-menu command-menu" role="listbox" aria-label={c.commandsLabel(slashLabel)}>
+            {!slashList || (!slashList.list && !slashList.error) ? (
+              <div className="mention-option disabled">{s.commands.loading(slashLabel)}</div>
+            ) : slashList.error ? (
+              <div className="mention-option disabled">{s.commands.unreadable(slashLabel, slashList.error)}</div>
+            ) : !slashOptions.length ? (
+              <div className="mention-option disabled">{s.commands.none}</div>
+            ) : (
+              slashOptions.map((o, i) => {
+                const blocked = blockedReason(o, slashLabel);
+                return (
+                  <button
+                    key={o.name}
+                    role="option"
+                    aria-selected={i === active}
+                    className={cx('mention-option', i === active && 'active', blocked && 'disabled')}
+                    title={blocked ?? o.description}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      insertCommand(o);
+                    }}
+                    onMouseEnter={() => setActive(i)}
+                  >
+                    <span className="mention-label">/{o.name}</span>
+                    {o.argumentHint && <span className="command-args">{o.argumentHint}</span>}
+                    <span className="mention-hint">{blocked ?? o.description}</span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        )}
         {mention && options.length > 0 && (
           <div className="mention-menu">
             {options.map((o, i) => (
@@ -444,6 +590,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
             aria-placeholder={offer}
             onChange={(e) => {
               setText(e.target.value);
+              setCmdNote('');
               updateMention(e.target.value, e.target.selectionStart);
             }}
             onKeyDown={onKeyDown}
@@ -453,7 +600,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
               e.preventDefault();
               setAttaching((n) => n + 1);
             }}
-            onBlur={() => setTimeout(() => setMention(null), 100)}
+            onBlur={() =>
+              setTimeout(() => {
+                setMention(null);
+                setSlash(null);
+              }, 100)
+            }
           />
         </div>
         <div className="input-actions">

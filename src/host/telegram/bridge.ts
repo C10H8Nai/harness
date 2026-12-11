@@ -571,6 +571,8 @@ export class TelegramBridge {
 
   /** The buttons under a finished message: the same actions as the webview's message footer. */
   private actions(m: ChatMessage, state: ViewState): Keyboard {
+    // A CLI command's reply has no actions: a retry or review would send the command to the model as a prompt.
+    if (m.command) return [];
     const a = t().message.actions;
     const row: { text: string; callback_data: string }[] = [];
     const work = m.kind !== 'synthesis' && m.kind !== 'review' && m.kind !== 'plan';

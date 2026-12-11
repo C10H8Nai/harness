@@ -4,10 +4,10 @@ import { exhaustedUntil } from '../core/quota';
 import { agentName, setLooks } from '../core/appearance';
 import { panelMemory } from '../core/restore';
 import { registerMembers } from '../core/roster';
-import { type ChatMessage, type Mode, type Prefs, type ViewState } from '../core/types';
+import { type AgentId, type ChatMessage, type Mode, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
-import { Composer, type ComposerHandle } from './components/Composer';
+import { Composer, type ComposerHandle, type CommandLists } from './components/Composer';
 import { EmptyState } from './components/EmptyState';
 import { FollowupCard } from './components/FollowupCard';
 import { Header } from './components/Header';
@@ -28,6 +28,7 @@ export function App() {
   const hostPrefs = JSON.stringify(state?.prefs);
   useEffect(() => setLocalPrefs(undefined), [hostPrefs]);
   const [atBottom, setAtBottom] = useState(true);
+  const [commands, setCommands] = useState<CommandLists>({});
   const composer = useRef<ComposerHandle>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -61,6 +62,10 @@ export function App() {
       }
       if (e.data?.type === 'mention') setMention(e.data.name);
       if (e.data?.type === 'draft') setDraft(e.data.text);
+      if (e.data?.type === 'commands') {
+        const { agent, commands: list, error } = e.data;
+        setCommands((c) => ({ ...c, [agent as AgentId]: { list, error } }));
+      }
     };
     window.addEventListener('message', onMessage);
     const onFocus = () => post({ type: 'focus' });
@@ -212,6 +217,9 @@ export function App() {
           incomingDraft={state.incomingDraft}
           suggestion={pageSuggestion(state)}
           returned={state.returned}
+          commands={commands}
+          sessions={state.conversation.sessions}
+          chat={state.conversation.id}
         />
       ) : (
         <TrustNotice workspace={state.workspace} />

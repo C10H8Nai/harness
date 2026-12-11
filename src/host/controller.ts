@@ -31,6 +31,7 @@ import {
   type AgentStatus,
   type Autonomy,
   type Exhaustion,
+  type NativeCommand,
   type Prefs,
   type ViewState,
 } from '../core/types';
@@ -46,7 +47,7 @@ import { TelegramService } from './telegram/service';
 
 const DEFAULT_PREFS: Prefs = { mode: 'auto', profile: 'balanced', autonomy: 'auto', autopilot: true };
 /** Messages that start CLI runs; ignored in Restricted Mode. */
-const RUNS_AGENTS = new Set<ToHost['type']>(['send', 'review', 'fix', 'rerun', 'debate', 'continueTeam']);
+const RUNS_AGENTS = new Set<ToHost['type']>(['send', 'nativeCommand', 'review', 'fix', 'rerun', 'debate', 'continueTeam']);
 /** What the host puts into a chat's input for the user to finish and send. */
 type InputMessage = Extract<ToWebview, { type: 'mention' | 'draft' }>;
 /** Quotas go stale when the CLIs are also used outside Harness, so they are re-read now and then (no model calls). */
@@ -773,6 +774,21 @@ export class Controller implements vscode.Disposable {
         return this.scheduleEmit(session);
       case 'send': case 'stop': case 'review': case 'fix': case 'rerun': case 'debate': case 'continueTeam': case 'unqueue': case 'sendQueued': case 'retract':
         return session.run(m);
+      case 'listCommands':
+        return this.postCommands(session, m.agent);
+      case 'nativeCommand': {
+        session.setPrefs(m.prefs);
+        // Typed in a chat this tab no longer shows (e.g. switched from the phone): it goes nowhere.
+        if (m.chat !== session.orch.conversation.id) return void vscode.window.showWarningMessage(t().commands.otherChat);
+        // Not queued behind other work: the orchestrator refuses it while this member is busy. The list is read
+        // again now, so a command or skill removed since the menu opened is not sent as a prompt.
+        const lookup = () =>
+          this.commandsOf(m.agent).then(
+            (list) => ({ command: list.find((c) => c.name === m.name) }),
+            (e) => ({ error: e instanceof Error ? e.message : String(e) }),
+          );
+        return session.orch.nativeCommand(m.text, m.agent, m.name, m.args, lookup, m.prefs);
+      }
       case 'prefs': return session.setPrefs(m.prefs);
       case 'newChat':
         if (phone) return session.load();
@@ -854,6 +870,22 @@ export class Controller implements vscode.Disposable {
     const items = paths.map((path) => ({ path, data: (vscode.workspace.isTrusted && imagePreview(path, cwd)) || '' }));
     const msg: ToWebview = { type: 'previews', items };
     void webview.postMessage(msg);
+  }
+
+  /** A member's commands for the workspace folder, read from its CLI each time: skills come and go. */
+  private commandsOf(agent: AgentId): Promise<NativeCommand[]> {
+    const adapter = this.adapters[agent];
+    if (!adapter?.listCommands) return Promise.reject(new Error(t().commands.unsupported(agentName(agent))));
+    return adapter.listCommands(this.cwd());
+  }
+
+  /** Only the tab that opened the menu gets the list: another may be in another member's menu. */
+  private async postCommands(session: ChatSession, agent: AgentId): Promise<void> {
+    const msg: ToWebview = await this.commandsOf(agent).then(
+      (commands) => ({ type: 'commands', agent, commands }),
+      (e) => ({ type: 'commands', agent, error: e instanceof Error ? e.message : String(e) }),
+    );
+    void session.webview?.postMessage(msg);
   }
 
   private scheduleEmit(session?: ChatSession): void {
@@ -963,6 +995,7 @@ export class Controller implements vscode.Disposable {
         models: this.modelChoices(id),
         efforts: this.adapters[id]?.modelEfforts?.(),
         ...(this.adapters[id] instanceof OpenCodeAdapter && { cliAgents: cliAgentsOf(this.extra.get(id)) }),
+        commands: !!this.adapters[id]?.listCommands,
       })),
       running: session.orch.running,
       queue: session.queue.map((q) => ({ id: q.id, text: q.text })),

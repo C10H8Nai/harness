@@ -29,6 +29,7 @@ import {
   type Exhaustion,
   type Followup,
   type MessageKind,
+  type NativeCommand,
   type PlanTask,
   type Prefs,
   type Profile,
@@ -115,6 +116,8 @@ interface DispatchOpts {
   resume?: AgentSession;
   /** Reads what was sent ahead during the agent's previous run (P01S04 D6). */
   readAhead?: boolean;
+  /** A CLI command sent as typed, without chat context (P01S16C01). */
+  native?: { name: string; args: string };
 }
 
 /** Kinds of work that change the project: whoever takes over checks what the first agent already did. */
@@ -436,6 +439,106 @@ export class Orchestrator {
     }
   }
 
+  /**
+   * A command of the member's own CLI, typed as `@member /name args` (P01S16C01). It goes to this chat's session of
+   * that member with the chat's permissions; nothing is sent when the CLI doesn't offer it here, and nothing is relayed.
+   */
+  async nativeCommand(
+    text: string,
+    agent: AgentId,
+    name: string,
+    args: string,
+    lookup: () => Promise<{ command?: NativeCommand; error?: string }>,
+    prefs: Prefs,
+  ): Promise<void> {
+    // The chat the CEO typed in: the CLI's list takes a while, and the panel may show another chat by then.
+    const conv = this.conversation;
+    const user = this.add({ role: 'user', parts: [{ type: 'text', text }], status: 'done' });
+    if (conv.messages.filter((m) => m.role === 'user').length === 1) conv.title = truncate(text.replace(/\s+/g, ' ').trim(), 60);
+    const userIdx = conv.messages.indexOf(user);
+    const line = `/${name}${args ? ' ' + args : ''}`;
+    const msg = this.add({ role: 'agent', agent, parts: [], status: 'streaming', replyTo: user.id, subtitle: line, command: line });
+    try {
+      const ac = this.track(msg.id);
+      let listed: { command?: NativeCommand; error?: string };
+      try {
+        listed = await lookup();
+      } finally {
+        this.controllers.delete(ac);
+      }
+      // Stopped, or another chat was opened meanwhile (which stops this one's work): it runs nowhere.
+      if (ac.signal.aborted || this.conversation !== conv) {
+        msg.status = 'stopped';
+        msg.endedAt = Date.now();
+        return;
+      }
+      const command = listed.command;
+      const why = this.commandBlocked(agent, name, args, listed, msg);
+      if (why) {
+        msg.status = 'error';
+        msg.error = why;
+        msg.endedAt = Date.now();
+        return;
+      }
+      const route = this.deps.router.forAgent(agent, text, this.routeContext(prefs, userIdx), undefined, this.lastTier(agent, userIdx));
+      if (command!.kind === 'compact') return await this.compactSession(agent, route.model, args, msg);
+      // A query on a chat the member hasn't joined yet stays out of its sessions.
+      const fresh = command!.kind === 'query' && !conv.sessions[agent];
+      await this.dispatch({ route, task: line, kind: 'answer', contextUntil: userIdx - 1, seenAfter: -1, replyTo: user.id, subtitle: line, message: msg, native: { name, args }, ephemeral: fresh });
+    } finally {
+      this.settle();
+    }
+  }
+
+  /** Why a command can't run now, or undefined when it can. */
+  private commandBlocked(agent: AgentId, name: string, args: string, listed: { command?: NativeCommand; error?: string }, own: ChatMessage): string | undefined {
+    const c = t().commands;
+    const label = agentName(agent);
+    const adapter = this.deps.adapters[agent];
+    const command = listed.command;
+    if (!adapter.listCommands) return c.unsupported(label);
+    if (!this.deps.available().includes(agent)) return t().notices.unavailable(label);
+    if (listed.error) return c.failed(label, listed.error);
+    if (!name) return c.pick(label);
+    if (!command) return c.unknown(label, name);
+    if (command.kind === 'builtin') return c.builtin(label, name);
+    if (command.kind === 'reset') return c.reset(name);
+    if (command.kind === 'compact' && args && !command.argumentHint) return c.noArgs(label, name);
+    // A message still being routed may go to this member: its session would get two runs at once.
+    if (this.conversation.messages.some((m) => m !== own && m.status === 'routing')) return c.routing;
+    if (this.conversation.messages.some((m) => m !== own && m.agent === agent && m.status === 'streaming')) return c.busy(label);
+    if (command.kind === 'compact' && (!adapter.compact || !this.conversation.sessions[agent])) return c.noSession(label);
+    return undefined;
+  }
+
+  /** Compacts this chat's session of the member; the next message carries on in the same session. */
+  private async compactSession(agent: AgentId, model: string | undefined, instructions: string, msg: ChatMessage): Promise<void> {
+    const conv = this.conversation;
+    const session = conv.sessions[agent]!;
+    const ac = this.track(msg.id);
+    try {
+      const out = await this.deps.adapters[agent].compact!({ sessionId: session.id, cwd: this.deps.cwd(), model, instructions: instructions || undefined }, ac.signal);
+      if (ac.signal.aborted) msg.status = 'stopped';
+      else if (out.ok) {
+        msg.status = 'done';
+        const c = t().commands;
+        msg.parts.push({ type: 'text', text: out.before !== undefined && out.after !== undefined ? c.compactedTokens(out.before, out.after) : c.compacted });
+      } else {
+        msg.status = 'error';
+        msg.error = out.error;
+      }
+    } catch (e) {
+      msg.status = ac.signal.aborted ? 'stopped' : 'error';
+      msg.error = errorText(e);
+      this.deps.log.error(`${agent} compaction failed: ${errorText(e)}`);
+    } finally {
+      this.controllers.delete(ac);
+      msg.endedAt = Date.now();
+      conv.updatedAt = Date.now();
+      this.deps.onChange();
+    }
+  }
+
   // ---------- Messages sent ahead to busy members (P01S04 D6, D7) ----------
 
   /** A message sent ahead whose recipient the router is still choosing: shown meanwhile; Stop or "take back" return it. */
@@ -552,7 +655,7 @@ export class Orchestrator {
    */
   async review(messageId: string, prefs: Prefs, picked?: AgentId): Promise<void> {
     const target = this.find(messageId);
-    if (!target?.agent) return;
+    if (!target?.agent || target.command) return;
     const ctx = this.routeContext(prefs, this.conversation.messages.length);
     const domain = target.route?.domain ?? 'code';
     if (picked && !this.reviewerReady(picked, ctx.available, target.id)) return this.settle();
@@ -621,7 +724,7 @@ export class Orchestrator {
    */
   async rerun(messageId: string, prefs: Prefs, stronger: boolean): Promise<void> {
     const target = this.find(messageId);
-    if (!target?.agent) return;
+    if (!target?.agent || target.command) return;
     const question = this.find(target.replyTo ?? '');
     if (target.kind === 'synthesis') {
       // A summary is rebuilt from its round: one-shot, with today's discussion permissions, not the panel's.
@@ -1242,7 +1345,7 @@ export class Orchestrator {
     try {
       let session = o.ephemeral ? undefined : o.side ? o.resume : conv.sessions[route.agent];
       for (let attempt = 0; attempt < 2; attempt++) {
-        const context = o.ephemeral ? '' : this.contextFor(route.agent, session?.seen ?? -1, o.contextUntil, o.excludeIds ?? [], o.side);
+        const context = o.ephemeral || o.native ? '' : this.contextFor(route.agent, session?.seen ?? -1, o.contextUntil, o.excludeIds ?? [], o.side);
         // The brief only reaches new sessions: one that began under other names hears the new ones once.
         const tag = prompts().userTag;
         const names = rosterKey(undefined, tag);
@@ -1262,6 +1365,7 @@ export class Orchestrator {
             systemPrompt: o.ephemeral ? prompts().suggestionHint : teamBrief(route.agent, this.deps.cwd()),
             ephemeral: o.ephemeral,
             inbox,
+            native: o.native,
           },
           (ev) => {
             // Kept as soon as the CLI names it, not when the run ends: a run cut off by a crash is then carried on by
@@ -1278,8 +1382,9 @@ export class Orchestrator {
         );
 
         // A stale native session (deleted, other machine): start fresh once.
+        // A CLI command belongs to this session: it doesn't move to a new one (P01S16C01).
         const lost = outcome.sessionLost ?? /session|conversation|thread|not found|no such/i.test(outcome.error ?? '');
-        if (!outcome.ok && session && !ac.signal.aborted && !msg.parts.length && lost) {
+        if (!outcome.ok && session && !o.native && !ac.signal.aborted && !msg.parts.length && lost) {
           this.deps.log.info(`${route.agent}: session ${session.id} unusable (${outcome.error}); starting a new one`);
           if (!o.side) delete conv.sessions[route.agent];
           session = undefined;

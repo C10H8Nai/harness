@@ -2,7 +2,7 @@ import { homedir } from 'node:os';
 import { relative, isAbsolute } from 'node:path';
 import { t } from '../../i18n';
 import { prompts } from '../prompts';
-import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, BackgroundTask, ContextUsage, LimitWindow, RunInbox, RunOutcome, RunRequest, Usage } from '../types';
+import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, BackgroundTask, CompactOutcome, ContextUsage, LimitWindow, NativeCommand, RunInbox, RunOutcome, RunRequest, Usage } from '../types';
 import { type Logger, nullLogger, resolveBinary, runJsonl, runText, type StdinPipe, truncate, tryParseJson } from '../proc';
 import { localTime } from '../quota';
 
@@ -67,7 +67,12 @@ export class ClaudeAdapter implements AgentAdapter {
       args.push('--permission-mode', 'bypassPermissions');
     }
 
-    const prompt = req.autonomy === 'readonly' && !req.noTools ? req.prompt + readonlyHint(chrome) : req.prompt;
+    // A command goes as typed: the read-only hint would end up in its arguments. The permission flags still apply.
+    const prompt = req.native
+      ? `/${req.native.name}${req.native.args ? ' ' + req.native.args : ''}`
+      : req.autonomy === 'readonly' && !req.noTools
+        ? req.prompt + readonlyHint(chrome)
+        : req.prompt;
     const state = new StreamState(req.cwd, onEvent);
     const inbox = req.inbox && new Inbox(req.inbox);
     if (inbox) args.push('--input-format', 'stream-json', '--replay-user-messages');
@@ -146,6 +151,86 @@ export class ClaudeAdapter implements AgentAdapter {
   modelEfforts(): Record<string, string[]> {
     return this.efforts;
   }
+
+  /** The commands and skills the CLI reports when a session initializes in this folder; answered without a model call. */
+  async listCommands(cwd: string): Promise<NativeCommand[]> {
+    const path = await resolveBinary(this.binary());
+    if (!path) throw new Error(t().cli.notFound('claude'));
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 30_000);
+    let commands: NativeCommand[] | undefined;
+    try {
+      const stdin = JSON.stringify({ type: 'control_request', request_id: 'commands', request: { subtype: 'initialize' } }) + '\n';
+      const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--no-session-persistence'];
+      await runJsonl(path, args, { cwd, stdin, signal: ac.signal, log: this.log }, (line) => {
+        commands = parseClaudeCommands(tryParseJson(line)) ?? commands;
+        if (commands) ac.abort();
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!commands) throw new Error(t().cli.noCommands('claude'));
+    return commands;
+  }
+
+  /** `/compact` on the session; done when the CLI reports the result of the compaction. */
+  async compact(req: { sessionId: string; cwd: string; model?: string; instructions?: string }, signal: AbortSignal): Promise<CompactOutcome> {
+    const path = (await resolveBinary(this.binary())) ?? this.binary();
+    // No tools run while compacting; "dontAsk" keeps it that way whatever the user's defaults say.
+    const args = ['-p', '--output-format', 'stream-json', '--verbose', '--resume', req.sessionId, '--permission-mode', 'dontAsk'];
+    if (req.model) args.push('--model', req.model);
+    const seen: { result?: string; before?: number; after?: number; final?: any } = {};
+    // The CLI lists "/compact <optional custom summarization instructions>": they go along as typed.
+    const stdin = `/compact${req.instructions ? ' ' + req.instructions : ''}`;
+    const res = await runJsonl(path, args, { cwd: req.cwd, stdin, signal, log: this.log }, (line) => readCompaction(tryParseJson(line), seen));
+    if (res.aborted) return { ok: false, error: t().cli.stopped };
+    const failed = seen.final?.is_error || (seen.result && seen.result !== 'success');
+    if (!failed && (seen.result === 'success' || seen.after !== undefined)) return { ok: true, before: seen.before, after: seen.after };
+    const error =
+      (typeof seen.final?.result === 'string' && seen.final.result) || (seen.result && seen.result !== 'success' ? seen.result : '') || lastLines(res.stderr) || t().cli.notCompacted('claude');
+    return { ok: false, error };
+  }
+}
+
+/** Built-in commands the panel runs: they answer locally and leave the session as it is. */
+const CLAUDE_QUERIES = new Set(['context', 'usage']);
+/** Built-in commands that start the chat over; not offered here. */
+const CLAUDE_RESETS = new Set(['clear']);
+
+/** The commands in the CLI's answer to `initialize`; undefined for any other line. */
+export function parseClaudeCommands(msg: any): NativeCommand[] | undefined {
+  const list = msg?.type === 'control_response' ? msg.response?.response?.commands : undefined;
+  if (!Array.isArray(list)) return undefined;
+  const out: NativeCommand[] = [];
+  for (const c of list) {
+    if (typeof c?.name !== 'string' || !c.name) continue;
+    const kind = !c.builtin
+      ? 'prompt'
+      : c.name === 'compact'
+        ? 'compact'
+        : CLAUDE_QUERIES.has(c.name)
+          ? 'query'
+          : CLAUDE_RESETS.has(c.name)
+            ? 'reset'
+            : 'builtin';
+    out.push({ name: c.name, description: String(c.description ?? ''), argumentHint: c.argumentHint || undefined, kind });
+    // Aliases ("/cost" for "/usage") run the same command.
+    for (const alias of Array.isArray(c.aliases) ? c.aliases : []) {
+      if (typeof alias === 'string' && alias) out.push({ name: alias, description: String(c.description ?? ''), argumentHint: c.argumentHint || undefined, kind });
+    }
+  }
+  return out;
+}
+
+/** Collects what a `/compact` run says: the outcome, the context sizes around it, and the final result line. */
+export function readCompaction(msg: any, seen: { result?: string; before?: number; after?: number; final?: any }): void {
+  if (msg?.type === 'system' && typeof msg.compact_result === 'string') seen.result = msg.compact_result;
+  if (msg?.type === 'system' && msg.subtype === 'compact_boundary') {
+    const meta = msg.compact_metadata ?? {};
+    if (typeof meta.pre_tokens === 'number') seen.before = meta.pre_tokens;
+    if (typeof meta.post_tokens === 'number') seen.after = meta.post_tokens;
+  }
+  if (msg?.type === 'result') seen.final = msg;
 }
 
 /** The same answer, as model → the effort levels it takes. A model that takes none gets an empty list. */

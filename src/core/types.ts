@@ -104,6 +104,8 @@ export interface RunRequest {
   noTools?: boolean;
   /** Takes messages for the turn in progress (P01S04C03); an adapter that can't leaves it alone. */
   inbox?: RunInbox;
+  /** Runs one of the CLI's own commands as is: the adapter writes it in the CLI's syntax and adds nothing to it. */
+  native?: { name: string; args: string };
 }
 
 /**
@@ -117,6 +119,40 @@ export interface RunRequest {
  */
 export interface RunInbox {
   write?: (text: string, taken?: (late: boolean) => void) => Promise<'adopted' | 'late' | 'missed'>;
+}
+
+/**
+ * How Harness runs a CLI's own command. `compact`: summarises the native session in place. `query`: answered by the CLI
+ * without changing the session. `prompt`: a custom command or skill, run as a turn with the chat's permissions.
+ * `builtin`, `reset`: listed by the CLI but not run from the panel (not verified there; would clear the chat).
+ */
+export type NativeCommandKind = 'compact' | 'query' | 'prompt' | 'builtin' | 'reset';
+
+/** A command or skill a member's CLI offers for the current folder. */
+export interface NativeCommand {
+  name: string;
+  description: string;
+  argumentHint?: string;
+  kind: NativeCommandKind;
+}
+
+export const runnableCommand = (c: NativeCommand | undefined): boolean => !!c && (c.kind === 'compact' || c.kind === 'query' || c.kind === 'prompt');
+
+/**
+ * `@member /name args`, or `/name args` with no member named, typed in the composer. `name` is empty when only the
+ * slash was typed. A path such as `/src/a.ts` has another slash in it and stays text.
+ */
+export function parseNativeCommand(text: string): { mention?: string; name: string; args: string } | undefined {
+  const m = /^(?:@([\p{L}\p{N}_-]+)\s+)?\/([\w.:-]*)(?:\s+([\s\S]*))?$/u.exec(text.trim());
+  return m ? { mention: m[1], name: m[2], args: (m[3] ?? '').trim() } : undefined;
+}
+
+/** What compacting a native session ended with. `before`/`after`: context tokens the CLI reported, when it did. */
+export interface CompactOutcome {
+  ok: boolean;
+  error?: string;
+  before?: number;
+  after?: number;
 }
 
 /** Normalised stream events emitted by every adapter. */
@@ -189,6 +225,10 @@ export interface AgentAdapter {
   modelEfforts?(): Record<string, string[]>;
   /** The CLI's own agents (personas) a permission can be mapped to. */
   listAgents?(): Promise<string[]>;
+  /** The CLI's own commands and skills for this folder, read without a model call. */
+  listCommands?(cwd: string): Promise<NativeCommand[]>;
+  /** Compacts a native session and resolves once the CLI confirms it, or says it failed. */
+  compact?(req: { sessionId: string; cwd: string; model?: string; instructions?: string }, signal: AbortSignal): Promise<CompactOutcome>;
 }
 
 // ---- Conversation model (shared with the webview) ----
@@ -329,6 +369,8 @@ export interface ChatMessage {
    * (P01S14).
    */
   turnEnded?: boolean;
+  /** A CLI command the CEO ran directly, e.g. "/compact": no review, rerun or relay. */
+  command?: string;
   createdAt: number;
   endedAt?: number;
 }
@@ -426,6 +468,8 @@ export interface AgentView {
   efforts?: Record<string, string[]>;
   /** A member whose CLI has agents of its own: the one each permission runs as (none: the CLI's default). */
   cliAgents?: Partial<Record<Autonomy, string>>;
+  /** The CLI lists its own commands and skills: `@member /` opens them (P01S16C01). */
+  commands?: boolean;
 }
 
 export interface TelegramView {
