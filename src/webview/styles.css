@@ -1095,6 +1095,11 @@ textarea:focus-visible {
   color: var(--bad);
 }
 
+.tool.stopped .tool-status,
+.tool-stopped {
+  color: var(--muted);
+}
+
 /* ---------- Markdown ---------- */
 
 .markdown {

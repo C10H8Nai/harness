@@ -132,6 +132,11 @@ const CONTEXT_CHAR_BUDGET = 24_000;
 const CHECKPOINT_MS = 3000;
 const PER_MESSAGE_CHARS = 4_000;
 
+/** How a tool still running ends with its run: stopped with a stopped run, not failed (P01S14C02). */
+function toolEnd(run: ChatMessage['status']): ToolPart['status'] {
+  return run === 'done' ? 'ok' : run === 'stopped' ? 'stopped' : 'error';
+}
+
 /**
  * Folds what the CLI said about a background task into the run's list (P01S14): its first word adds the task; a time
  * the CLI gave replaces the one first seen; an end, once reported, stays (a late start or a repeated notice changes
@@ -272,7 +277,7 @@ export class Orchestrator {
         m.interrupted = true;
       }
       // Tools end the way they do when a run ends: only a finished reply counts them as done.
-      for (const p of m.parts) if (p.type === 'tool' && p.status === 'running') p.status = m.status === 'done' ? 'ok' : 'error';
+      for (const p of m.parts) if (p.type === 'tool' && p.status === 'running') p.status = toolEnd(m.status);
       for (const t of m.plan ?? []) if (t.status === 'running' || t.status === 'pending') t.status = 'stopped';
       // Background tasks went with their process; how they ended is no longer known (P01S14).
       for (const t of m.background ?? []) if (t.status === 'running') t.status = 'unknown';
@@ -1474,7 +1479,7 @@ export class Orchestrator {
       this.controllers.delete(ac);
       delete msg.reconnectNotice;
       this.inboxes.delete(msg.id);
-      for (const p of msg.parts) if (p.type === 'tool' && p.status === 'running') p.status = msg.status === 'done' ? 'ok' : 'error';
+      for (const p of msg.parts) if (p.type === 'tool' && p.status === 'running') p.status = toolEnd(msg.status);
       // Stopping ends the process and its background tasks with it; a process gone without a word leaves them unknown.
       for (const t of msg.background ?? []) if (t.status === 'running') t.status = msg.status === 'stopped' ? 'stopped' : 'unknown';
       delete msg.turnEnded;
@@ -1691,7 +1696,7 @@ export class Orchestrator {
       case 'tool_done': {
         const part = msg.parts.find((p): p is ToolPart => p.type === 'tool' && p.id === ev.id);
         if (part) {
-          part.status = ev.ok ? 'ok' : 'error';
+          part.status = ev.ok ? 'ok' : ev.stopped ? 'stopped' : 'error';
           part.endedAt ??= Date.now();
         }
         break;

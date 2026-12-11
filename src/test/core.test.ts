@@ -1833,6 +1833,7 @@ const tool = ev({ type: 'assistant', message: { id: 'm-tool', content: [{ type: 
 const say = (t) => ev({ type: 'assistant', message: { id: 'm-' + t, content: [{ type: 'text', text: t }] } });
 const done = (t) => ev({ type: 'result', subtype: 'success', result: t });
 const stopped = ev({ type: 'result', subtype: 'error_during_execution', is_error: true });
+const cut = ev({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tf', is_error: true, content: 'stopped while running' }] } });
 let mode = '';
 const rl = require('node:readline').createInterface({ input: process.stdin });
 rl.on('close', () => process.exit(running.size ? 1 : 0));
@@ -1851,10 +1852,10 @@ rl.on('line', (l) => {
   if (m.type !== 'control_request') return;
   const answer = (subtype, error) => out(ev({ type: 'control_response', response: { subtype, request_id: m.request_id, error } }));
   // Refused, the turn goes on and here runs out of turns: its own error, not a stop.
-  if (mode === 'refuse') { answer('error', 'not now'); return setTimeout(() => out(say('Kept going.'), ev({ type: 'result', subtype: 'error_max_turns', is_error: true })), 50); }
+  if (mode === 'refuse') { answer('error', 'not now'); return setTimeout(() => out(cut, say('Kept going.'), ev({ type: 'result', subtype: 'error_max_turns', is_error: true })), 50); }
   setTimeout(() => {
     answer('success');
-    out(stopped);
+    out(cut, stopped);
     if (mode === 'bg') setTimeout(() => { end('X'); turn(say('Tests passed.'), done('Tests passed.')); }, 300);
     if (mode === 'wake') setTimeout(() => { end('A'); turn(say('Both done.'), done('Both done.')); }, 300);
     if (mode === 'crash') setTimeout(() => { end('X'); turn(say('Tests passed, now')); setTimeout(() => process.exit(1), 100); }, 300);
@@ -1875,6 +1876,7 @@ rl.on('line', (l) => {
     assert.ok(ok());
   };
   const working = (r: { events: AgentEvent[] }) => until(() => r.events.some((e) => e.kind === 'tool'));
+  const ends = (r: { events: AgentEvent[] }) => r.events.flatMap((e) => (e.kind === 'tool_done' ? [[e.ok, e.stopped]] : []));
 
   // A background task running: the turn stops, the task finishes and wakes the run, which reports and ends well.
   const bg = start('bg');
@@ -1883,6 +1885,7 @@ rl.on('line', (l) => {
   const reported = await bg.out;
   assert.deepEqual([reported.ok, reported.stopped, reported.text], [true, undefined, 'Tests passed.']);
   assert.deepEqual(bg.events.flatMap((e) => (e.kind === 'background' ? [e.status] : [])), ['running', 'completed']);
+  assert.deepEqual(ends(bg), [[false, true]], 'the tool the stop cut off ended stopped, not failed');
 
   // Between turns, the result in and two tasks running, there is nothing to stop; once B wakes Claude, that turn can
   // be stopped on its own and A still finishes and reports.
@@ -1920,6 +1923,7 @@ rl.on('line', (l) => {
   assert.deepEqual(await refused.box.interrupt!(), { ok: false, reason: 'not now' });
   const kept = await refused.out;
   assert.deepEqual([kept.ok, kept.stopped, kept.error, kept.text], [false, undefined, 'error_max_turns', 'Kept going.']);
+  assert.deepEqual(ends(refused), [[false, undefined]], 'refused, a tool that fails failed');
 });
 
 test('stop this turn only (P01S14C02): only the turn of the run with background tasks stops, everyone else works on; once it did stop nothing follows it; refused, the queue and the handoff stay; a choice for changed work does nothing', async () => {
@@ -1939,7 +1943,7 @@ test('stop this turn only (P01S14C02): only the turn of the run with background 
       req.inbox!.interrupt = async () => {
         interrupts++;
         if (refuse) return { ok: false, reason: 'not now' };
-        onEvent({ kind: 'tool_done', id: 't1', ok: false });
+        onEvent({ kind: 'tool_done', id: 't1', ok: false, stopped: true });
         onEvent({ kind: 'turn', ended: true });
         if (endStopped) setTimeout(() => wake(), 0);
         return { ok: true };
@@ -2000,6 +2004,7 @@ test('stop this turn only (P01S14C02): only the turn of the run with background 
     assert.ok(ok());
   };
   const of = (agent: AgentId) => orch.conversation.messages.filter((m) => m.agent === agent).at(-1)!;
+  const tools = (agent: AgentId) => of(agent).parts.flatMap((p) => (p.type === 'tool' ? [p.status] : []));
   const chat = () => orch.conversation.id;
   const prefs = session.prefs;
   const auto = { ...prefs, mode: 'auto' } as const;
@@ -2015,6 +2020,7 @@ test('stop this turn only (P01S14C02): only the turn of the run with background 
   assert.equal(orch.sameWork(chat(), work), true);
   assert.deepEqual(await orch.stopTurn(), { ok: true });
   assert.deepEqual([interrupts, of('claude').status, of('claude').turnStopped, of('codex').status], [1, 'streaming', true, 'streaming'], 'Codex works on');
+  assert.deepEqual(tools('claude'), ['stopped'], 'the tool the stop cut off is stopped, not failed');
   assert.equal(stopWork(orch.conversation.messages).turn, false, 'Codex writing is no turn of Claude to stop');
   codexGo();
   await until(() => of('codex').status === 'done');
@@ -2073,4 +2079,5 @@ test('stop this turn only (P01S14C02): only the turn of the run with background 
   await session.run({ type: 'stop', chat: chat(), runs: asked.runs, tasks: asked.tasks });
   await until(() => !orch.running);
   assert.deepEqual([of('claude').status, of('claude').background![0].status, session.queue.length, codexRuns], ['stopped', 'stopped', 0, 2]);
+  assert.deepEqual(tools('claude'), ['stopped'], 'a tool End everything cut off is stopped, not failed');
 });

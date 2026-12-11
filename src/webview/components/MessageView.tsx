@@ -274,10 +274,19 @@ function Parts({ parts, live }: { parts: Part[]; live: boolean }) {
   );
 }
 
+const TOOL_ICONS: Record<ToolPart['status'], string> = {
+  running: 'codicon-loading codicon-modifier-spin',
+  ok: 'codicon-check',
+  error: 'codicon-error',
+  stopped: 'codicon-debug-stop',
+};
+
 function ToolGroup({ tools, live }: { tools: ToolPart[]; live: boolean }) {
   const [open, setOpen] = useState(false);
   const running = tools.filter((t) => t.status === 'running');
   const failed = tools.filter((t) => t.status === 'error').length;
+  // Cut off by Stop or a stopped turn: not a failure (P01S14C02).
+  const stopped = tools.filter((t) => t.status === 'stopped').length;
   const current = running[running.length - 1] ?? (live ? tools[tools.length - 1] : undefined);
   const s = t().message;
 
@@ -291,7 +300,7 @@ function ToolGroup({ tools, live }: { tools: ToolPart[]; live: boolean }) {
             <i
               className={cx(
                 'codicon',
-                current.status === 'running' ? 'codicon-loading codicon-modifier-spin' : current.status === 'ok' ? 'codicon-check' : 'codicon-error',
+                TOOL_ICONS[current.status],
               )}
             />
             <span className="tool-name">{current.name}</span>
@@ -302,6 +311,7 @@ function ToolGroup({ tools, live }: { tools: ToolPart[]; live: boolean }) {
           <span>
             {s.tools(tools.length)}
             {failed > 0 && <span className="tool-failed"> · {s.toolsFailed(failed)}</span>}
+            {stopped > 0 && <span className="tool-stopped"> · {s.toolsStopped(stopped)}</span>}
           </span>
         )}
       </button>
@@ -324,7 +334,7 @@ function ToolGroup({ tools, live }: { tools: ToolPart[]; live: boolean }) {
                 className={cx(
                   'codicon',
                   'tool-status',
-                  t.status === 'running' ? 'codicon-loading codicon-modifier-spin' : t.status === 'ok' ? 'codicon-check' : 'codicon-error',
+                  TOOL_ICONS[t.status],
                 )}
               />
             </li>
