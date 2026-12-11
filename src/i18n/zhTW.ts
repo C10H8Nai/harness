@@ -310,6 +310,8 @@ export const zhTW: Strings = {
     attachSkipped: (name) => `無法附加 ${name}：檔案是空的、超過 25 MB，或無法儲存`,
     statusBusy: '團隊工作中：開啟對話',
     statusIdle: '開啟團隊對話',
+    renameTitle: '重新命名分頁',
+    renamePrompt: '名稱會跟著這個對話，重載後也還在。',
   },
 
   notices: {

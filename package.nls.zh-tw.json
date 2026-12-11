@@ -6,6 +6,8 @@
   "command.openInEditor": "在編輯器分頁開啟對話",
   "command.newTab": "在新分頁開新對話",
   "command.open": "開啟 AI 團隊對話",
+  "command.renameTab": "重新命名分頁…",
+  "command.moveTabToNewWindow": "將分頁移到新視窗",
   "command.refreshAgents": "檢查 agent",
   "command.showLog": "顯示記錄",
   "command.telegramConnect": "連接 Telegram",
