@@ -473,15 +473,18 @@ export class Orchestrator {
         return;
       }
       const command = listed.command;
+      const route = this.deps.router.forAgent(agent, text, this.routeContext(prefs, userIdx), undefined, this.lastTier(agent, userIdx));
       const why = this.commandBlocked(agent, name, args, listed, msg);
       if (why) {
         msg.status = 'error';
         msg.error = why;
         msg.endedAt = Date.now();
-        return;
+        return await this.readHung(conv, msg, route);
       }
-      const route = this.deps.router.forAgent(agent, text, this.routeContext(prefs, userIdx), undefined, this.lastTier(agent, userIdx));
-      if (command!.kind === 'compact') return await this.compactSession(agent, route.model, args, msg);
+      if (command!.kind === 'compact') {
+        await this.compactSession(agent, route.model, args, msg);
+        return await this.readHung(conv, msg, route);
+      }
       // A query on a chat the member hasn't joined yet stays out of its sessions.
       const fresh = command!.kind === 'query' && !conv.sessions[agent];
       await this.dispatch({ route, task: line, kind: 'answer', contextUntil: userIdx - 1, seenAfter: -1, replyTo: user.id, subtitle: line, message: msg, native: { name, args }, ephemeral: fresh });
@@ -521,6 +524,8 @@ export class Orchestrator {
       if (ac.signal.aborted) msg.status = 'stopped';
       else if (out.ok) {
         msg.status = 'done';
+        // The member card shows the size the CLI reports after compacting, against the window it already knew (P01S12).
+        if (out.after !== undefined) session.context = { used: out.after, ...(session.context?.limit && { limit: session.context.limit }) };
         const c = t().commands;
         msg.parts.push({ type: 'text', text: out.before !== undefined && out.after !== undefined ? c.compactedTokens(out.before, out.after) : c.compacted });
       } else {
@@ -537,6 +542,18 @@ export class Orchestrator {
       conv.updatedAt = Date.now();
       this.deps.onChange();
     }
+  }
+
+  /**
+   * Messages sent ahead to a member while only its command ran (P01S04 D6) hang under that command. One run as a turn
+   * has them read by `dispatch`; after a compaction or a refusal they are read here, in the session as it is now.
+   */
+  private async readHung(conv: Conversation, msg: ChatMessage, route: RouteInfo): Promise<void> {
+    if (msg.status === 'stopped' || this.conversation !== conv) return;
+    const unread = takeFollowups(conv, msg.id);
+    if (!unread.length) return;
+    const line = msg.command!;
+    await this.readFollowups({ route, task: line, kind: 'answer', contextUntil: -1, seenAfter: -1 }, msg, unread);
   }
 
   // ---------- Messages sent ahead to busy members (P01S04 D6, D7) ----------
@@ -1520,10 +1537,14 @@ export class Orchestrator {
     this.giveBack(conv, list.filter((g) => !writing.has(g.id)));
   }
 
-  /** The run an agent is busy with: its turn in this chat rather than a side answer, when it has both. */
+  /**
+   * The run an agent is busy with: its turn in this chat rather than a side answer, when it has both. A command of its
+   * CLI (P01S16C01) only when nothing else runs: one refused as busy ends at once and must not take what was sent ahead.
+   */
   private currentWork(agent: AgentId): ChatMessage | undefined {
     const running = this.conversation.messages.filter((m) => m.agent === agent && (m.status === 'streaming' || m.status === 'routing'));
-    return running.filter((m) => !m.side).at(-1) ?? running.at(-1);
+    const work = running.filter((m) => !m.command);
+    return work.filter((m) => !m.side).at(-1) ?? work.at(-1) ?? running.at(-1);
   }
 
   /** Everything sent ahead to this chat and not read yet goes back to the input. */

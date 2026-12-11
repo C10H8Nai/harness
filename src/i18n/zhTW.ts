@@ -1,5 +1,5 @@
 import { addressed } from '../core/appearance';
-import type { Strings } from './en';
+import { kTokens, type Strings } from './en';
 
 /** Traditional Chinese (Taiwan). Mirrors the shape of `en.ts`. */
 
@@ -148,6 +148,7 @@ export const zhTW: Strings = {
   openFile: '開啟檔案',
 
   composer: {
+    commandsLabel: (agent) => `${agent} 的指令`,
     modes: {
       auto: { label: '自動', title: '路由器挑選負責的 agent、模型和思考程度，大型工作會交給整個團隊' },
       team: { label: '團隊', title: '組長擬定計畫、依專長分派任務，最後檢查結果' },
@@ -352,6 +353,26 @@ export const zhTW: Strings = {
     sittingOut: (agents) => `額度用完，這次不參與：${agents}。`,
   },
 
+  commands: {
+    loading: (agent) => `正在讀取 ${agent} 的指令…`,
+    failed: (agent, why) => `讀不到 ${agent} 的指令（${why}），沒有送出。`,
+    unreadable: (agent, why) => `讀不到 ${agent} 的指令：${why}`,
+    none: '沒有這個名稱的指令或 skill。',
+    unsupported: (agent) => `${agent} 的原生指令還不能從面板執行，沒有送出。`,
+    unknown: (agent, name) => `${agent} 在這裡沒有 /${name}，沒有送出。要當成文字送出，請在斜線前加一個字。`,
+    builtin: (agent, name) => `/${name} 還不能從面板執行，請在終端機裡的 ${agent} 使用。`,
+    reset: (name) => `/${name} 會讓對話重新開始，這裡不提供。`,
+    busy: (agent) => `${agent} 正在工作，等這一輪結束再執行指令。`,
+    routing: '團隊還在決定上一則訊息由誰負責，決定後再執行指令。',
+    pick: (agent) => `從選單挑一個 ${agent} 的指令。`,
+    pickMember: '先點名成員，例如 @Claude /compact。要當成文字送出，請在斜線前加一個字。',
+    noArgs: (agent, name) => `${agent} 的 /${name} 後面不接文字，請刪掉多出來的部分。`,
+    otherChat: '指令送出前對話已經切換，沒有執行。',
+    noSession: (agent) => `${agent} 在這個對話還沒有 session，先和它說一次話再壓縮。`,
+    compacted: '上下文已壓縮。',
+    compactedTokens: (before, after) => `上下文已壓縮：${kTokens(before)} → ${kTokens(after)} tokens。`,
+  },
+
   reasons: {
     review: (author) => `審查 ${author} 的回答`,
     reviewOwn: '重新檢查自己的回答',
@@ -481,6 +502,9 @@ export const zhTW: Strings = {
     stopped: '已停止',
     exited: (cli, code) => `${cli} 結束，exit code ${code}`,
     notOpenCode: '它的說明輸出沒有 OpenCode 字樣，不是 OpenCode 的 CLI',
+    noCommands: (cli) => `${cli} 沒有列出它的指令`,
+    notCompacted: (cli) => `${cli} 沒有確認壓縮完成`,
+    timedOut: (cli) => `${cli} 沒有及時回應`,
     // 這幾句會出現在錯誤文字裡：orchestrator 用英文關鍵字判斷工作階段是否失效，譯文不要帶那些字。
     missingCwd: (dir) => `工作資料夾不存在：${dir}`,
     turnFailed: '這一輪執行失敗',

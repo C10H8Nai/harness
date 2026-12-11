@@ -1720,6 +1720,7 @@ test('native commands: what counts as a command, and what each CLI lists (P01S16
 test('native commands: run in the chat they were typed in, keep its session, and wait while a message is routed (P01S16C01)', async () => {
   const runs: string[] = [];
   const compacts: string[] = [];
+  let hold = Promise.resolve();
   const fake = (id: AgentId): AgentAdapter => ({
     id,
     detect: async () => ({ id, installed: true }),
@@ -1731,7 +1732,8 @@ test('native commands: run in the chat they were typed in, keep its session, and
     listCommands: async () => [],
     compact: async (req) => {
       compacts.push(req.sessionId);
-      return { ok: true };
+      await hold;
+      return { ok: true, before: 900, after: 40 };
     },
   });
   // Routing that waits until the test lets it pick Claude.
@@ -1796,4 +1798,18 @@ test('native commands: run in the chat they were typed in, keep its session, and
   assert.equal(orch.conversation.sessions.claude!.id, 'lost');
   assert.equal(reply().status, 'error');
   assert.match(reply().error!, /No conversation found/);
+
+  // Sent ahead while only a compaction ran (P01S04 D6): read right after it, in the compacted session. The member card
+  // shows the size after compacting against the window it knew.
+  let free!: () => void;
+  hold = new Promise<void>((r) => (free = r));
+  orch.load({ ...chat('h'), sessions: { claude: { id: 'h', seen: -1, context: { used: 900, limit: 1000, estimated: true } } } });
+  const compacting = orch.nativeCommand('@claude /compact', 'claude', 'compact', '', async () => compact, prefs);
+  for (let i = 0; i < 200 && compacts.at(-1) !== 'h'; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(orch.hang('f1', 'and then the tests', 'claude', Date.now()), 'hangs under the compaction');
+  free();
+  await compacting;
+  assert.equal(runs.at(-1), 'claude h prompt');
+  assert.deepEqual(orch.conversation.followups ?? [], []);
+  assert.deepEqual(orch.conversation.sessions.claude!.context, { used: 40, limit: 1000 });
 });

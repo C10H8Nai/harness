@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join, resolve } from 'node:path';
+import { basename, delimiter, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
 import { setLooks } from '../core/appearance';
@@ -994,62 +994,81 @@ test('native commands: the slash menu lists each CLI, a command reaches only thi
         },
       },
     });
-  writeFileSync(
+  // Node stand-ins, so the test runs on Windows too (each with a .cmd next to it there).
+  const standIn = (file: string, body: string) => {
+    writeFileSync(file, `const fs = require('fs');\nconst args = process.argv.slice(2);\nconst say = (o) => console.log(JSON.stringify(o));\n${body}`);
+    chmodSync(file, 0o755);
+    if (process.platform === 'win32') writeFileSync(`${file}.cmd`, `@node "%~dp0${basename(file)}" %*\r\n`);
+  };
+  const next = (counter: string, prefix: string) =>
+    `(() => { const f = ${JSON.stringify(join(dir, counter))}; const n = (fs.existsSync(f) ? +fs.readFileSync(f, 'utf8') : 0) + 1; fs.writeFileSync(f, String(n)); return '${prefix}' + n; })()`;
+  standIn(
     claude,
-    [
-      '#!/bin/sh',
-      'if [ "$1" = "--version" ]; then echo "9.9.9-fake"; exit 0; fi',
-      'case "$1 $2" in "-p /usage") exit 0 ;; esac',
-      'input=$(cat)',
-      'first=$(printf "%s" "$input" | head -n 1)',
-      'case "$input" in *\'"subtype":"initialize"\'*)',
-      `  if [ -f "${dir}/no-greet" ]; then echo '${commands(false)}'; else echo '${commands(true)}'; fi`,
-      '  exit 0 ;; esac',
-      `printf 'claude %s\\t%s\\n' "$*" "$(printf '%s' "$input" | tr '\\n' '|')" >> "${log}"`,
-      'resume=""; prev=""; for a in "$@"; do [ "$prev" = "--resume" ] && resume="$a"; prev="$a"; done',
-      `if [ -z "$resume" ]; then n=$(cat "${dir}/claude-n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "${dir}/claude-n"; sid="claude-s$n"; else sid="$resume"; fi`,
-      'case "$first" in /compact*)',
-      `  echo '{"type":"system","subtype":"status","status":null,"compact_result":"success","session_id":"'$sid'"}'`,
-      `  echo '{"type":"system","subtype":"compact_boundary","session_id":"'$sid'","compact_metadata":{"pre_tokens":61629,"post_tokens":27283}}'`,
-      `  echo '{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"","session_id":"'$sid'"}' ;;`,
-      '*)',
-      `  echo '{"type":"system","subtype":"init","session_id":"'$sid'"}'`,
-      `  echo '{"type":"result","subtype":"success","is_error":false,"result":"OK '$sid'","session_id":"'$sid'"}' ;;`,
-      'esac',
-      '',
-    ].join('\n'),
+    `if (args[0] === '--version') { console.log('9.9.9-fake'); process.exit(0); }
+if (args[0] === '-p' && args[1] === '/usage') process.exit(0);
+let buf = '';
+let done = false;
+const handle = (input) => {
+  if (done) return;
+  done = true;
+  process.stdin.destroy();
+  let msg;
+  try { msg = JSON.parse(input); } catch {}
+  if (msg && msg.type === 'control_request') {
+    const list = fs.existsSync(${JSON.stringify(join(dir, 'no-greet'))}) ? ${commands(false)} : ${commands(true)};
+    return say(list);
+  }
+  // A turn's prompt comes as a stream-json user message; /compact as plain text.
+  const prompt = msg && msg.type === 'user' ? msg.message.content.map((c) => c.text).join('') : input;
+  fs.appendFileSync(${JSON.stringify(log)}, 'claude ' + args.join(' ') + '\\t' + prompt.split('\\n').join('|') + '\\n');
+  const r = args.indexOf('--resume');
+  const sid = r >= 0 ? args[r + 1] : ${next('claude-n', 'claude-s')};
+  if (prompt.startsWith('/compact')) {
+    say({ type: 'system', subtype: 'status', status: null, compact_result: 'success', session_id: sid });
+    say({ type: 'system', subtype: 'compact_boundary', session_id: sid, compact_metadata: { pre_tokens: 61629, post_tokens: 27283 } });
+    say({ type: 'result', subtype: 'success', is_error: false, num_turns: 0, result: '', session_id: sid });
+  } else {
+    say({ type: 'system', subtype: 'init', session_id: sid });
+    say({ type: 'assistant', session_id: sid, message: { id: 'm-' + sid, model: 'claude-fake', role: 'assistant', content: [{ type: 'text', text: 'OK ' + sid }], usage: { input_tokens: 40000, output_tokens: 10 } } });
+    say({ type: 'result', subtype: 'success', is_error: false, result: 'OK ' + sid, session_id: sid, modelUsage: { 'claude-fake': { contextWindow: 200000 } } });
+  }
+};
+process.stdin.on('data', (d) => {
+  buf += d;
+  if (buf.includes('\\n')) handle(buf.slice(0, buf.indexOf('\\n')));
+});
+process.stdin.on('end', () => handle(buf));
+`,
   );
-  writeFileSync(
+  standIn(
     codex,
-    [
-      '#!/bin/sh',
-      'if [ "$1" = "--version" ]; then echo "9.9.9-fake"; exit 0; fi',
-      'if [ "$1" = "app-server" ]; then',
-      '  while IFS= read -r line; do',
-      '    case "$line" in',
-      '      *\'"account/rateLimits/read"\'*) exit 0 ;;',
-      `      *'"skills/list"'*) echo '{"id":2,"result":{"data":[{"cwd":"p","errors":[],"skills":[{"name":"agents-echo","description":"Echo","enabled":true},{"name":"off","description":"x","enabled":false}]}]}}' ;;`,
-      '      *\'"thread/compact/start"\'*)',
-      `        tid=$(printf '%s' "$line" | sed 's/.*"threadId":"\\([^"]*\\)".*/\\1/')`,
-      `        printf 'codex compact\\t%s\\n' "$tid" >> "${log}"`,
-      `        echo '{"id":3,"result":{}}'`,
-      `        echo '{"method":"item/completed","params":{"threadId":"'$tid'","item":{"type":"contextCompaction","id":"i1"}}}'`,
-      `        echo '{"method":"turn/completed","params":{"threadId":"'$tid'","turn":{"id":"t1","status":"completed","error":null}}}' ;;`,
-      '    esac',
-      '  done',
-      '  exit 0',
-      'fi',
-      'input=$(cat)',
-      `printf 'codex %s\\t%s\\n' "$*" "$(printf '%s' "$input" | tail -n 1)" >> "${log}"`,
-      `if [ "$2" = "resume" ]; then tid="$3"; else n=$(cat "${dir}/codex-n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "${dir}/codex-n"; tid="codex-t$n"; fi`,
-      `echo '{"type":"thread.started","thread_id":"'$tid'"}'`,
-      `echo '{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"OK '$tid'"}}'`,
-      `echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'`,
-      '',
-    ].join('\n'),
+    `if (args[0] === '--version') { console.log('9.9.9-fake'); process.exit(0); }
+if (args[0] === 'app-server') {
+  require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+    if (line.includes('"account/rateLimits/read"')) process.exit(0);
+    if (line.includes('"skills/list"')) say({ id: 2, result: { data: [{ cwd: 'p', errors: [], skills: [{ name: 'agents-echo', description: 'Echo', enabled: true }, { name: 'off', description: 'x', enabled: false }] }] } });
+    if (line.includes('"thread/compact/start"')) {
+      const tid = JSON.parse(line).params.threadId;
+      fs.appendFileSync(${JSON.stringify(log)}, 'codex compact\\t' + tid + '\\n');
+      say({ id: 3, result: {} });
+      say({ method: 'item/completed', params: { threadId: tid, item: { type: 'contextCompaction', id: 'i1' } } });
+      say({ method: 'turn/completed', params: { threadId: tid, turn: { id: 't1', status: 'completed', error: null } } });
+    }
+  });
+  return;
+}
+let input = '';
+process.stdin.on('data', (d) => (input += d));
+process.stdin.on('end', () => {
+  const lines = input.replace(/\\n+$/, '').split('\\n');
+  fs.appendFileSync(${JSON.stringify(log)}, 'codex ' + args.join(' ') + '\\t' + lines[lines.length - 1] + '\\n');
+  const tid = args[1] === 'resume' ? args[2] : ${next('codex-n', 'codex-t')};
+  say({ type: 'thread.started', thread_id: tid });
+  say({ type: 'item.completed', item: { id: 'm', type: 'agent_message', text: 'OK ' + tid } });
+  say({ type: 'turn.completed', usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 } });
+});
+`,
   );
-  chmodSync(claude, 0o755);
-  chmodSync(codex, 0o755);
   writeFileSync(log, '');
   const calls = () => readFileSync(log, 'utf8').split('\n').filter(Boolean);
 
@@ -1107,6 +1126,11 @@ test('native commands: the slash menu lists each CLI, a command reaches only thi
       ['claude', 'done', 'Context compacted: 61.6k → 27.3k tokens.'],
       ['codex', 'done', 'Context compacted.'],
     ]);
+    // A's member card shows Claude's size after compacting, against the window it knew; Codex reports none, so its
+    // card keeps what it had.
+    assert.deepEqual(b.sessions.claude!.context, { used: 40010, estimated: true, limit: 200000 });
+    assert.deepEqual(last()!.conversation.sessions.claude!.context, { used: 27283, limit: 200000 });
+    assert.deepEqual(last()!.conversation.sessions.codex!.context, a.sessions.codex!.context);
 
     // A's next message carries on in the same sessions.
     webview.send({ type: 'send', text: '@claude @codex next in A', prefs });
@@ -1157,13 +1181,17 @@ test('native commands: the slash menu lists each CLI, a command reaches only thi
     const [greet, skill] = calls().slice(quiet);
     assert.match(greet, /--permission-mode dontAsk --allowedTools Read/);
     assert.match(greet, /\t\/greet world$/, 'no read-only hint appended to the arguments');
-    assert.match(skill, /sandbox_mode="read-only"/);
+    assert.match(skill, /sandbox_mode="?read-only"?/);
     assert.match(skill, /\t\$agents-echo$/);
 
-    // B was never compacted, and a chat with no sessions can't be.
+    // B was never compacted, and its member cards didn't move; a chat with no sessions can't be compacted.
     assert.ok(!calls().some((l) => l.includes(b.sessions.claude!.id) || l.includes(b.sessions.codex!.id)));
+    webview.send({ type: 'openChat', id: b.id });
+    await until(() => last()!.conversation.id === b.id, 'chat B open');
+    assert.deepEqual(last()!.conversation.sessions.claude!.context, b.sessions.claude!.context);
+    assert.deepEqual(last()!.conversation.sessions.codex!.context, b.sessions.codex!.context);
     webview.send({ type: 'newChat' });
-    await until(() => last()!.conversation.id !== a.id && !last()!.conversation.messages.length, 'chat C open');
+    await until(() => last()!.conversation.id !== b.id && !last()!.conversation.messages.length, 'chat C open');
     command('claude', 'compact');
     await settle(1);
     assert.match(last()!.conversation.messages[1].error!, /Claude has no session in this chat yet/);
