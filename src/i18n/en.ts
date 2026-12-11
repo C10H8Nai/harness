@@ -552,6 +552,14 @@ export const en = {
     agentMissing: (agent: string) => `the OpenCode agent “${agent}” set for this permission isn't among OpenCode's agents; pick another in the settings`,
     homeNotAbsolute: (dir: string) => `the member's home “${dir}” must be a full path (or start with ~)`,
     configChanged: (files: string) => `OpenCode's config changed during this run: ${files}`,
+    // Not "session not found": the orchestrator reads that as a stale session and starts a new one.
+    cannotResume: (cli: string) => `${cli} cannot continue an earlier conversation (it offers neither session/resume nor session/load); nothing was sent`,
+    blocked: (what: string) => `Harness refused: ${what}`,
+    unexpectedAsk: (tool: string) => `${tool} (it asked for permission, which full access never grants)`,
+    noTargetPath: (tool: string) => `${tool} (no file path to check)`,
+    outsideWorkspace: (paths: string) => `${paths} (outside the workspace)`,
+    maxTokens: (cli: string) => `${cli} hit its output limit: the answer is cut off`,
+    maxTurns: (cli: string) => `${cli} hit its limit of model requests for one turn: the work is unfinished`,
   },
 
   addMember: {

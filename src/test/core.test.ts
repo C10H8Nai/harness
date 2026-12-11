@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import test from 'node:test';
@@ -7,11 +7,13 @@ import { DETECTORS, findCliFiles, isWorkspaceFile, listCliEntries, probeCli } fr
 import { WS, fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
 import { ClaudeAdapter, parseClaudeCommands, parseClaudeLimits, parseClaudeUsage, readCompaction } from '../core/agents/claude';
 import { CodexAdapter, parseCodexModels, parseCodexRateLimits, parseCodexSkills, readCodexCompaction, readCodexContext } from '../core/agents/codex';
-import { GeminiAdapter, agyError, outsideDirs, parseAgyModels } from '../core/agents/gemini';
+import { GeminiAdapter, acpConfig, agyError, outsideDirs, parseAgyModels } from '../core/agents/gemini';
+import { insideWorkspace, realPath, refuseAll } from '../core/acp/permission';
+import { runAcpTurn } from '../core/acp/run';
 import { OpenCodeAdapter, type OpenCodeMember } from '../core/agents/opencode';
 import { resolveLocale, setLocale, t } from '../i18n';
 import { Orchestrator, discussionTier, handoffMentions, mentionTaken, mergeBackground, newConversation, parseMentions, sessionContext, teamBrief } from '../core/orchestrator';
-import { nullLogger } from '../core/proc';
+import { nullLogger, resolveBinary } from '../core/proc';
 import { parsePlan, parseStatus, stripPlanBlock } from '../core/plan';
 import { ChatSession } from '../host/session';
 import { prompts } from '../core/prompts';
@@ -2080,4 +2082,406 @@ test('stop this turn only (P01S14C02): only the turn of the run with background 
   await until(() => !orch.running);
   assert.deepEqual([of('claude').status, of('claude').background![0].status, session.queue.length, codexRuns], ['stopped', 'stopped', 0, 2]);
   assert.deepEqual(tools('claude'), ['stopped'], 'a tool End everything cut off is stopped, not failed');
+});
+
+// ---- P01S17C01: the ACP layer and Gemini over `agy acp` ----
+
+/** A step of the stand-in ACP server's turn script. */
+type AcpStep =
+  | { update: object }
+  | { ask: object }
+  | { reply: object }
+  /** Answers the oldest open prompt with a JSON-RPC error. */
+  | { fail: object }
+  | { waitPrompt: true }
+  | { waitCancel: true }
+  /** Starts a long-running child (a tool), records its pid, and ignores cancel and the end of stdin from then on. */
+  | { hang: true };
+
+/**
+ * A stand-in for an ACP CLI: answers the handshake with `caps`, plays the next turn script on each `session/prompt`
+ * (one process per turn, so the turn count lives in a file), and logs every message it receives. Started without
+ * `acp`, it acts as print mode: logs its arguments and prints a minimal `-p` stream that answers "print ok".
+ */
+function fakeAcp(o: { caps?: object; turns: AcpStep[][]; load?: object[]; configError?: object }): { bin: string; log: () => any[]; dir: string } {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-acp-'));
+  const bin = join(dir, 'cli');
+  const options = [
+    { id: 'mode', currentValue: 'default', options: [{ value: 'default' }, { value: 'plan' }] },
+    { id: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon' }, { value: 'gemini-4-argon' }] },
+    { id: 'thought_level', currentValue: 'high', options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }] },
+  ];
+  const cfg = { dir, caps: o.caps ?? { loadSession: true, sessionCapabilities: { resume: {} } }, turns: o.turns, load: o.load ?? [], options, configError: o.configError };
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env node
+const fs = require('node:fs'), path = require('node:path');
+const o = ${JSON.stringify(cfg)};
+const log = (x) => fs.appendFileSync(path.join(o.dir, 'log.jsonl'), JSON.stringify(x) + '\\n');
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('0.0.0-fake'); process.exit(0); }
+if (args[0] !== 'acp') {
+  log({ print: args });
+  if (args[1] === '/usage') process.exit(0);
+  const i = args.indexOf('--conversation');
+  const id = i >= 0 ? args[i + 1] : 'P-new';
+  const ev = (event, body) => console.log(JSON.stringify({ event, conversation_id: id, [event]: body }));
+  ev('init', { model: 'gemini-4-neon-low' });
+  ev('step_update', { step_index: 1, state: 'DONE', step_type: 'agent_response', text_delta: 'print ok', usage: { input_tokens: 7, output_tokens: 3 } });
+  ev('result', { status: 'SUCCESS', response: 'print ok', usage: { input_tokens: 900, output_tokens: 90 } });
+  process.exit(0);
+}
+log({ start: args, pid: process.pid });
+const out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n');
+let sid, seq = 0, cancelled = false, running = false, hung = false;
+const prompts = [], answers = new Map(), waiters = [];
+const next = () => new Promise((r) => waiters.push(r));
+const wake = () => waiters.splice(0).forEach((f) => f());
+async function play() {
+  running = true;
+  const file = path.join(o.dir, 'turn');
+  const n = fs.existsSync(file) ? Number(fs.readFileSync(file, 'utf8')) : 0;
+  fs.writeFileSync(file, String(n + 1));
+  for (const s of o.turns[Math.min(n, o.turns.length - 1)]) {
+    if (s.update) out({ method: 'session/update', params: { sessionId: sid, update: s.update } });
+    else if (s.ask) {
+      const id = 'ask' + ++seq;
+      out({ id, method: 'session/request_permission', params: { sessionId: sid, toolCall: s.ask, options: [
+        { optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'always', name: 'Always', kind: 'allow_always' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }] } });
+      while (!answers.has(id)) await next();
+    } else if (s.waitPrompt) { while (prompts.length < 2) await next(); }
+    else if (s.waitCancel) {
+      while (!cancelled) await next();
+      for (const p of prompts.splice(0)) out({ id: p, result: { stopReason: 'cancelled' } });
+    } else if (s.hang) {
+      hung = true;
+      const tool = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+      fs.writeFileSync(path.join(o.dir, 'tool.pid'), String(tool.pid));
+      setInterval(() => {}, 1000);
+      await new Promise(() => {});
+    } else if (s.reply) out({ id: prompts.shift(), result: s.reply });
+    else if (s.fail) out({ id: prompts.shift(), error: s.fail });
+  }
+  running = false;
+}
+const lines = require('node:readline').createInterface({ input: process.stdin });
+lines.on('close', () => { if (!hung) process.exit(0); });
+lines.on('line', (line) => {
+  const m = JSON.parse(line);
+  log(m);
+  if (m.method === undefined) { answers.set(m.id, m.result); return wake(); }
+  if (m.method === 'initialize') return out({ id: m.id, result: { protocolVersion: 1, agentCapabilities: o.caps, agentInfo: { name: 'fake', version: '0' } } });
+  if (m.method === 'session/new') { sid = 'S-new'; return out({ id: m.id, result: { sessionId: sid, configOptions: o.options } }); }
+  if (m.method === 'session/resume') { sid = m.params.sessionId; return out({ id: m.id, result: { configOptions: o.options } }); }
+  if (m.method === 'session/load') {
+    sid = m.params.sessionId;
+    for (const update of o.load) out({ method: 'session/update', params: { sessionId: sid, update } });
+    return out({ id: m.id, result: { configOptions: o.options } });
+  }
+  if (m.method === 'session/set_config_option') {
+    if (o.configError) return out({ id: m.id, error: o.configError });
+    o.options.find((x) => x.id === m.params.configId).currentValue = m.params.value;
+    return out({ id: m.id, result: { configOptions: o.options } });
+  }
+  if (m.method === 'session/prompt') { prompts.push(m.id); wake(); if (!running) play(); return; }
+  if (m.method === 'session/cancel') { if (!hung) cancelled = true; return wake(); }
+});
+`,
+  );
+  chmodSync(bin, 0o755);
+  if (process.platform === 'win32') writeFileSync(`${bin}.cmd`, '@node "%~dp0\\cli" %*\r\n');
+  const log = () => (existsSync(join(dir, 'log.jsonl')) ? readFileSync(join(dir, 'log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+  return { bin, log, dir };
+}
+
+const chunk = (text: string) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+const said = (text: string) => ({ update: chunk(text) });
+const usage = (input: number, output: number) => ({ inputTokens: input, outputTokens: output, thoughtTokens: 1, cachedReadTokens: 10, totalTokens: input + output + 11 });
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test('acp: Gemini at full access runs over agy acp; read-only, edits, routing and one-shot calls stay in print mode', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'harness-ws-'));
+  const fake = fakeAcp({
+    turns: [
+      [
+        said('Reading'),
+        { update: { sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'read', title: 'File a.txt', status: 'in_progress', locations: [{ path: join(ws, 'a.txt') }] } },
+        { update: { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed' } },
+        { update: { sessionUpdate: 'usage_update', used: 2100, size: 1048576 } },
+        { update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'hidden' } } },
+        { update: { sessionUpdate: 'brand_new_update' } },
+        said('Done.'),
+        { reply: { stopReason: 'end_turn', usage: usage(100, 20) } },
+      ],
+    ],
+  });
+  const events: AgentEvent[] = [];
+  const gemini = new GeminiAdapter(() => fake.bin);
+  const run = (autonomy: Autonomy, extra: object = {}) => gemini.run({ prompt: 'x', cwd: ws, autonomy, model: 'gemini-4-argon-low', ...extra }, (e) => events.push(e), new AbortController().signal);
+
+  const first = await run('full', { systemPrompt: 'BRIEF' });
+  assert.ok(first.ok, first.error);
+  assert.equal(first.text, 'Reading\n\nDone.', 'text after a tool starts a new block; thoughts are not shown');
+  assert.equal(first.sessionId, 'S-new');
+  assert.deepEqual(events[0], { kind: 'session', id: 'S-new' }, 'the session ID comes before anything else');
+  assert.deepEqual(events.filter((e) => e.kind === 'model'), [{ kind: 'model', model: 'gemini-4-argon-low' }], 'the model the CLI reports after the config');
+  assert.ok(events.some((e) => e.kind === 'tool' && e.name === 'read' && e.detail === 'a.txt'));
+  assert.ok(events.some((e) => e.kind === 'tool_done' && e.ok));
+  assert.deepEqual(first.usage, { input: 110, output: 21, cached: 10 }, "a new session's first turn: the reply's tokens");
+  const log = fake.log();
+  assert.deepEqual(log[0].start, ['acp', '--dangerously-skip-permissions']);
+  assert.deepEqual(log.filter((m) => m.method === 'session/set_config_option').map((m) => [m.params.configId, m.params.value]), [['model', 'gemini-4-argon'], ['thought_level', 'low'], ['mode', 'default']]);
+  assert.match(log.find((m) => m.method === 'session/prompt').params.prompt[0].text, /^BRIEF\n\n---\n\nx$/, 'a new session gets the brief');
+
+  // The same tab: a resumed ACP turn, then print mode for read-only (a review), routing, structured output, and edits.
+  const before = fake.log().length;
+  const second = await run('full', { sessionId: 'S-new', systemPrompt: 'BRIEF' });
+  const resumed = fake.log().slice(before);
+  assert.equal(resumed.filter((m) => m.method === 'session/new').length, 0);
+  assert.equal(resumed.find((m) => m.method === 'session/resume').params.sessionId, 'S-new');
+  assert.equal(resumed.filter((m) => m.method === 'session/set_config_option').length, 3, 'the config is set again after a resume');
+  assert.equal(second.usage, undefined, 'unverified per-turn usage: a resumed turn shows no token figures');
+  await run('readonly', { sessionId: 'S-new' });
+  await run('readonly', { ephemeral: true, jsonSchema: { type: 'object' } });
+  await run('full', { ephemeral: true });
+  await run('auto', { sessionId: 'S-new' });
+  const prints = fake.log().filter((m) => m.print).map((m) => m.print.join(' '));
+  assert.equal(prints.length, 4);
+  assert.match(prints[0], /--settings|--mode plan/);
+  assert.match(prints[0], /--conversation S-new/, 'a review in the tab continues the conversation ACP worked in');
+  assert.doesNotMatch(prints[1], /--conversation/, 'a one-shot call carries no session');
+  assert.match(prints[1], /--json-schema/);
+  assert.doesNotMatch(prints[2], /--conversation/, 'a one-shot synthesis at full access stays in print mode too');
+  assert.match(prints[3], /--dangerously-skip-permissions --sandbox/, 'editable stays in print mode: the D9 gate did not pass');
+  assert.equal(fake.log().filter((m) => m.start).length, 2, 'only the two full-access turns started agy acp');
+});
+
+test('acp: resuming follows the CLI\'s capabilities; without any, the old session is kept and nothing is sent', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'harness-ws-'));
+  const turn = [said('fresh answer'), { reply: { stopReason: 'end_turn', usage: usage(5, 5) } }];
+  // Only session/load: the replayed history is neither shown nor counted.
+  const load = fakeAcp({ caps: { loadSession: true }, turns: [turn], load: [chunk('OLD HISTORY'), { sessionUpdate: 'usage_update', used: 999999, size: 1 }] });
+  const events: AgentEvent[] = [];
+  const out = await new GeminiAdapter(() => load.bin).run({ prompt: 'x', cwd: ws, autonomy: 'full', sessionId: 'S-old' }, (e) => events.push(e), new AbortController().signal);
+  assert.ok(out.ok, out.error);
+  assert.equal(out.text, 'fresh answer');
+  assert.ok(!JSON.stringify(events).includes('OLD HISTORY'));
+  assert.deepEqual(load.log().filter((m) => /^session\/(load|resume|new)$/.test(m.method)).map((m) => m.method), ['session/load']);
+
+  // Neither: from the orchestrator down, the tab keeps its session and the CLI never gets session/new.
+  const none = fakeAcp({ caps: {}, turns: [turn] });
+  const reply = await askOld(none.bin, ws);
+  assert.equal(reply.status, 'error');
+  assert.equal(reply.error, t().cli.cannotResume('agy'));
+  assert.equal(reply.sessions, 'S-old');
+  assert.equal(none.log().filter((m) => m.method === 'session/new').length, 0);
+  assert.equal(none.log().filter((m) => m.method === 'session/prompt').length, 0);
+
+  // Resumed, then the model is refused: a model error, not a lost conversation.
+  const model = fakeAcp({ turns: [turn], configError: { code: -32602, message: 'model not found: gemini-9' } });
+  const refused = await askOld(model.bin, ws);
+  assert.equal(refused.status, 'error');
+  assert.match(refused.error ?? '', /model not found/);
+  assert.equal(refused.sessions, 'S-old', 'the tab keeps its conversation');
+  assert.equal(model.log().filter((m) => m.method === 'session/new').length, 0);
+});
+
+/** One message to Gemini at full access through the orchestrator, in a tab that already has session S-old. */
+async function askOld(bin: string, ws: string): Promise<{ status: string; error?: string; sessions?: string }> {
+  const idle = { id: 'claude' as const, detect: async () => ({ id: 'claude' as const, installed: true }), run: async () => ({ ok: true, text: '' }) };
+  const orch = new Orchestrator({
+    adapters: { claude: idle, codex: { ...idle, id: 'codex' as const }, gemini: new GeminiAdapter(() => bin) },
+    router,
+    log: { info: () => {}, error: () => {} },
+    cwd: () => ws,
+    available: () => ['gemini'],
+    limits: () => ({}),
+    onLimits: () => {},
+    onExhausted: () => {},
+    onRunEnd: () => {},
+    onChange: () => {},
+    onSettled: () => {},
+    maxIterations: () => 1,
+    hasQueued: () => false,
+    maxHandoffs: () => 0,
+  });
+  orch.conversation.sessions.gemini = { id: 'S-old', seen: -1 };
+  await orch.send('@gemini what did you change?', { mode: 'auto', profile: 'balanced', autonomy: 'full', autopilot: false });
+  const reply = orch.conversation.messages.find((m) => m.role === 'agent')!;
+  return { status: reply.status, error: reply.error, sessions: orch.conversation.sessions.gemini?.id };
+}
+
+test('acp: a turn ends with the reply to its last prompt, not the first one steering answers early (D6)', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'harness-ws-'));
+  const fake = fakeAcp({
+    turns: [
+      [
+        { update: { sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'execute', title: 'npm test', status: 'in_progress' } },
+        { waitPrompt: true },
+        { reply: { stopReason: 'end_turn', usage: usage(100, 10) } },
+        { update: { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed' } },
+        { update: { sessionUpdate: 'tool_call', toolCallId: 't2', kind: 'read', title: 'File late.txt', status: 'completed' } },
+        said('Both done.'),
+        { reply: { stopReason: 'end_turn', usage: usage(200, 20) } },
+      ],
+    ],
+  });
+  const events: AgentEvent[] = [];
+  const out = await runAcpTurn(
+    { cli: 'fake', binary: (await resolveBinary(fake.bin))!, args: ['acp'], cwd: ws, prompt: 'first', config: () => [], policy: refuseAll, turnUsage: true, log: { info: () => {}, error: () => {} }, onReady: (send) => assert.ok(send('second')) },
+    (e) => events.push(e),
+    new AbortController().signal,
+  );
+  assert.ok(out.ok, out.error);
+  assert.equal(out.text, 'Both done.');
+  assert.deepEqual(events.filter((e) => e.kind === 'tool_done').map((e) => e.kind === 'tool_done' && e.id), ['t1', 't2'], 'tools after the first reply belong to the turn');
+  assert.deepEqual(out.usage, { input: 320, output: 32, cached: 20 }, 'per-turn usage adds up every reply of the turn');
+});
+
+test('acp: permissions — full access refuses any request and says which tool; editable allows only paths inside the workspace', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'harness-perm-'));
+  const [ws, outside] = ['ws', 'outside'].map((d) => join(root, d));
+  for (const d of [join(ws, 'src'), outside]) mkdirSync(d, { recursive: true });
+  symlinkSync(outside, join(ws, 'link'), 'junction');
+  writeFileSync(join(ws, 'src', 'a.ts'), '');
+  const edit = (path: string) => ({ kind: 'edit', title: `Write ${path}`, locations: [{ path }] });
+
+  // Path checks: "..", links, files that don't exist yet, tool input fields, no path at all.
+  assert.deepEqual(insideWorkspace(edit(join(ws, 'src', '..', 'b.ts')), ws), { allow: true });
+  assert.deepEqual(insideWorkspace(edit(join(ws, 'new', 'deep', 'c.ts')), ws), { allow: true }, 'a file in folders that do not exist yet');
+  assert.deepEqual(insideWorkspace(edit('src/a.ts'), ws), { allow: true }, 'relative to the workspace');
+  assert.equal(insideWorkspace(edit(join(ws, '..', 'outside', 'x.txt')), ws).allow, false);
+  assert.equal(insideWorkspace(edit(join(ws, 'link', 'x.txt')), ws).allow, false, 'a link inside the workspace pointing out of it');
+  assert.equal(insideWorkspace({ kind: 'edit', title: 'w', rawInput: { file_path: join(outside, 'y.txt') } }, ws).allow, false);
+  assert.equal(insideWorkspace({ kind: 'delete', title: 'Remove', rawInput: { paths: [join(ws, 'src', 'a.ts'), join(outside, 'z')] } }, ws).allow, false, 'every target must be inside');
+  assert.match(String((insideWorkspace({ kind: 'edit', title: 'Mystery edit' }, ws) as { what: string }).what), /Mystery edit/);
+  assert.deepEqual(insideWorkspace({ kind: 'execute', title: 'echo > /tmp/x' }, ws), { allow: true }, 'shell commands are left to --sandbox');
+  assert.deepEqual(insideWorkspace({ kind: 'read', title: 'File', locations: [{ path: join(outside, 'r.txt') }] }, ws), { allow: true }, 'reading keeps its reach');
+  assert.equal(realPath(join(ws, 'link', 'n', 'm.txt'), ws), join(realpathSync.native(outside), 'n', 'm.txt'));
+
+  // Over the protocol: allow_once inside, reject_once outside, never "always"; full access refuses even a read.
+  const fake = fakeAcp({
+    turns: [
+      [{ ask: edit(join(ws, 'src', 'a.ts')) }, { ask: edit(join(outside, 'x.txt')) }, said('One of two.'), { reply: { stopReason: 'end_turn' } }],
+      [{ ask: { kind: 'read', title: 'File secret.txt', toolCallId: 't9' } }, { reply: { stopReason: 'end_turn' } }],
+      [said('Checking the settings.'), { ask: { kind: 'read', title: 'File settings.json' } }, said('I could not read it.'), { reply: { stopReason: 'end_turn' } }],
+    ],
+  });
+  const binary = (await resolveBinary(fake.bin))!;
+  const quiet = { info: () => {}, error: () => {} };
+  const spec = { cli: 'agy', binary, args: ['acp'], cwd: ws, prompt: 'x', config: () => [], turnUsage: false, log: quiet };
+  const editable = await runAcpTurn({ ...spec, policy: insideWorkspace }, () => {}, new AbortController().signal);
+  assert.ok(editable.ok, editable.error);
+  assert.deepEqual(fake.log().filter((m) => m.result?.outcome).map((m) => m.result.outcome.optionId), ['yes', 'no']);
+  const full = await runAcpTurn({ ...spec, policy: refuseAll }, () => {}, new AbortController().signal);
+  assert.equal(full.ok, false, 'Harness\'s line alone is not an answer');
+  assert.equal(full.text, t().cli.blocked(t().cli.unexpectedAsk('File secret.txt')), 'an empty turn says what Harness refused');
+  const events: AgentEvent[] = [];
+  const talked = await runAcpTurn({ ...spec, policy: refuseAll }, (e) => events.push(e), new AbortController().signal);
+  assert.ok(talked.ok, talked.error);
+  assert.equal(talked.text, `Checking the settings.\n\n${t().cli.blocked(t().cli.unexpectedAsk('File settings.json'))}\n\nI could not read it.`, 'the refusal shows where it happened, after earlier text too');
+  assert.ok(events.some((e) => e.kind === 'text' && e.newBlock && e.delta.includes('File settings.json')));
+});
+
+test('acp: stop cancels the prompt and leaves no process behind; a CLI that ignores the cancel is ended with its tools', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'harness-ws-'));
+  const quiet = { info: () => {}, error: () => {} };
+  const tool = { update: { sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'execute', title: 'sleep', status: 'in_progress' } };
+  const stopAt = async (fake: ReturnType<typeof fakeAcp>) => {
+    const ac = new AbortController();
+    const events: AgentEvent[] = [];
+    const run = new GeminiAdapter(() => fake.bin, quiet).run({ prompt: 'x', cwd: ws, autonomy: 'full' }, (e) => {
+      events.push(e);
+      if (e.kind === 'tool') setTimeout(() => ac.abort(), 200);
+    }, ac.signal);
+    return { out: await run, events };
+  };
+  const polite = fakeAcp({ turns: [[said('Working'), tool, { waitCancel: true }]] });
+  const a = await stopAt(polite);
+  assert.equal(a.out.ok, false);
+  assert.equal(a.out.error, t().cli.stopped);
+  assert.equal(a.out.text, 'Working', 'what was said stays');
+  assert.equal(a.out.sessionId, 'S-new');
+  assert.equal(polite.log().filter((m) => m.method === 'session/cancel').length, 1);
+  assert.equal(polite.log().filter((m) => m.method === 'session/prompt').length, 1, 'no retry after a stop');
+  assert.ok(!alive(polite.log()[0].pid), 'the CLI is gone');
+
+  const stubborn = fakeAcp({ turns: [[tool, { hang: true }]] });
+  const started = Date.now();
+  const b = await stopAt(stubborn);
+  assert.equal(b.out.error, t().cli.stopped);
+  assert.ok(Date.now() - started < 15_000);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.ok(!alive(stubborn.log()[0].pid), 'the CLI is ended');
+  assert.ok(!alive(Number(readFileSync(join(stubborn.dir, 'tool.pid'), 'utf8'))), 'and so is its tool');
+});
+
+test('acp: model and thought level split from the slug the member card pins; a quota notice is an error, not an answer', async () => {
+  const opts = [
+    { id: 'model', options: [{ value: 'gemini-4-neon' }] },
+    { id: 'thought_level', options: [{ group: 'levels', options: [{ value: 'low' }, { value: 'xhigh' }] }] },
+  ];
+  assert.deepEqual(acpConfig(opts, 'gemini-4-neon-xhigh'), [['model', 'gemini-4-neon'], ['thought_level', 'xhigh']]);
+  assert.deepEqual(acpConfig(opts, 'gemini-3.8-flash', 'medium'), [['model', 'gemini-3.8-flash'], ['thought_level', 'medium']]);
+  assert.deepEqual(acpConfig([], 'gemini-4-neon-low'), [], 'nothing the CLI does not offer');
+
+  const ws = mkdtempSync(join(tmpdir(), 'harness-ws-'));
+  const notice = '\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 32h18m20s.\n';
+  const tool = { update: { sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'execute', title: 'rm', status: 'completed' } };
+  const fake = fakeAcp({
+    turns: [
+      [said(notice), { reply: { stopReason: 'end_turn' } }],
+      [said('⚠ Careful: '), tool, said('this deletes files.'), { reply: { stopReason: 'end_turn' } }],
+      [said('⚠ Your app got HTTP 429: quota exceeded. '), said('Add a retry.'), { reply: { stopReason: 'end_turn' } }],
+    ],
+  });
+  const events: AgentEvent[] = [];
+  const run = () => new GeminiAdapter(() => fake.bin).run({ prompt: 'x', cwd: ws, autonomy: 'full' }, (e) => events.push(e), new AbortController().signal);
+  const spent = await run();
+  assert.equal(spent.ok, false);
+  assert.ok(quotaError(spent.error), 'the orchestrator benches Gemini until the reset');
+  assert.ok(!events.some((e) => e.kind === 'text'), 'the notice is not shown as an answer');
+  assert.equal(fake.log().filter((m) => m.method === 'session/prompt').length, 1, 'no retry after a quota notice');
+  events.length = 0;
+  const warned = await run();
+  assert.ok(warned.ok);
+  assert.equal(warned.text, '⚠ Careful: \n\nthis deletes files.', 'other answers starting with ⚠ are kept');
+  assert.deepEqual(events.filter((e) => e.kind === 'text' || e.kind === 'tool').map((e) => e.kind), ['text', 'tool', 'text'], 'in the order they came');
+  const about = await run();
+  assert.ok(about.ok, 'an answer about someone else\'s quota is an answer');
+  assert.equal(about.text, '⚠ Your app got HTTP 429: quota exceeded. Add a retry.');
+});
+
+test('acp: a cut-off answer is not a finished one; a broken model reply resumes the conversation, as in print mode', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'harness-ws-'));
+  const fake = fakeAcp({
+    turns: [
+      [said('The plan is to'), { reply: { stopReason: 'max_tokens' } }],
+      [said('Step one'), { reply: { stopReason: 'max_turn_requests' } }],
+      [said('Part one.'), { fail: { code: -32603, message: 'Malformed function call: empty arguments' } }],
+      [said('OK2'), { reply: { stopReason: 'end_turn' } }],
+    ],
+  });
+  const run = (sessionId?: string) => new GeminiAdapter(() => fake.bin).run({ prompt: 'x', cwd: ws, autonomy: 'full', sessionId }, () => {}, new AbortController().signal);
+  const cut = await run();
+  assert.equal(cut.ok, false);
+  assert.equal(cut.text, 'The plan is to', 'what was written stays');
+  assert.equal(cut.error, t().cli.maxTokens('agy'));
+  const turns = await run('S-new');
+  assert.equal(turns.ok, false);
+  assert.equal(turns.error, t().cli.maxTurns('agy'));
+
+  const glitch = await run('S-new');
+  assert.ok(glitch.ok, glitch.error);
+  assert.equal(glitch.text, 'Part one.\n\nOK2');
+  const prompts4 = fake.log().filter((m) => m.method === 'session/prompt').slice(-2);
+  assert.equal(prompts4[1].params.sessionId, 'S-new', 'the same conversation');
+  assert.equal(prompts4[1].params.prompt[0].text, prompts().glitchGemini);
 });

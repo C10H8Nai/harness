@@ -534,6 +534,13 @@ export const ru: Strings = {
     agentMissing: (agent) => `агента OpenCode «${agent}», заданного для этого режима, нет среди агентов OpenCode; выберите другого в настройках`,
     homeNotAbsolute: (dir) => `домашняя папка участника «${dir}» должна быть полным путём (или начинаться с ~)`,
     configChanged: (files) => `конфигурация OpenCode изменилась во время запуска: ${files}`,
+    cannotResume: (cli) => `${cli} не умеет продолжать прежний разговор (нет ни session/resume, ни session/load); ничего не отправлено`,
+    blocked: (what) => `Harness отказал: ${what}`,
+    unexpectedAsk: (tool) => `${tool} (запросил разрешение, которое полный доступ не выдаёт)`,
+    noTargetPath: (tool) => `${tool} (нет пути к файлу для проверки)`,
+    outsideWorkspace: (paths) => `${paths} (вне рабочей папки)`,
+    maxTokens: (cli) => `${cli} упёрся в лимит вывода: ответ обрезан`,
+    maxTurns: (cli) => `${cli} упёрся в лимит запросов к модели за один ход: работа не закончена`,
   },
 
   addMember: {
