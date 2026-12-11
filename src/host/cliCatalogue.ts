@@ -43,7 +43,7 @@ export class CliCatalogue {
       const installed = files?.filter((f) => 'version' in f) ?? [];
       const sourceText = (f: Installation) => s.source[f.source];
       const details = installed.map((f) => ('version' in f ? f.version : '') + ' · ' + sourceText(f));
-      if (files) for (const f of files) if ('error' in f) details.push(f.error);
+      if (files) for (const f of files) if ('error' in f && !details.includes(f.error)) details.push(f.error);
       const group = !complete ? 1 : installed.length ? 0 : 2;
       groups[group].push({ label: d.label, description: d.builtin ? s.builtin : s.tier[d.tier], detail: details.join(' | '), value: d });
     }
@@ -101,7 +101,10 @@ export class CliCatalogue {
               detail: f.path,
               value: { path: f.path, version: f.version },
             });
-          else problems.push(f.launcher ? f.error : t().addMember.notUsable(f.path, f.error));
+          else {
+            const reason = f.launcher ? f.error : t().addMember.notUsable(f.path, f.error);
+            if (!problems.includes(reason)) problems.push(reason);
+          }
         }
         const missing = !items.length;
         items.push({ label: t().addMember.browse, detail: problems[0], value: 'browse' }, { label: oc ? t().addMember.install : s.install(d.label), value: 'install' });
