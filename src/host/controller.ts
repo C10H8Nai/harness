@@ -655,9 +655,10 @@ export class Controller implements vscode.Disposable {
    * finishes the task and sends it; whether the member may bridge is for the guide's rules, not for this draft.
    */
   async draftBridge(brand?: string, origin?: ChatSession): Promise<void> {
-    // Run from the command palette, the draft belongs to the chat the user was in: the editor tab if it was active.
+    // Run from the command palette, the draft belongs to the chat the user was last in: `target`, which follows the
+    // focus. An editor tab stays active while the side bar has the focus, so its `active` can't tell them apart.
     // Taken before the picker opens, which moves the focus.
-    origin ??= [...this.sessions].find((s) => s.panel?.active);
+    origin ??= this.target;
     const pick = await this.pickBridge(brand);
     if (pick === undefined) return;
     const known = BRIDGE_BRANDS.find((b) => b.id === pick);

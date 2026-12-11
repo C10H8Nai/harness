@@ -855,20 +855,23 @@ test('CLI bridges: guides ship with the extension; drafts wait for the user; onb
     ]);
     assert.ok(webview.posted.slice(before).every((p) => p.type !== 'state' || !p.state.running), 'nothing ran');
 
-    // The draft stays in the chat the user was in: the editor tab's while it is in front, the side bar's otherwise.
+    // The draft stays in the chat the user was last in. The editor tab stays in front (active) while the user is in the
+    // side bar, so only the focus tells them apart; a tab just opened is the chat in front and in focus.
     await m.commands.get('harness.newTab')!();
     const panel = m.panels.at(-1)!;
     const tab = panel.webview;
     try {
       await tab.send({ type: 'ready' });
       const drafted = (w: { posted: any[] }, from: number) => w.posted.slice(from).filter((p) => p.type === 'draft').length;
-      let [inTab, inSide] = [tab.posted.length, webview.posted.length];
-      await m.commands.get('harness.draftBridge')!('aider');
-      assert.deepEqual([drafted(tab, inTab), drafted(webview, inSide)], [1, 0], 'from the editor tab');
-      panel.setActive(false);
-      [inTab, inSide] = [tab.posted.length, webview.posted.length];
-      await m.commands.get('harness.draftBridge')!('aider');
-      assert.deepEqual([drafted(tab, inTab), drafted(webview, inSide)], [0, 1], 'from the side bar');
+      const draftFrom = async (focus: { send: (m: any) => unknown } | undefined) => {
+        if (focus) await focus.send({ type: 'focus' });
+        const [inTab, inSide] = [tab.posted.length, webview.posted.length];
+        await m.commands.get('harness.draftBridge')!('aider');
+        return [drafted(tab, inTab), drafted(webview, inSide)];
+      };
+      assert.deepEqual(await draftFrom(undefined), [1, 0], 'a tab just opened');
+      assert.deepEqual(await draftFrom(webview), [0, 1], 'from the side bar, the editor tab still in front');
+      assert.deepEqual(await draftFrom(tab), [1, 0], 'back in the editor tab');
     } finally {
       panel.dispose();
     }
