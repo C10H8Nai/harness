@@ -12,7 +12,8 @@ import { Orchestrator, discussionTier, handoffMentions, mergeBackground, parseMe
 import { parsePlan, parseStatus, stripPlanBlock } from '../core/plan';
 import { exhaustedUntil, quotaError } from '../core/quota';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
-import type { AgentAdapter, AgentEvent, AgentId, AgentLimits, Autonomy, ChatMessage, RunInbox, RunRequest, ToolPart } from '../core/types';
+import { messageText, stopWork, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type Autonomy, type ChatMessage, type RunInbox, type RunRequest, type ToolPart } from '../core/types';
+import { ChatSession } from '../host/session';
 import { prompts } from '../core/prompts';
 
 const pkg = require('../../package.json');
@@ -715,4 +716,264 @@ test('background tasks (P01S14): counted while they run, each end kept once; too
   const again = orch.conversation.messages.filter((m) => m.kind === 'plan').at(-1)!;
   assert.equal(again.route?.reason, t().reasons.retryStopped);
   assert.ok(asked.at(-1)!.prompt.includes(prompts().retryStopped), 'the lead is told it was stopped');
+});
+
+test('claude adapter (P01S14C02): "stop this turn only" interrupts the turn in progress, the first or one a task woke, and keeps the input open until the tasks report; refused, repeated, between turns or broken off later, it says so', async () => {
+  // The stand-in answers an interrupt the way Claude Code 2.1.345 did: the turn ends with error_during_execution. A
+  // background task still running when the input closes ends with the process, without a report.
+  const dir = mkdtempSync(join(tmpdir(), 'harness-stop-turn-'));
+  const bin = join(dir, 'cli');
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env node
+const ev = (o) => JSON.stringify(o);
+const out = (...l) => console.log(l.join('\\n'));
+const running = new Set();
+const turn = (...l) => out(ev({ type: 'system', subtype: 'init', session_id: 'S1' }), ...l);
+const start = (id) => { running.add(id); out(ev({ type: 'system', subtype: 'task_started', task_id: id, tool_use_id: 't' + id, description: 'Task ' + id, is_backgrounded: true })); };
+const end = (id) => { running.delete(id); out(ev({ type: 'system', subtype: 'task_notification', task_id: id, status: 'completed' })); };
+const tool = ev({ type: 'assistant', message: { id: 'm-tool', content: [{ type: 'tool_use', id: 'tf', name: 'Bash', input: { command: 'sleep 90', description: 'Wait' } }] } });
+const say = (t) => ev({ type: 'assistant', message: { id: 'm-' + t, content: [{ type: 'text', text: t }] } });
+const done = (t) => ev({ type: 'result', subtype: 'success', result: t });
+const stopped = ev({ type: 'result', subtype: 'error_during_execution', is_error: true });
+let mode = '';
+const rl = require('node:readline').createInterface({ input: process.stdin });
+rl.on('close', () => process.exit(running.size ? 1 : 0));
+rl.on('line', (l) => {
+  const m = JSON.parse(l);
+  if (m.type === 'user') {
+    mode = m.message.content[0].text;
+    turn();
+    if (mode === 'wake') {
+      start('A'); start('B'); out(done('Started.'));
+      return setTimeout(() => { end('B'); turn(tool); }, 400);
+    }
+    if (mode === 'bg' || mode === 'crash') start('X');
+    return out(tool);
+  }
+  if (m.type !== 'control_request') return;
+  const answer = (subtype, error) => out(ev({ type: 'control_response', response: { subtype, request_id: m.request_id, error } }));
+  // Refused, the turn goes on and here runs out of turns: its own error, not a stop.
+  if (mode === 'refuse') { answer('error', 'not now'); return setTimeout(() => out(say('Kept going.'), ev({ type: 'result', subtype: 'error_max_turns', is_error: true })), 50); }
+  setTimeout(() => {
+    answer('success');
+    out(stopped);
+    if (mode === 'bg') setTimeout(() => { end('X'); turn(say('Tests passed.'), done('Tests passed.')); }, 300);
+    if (mode === 'wake') setTimeout(() => { end('A'); turn(say('Both done.'), done('Both done.')); }, 300);
+    if (mode === 'crash') setTimeout(() => { end('X'); turn(say('Tests passed, now')); setTimeout(() => process.exit(1), 100); }, 300);
+  }, mode === 'twice' ? 200 : 0);
+});
+`,
+  );
+  chmodSync(bin, 0o755);
+  if (process.platform === 'win32') writeFileSync(`${bin}.cmd`, '@node "%~dp0cli" %*\r\n');
+  const start = (mode: string) => {
+    const box: RunInbox = {};
+    const events: AgentEvent[] = [];
+    const out = new ClaudeAdapter(() => bin).run({ prompt: mode, cwd: dir, autonomy: 'full', inbox: box }, (e) => events.push(e), new AbortController().signal);
+    return { box, events, out };
+  };
+  const until = async (ok: () => boolean) => {
+    for (let i = 0; i < 300 && !ok(); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(ok());
+  };
+  const working = (r: { events: AgentEvent[] }) => until(() => r.events.some((e) => e.kind === 'tool'));
+
+  // A background task running: the turn stops, the task finishes and wakes the run, which reports and ends well.
+  const bg = start('bg');
+  await working(bg);
+  assert.deepEqual(await bg.box.interrupt!(), { ok: true });
+  const reported = await bg.out;
+  assert.deepEqual([reported.ok, reported.stopped, reported.text], [true, undefined, 'Tests passed.']);
+  assert.deepEqual(bg.events.flatMap((e) => (e.kind === 'background' ? [e.status] : [])), ['running', 'completed']);
+
+  // Between turns, the result in and two tasks running, there is nothing to stop; once B wakes Claude, that turn can
+  // be stopped on its own and A still finishes and reports.
+  const wake = start('wake');
+  await until(() => wake.events.some((e) => e.kind === 'turn' && e.ended));
+  assert.deepEqual(await wake.box.interrupt!(), { ok: false, reason: t().cli.noTurn });
+  await until(() => wake.events.some((e) => e.kind === 'turn' && !e.ended));
+  assert.deepEqual(await wake.box.interrupt!(), { ok: true });
+  const both = await wake.out;
+  assert.deepEqual([both.ok, both.text], [true, 'Both done.']);
+
+  // Nothing in the background: the run ends stopped, not failed.
+  const fg = start('fg');
+  await working(fg);
+  assert.deepEqual(await fg.box.interrupt!(), { ok: true });
+  assert.deepEqual(await fg.out.then((o) => [o.ok, o.stopped, o.error]), [false, true, t().cli.stopped]);
+
+  // Stopped, then a turn the task woke breaks off: that is the CLI failing, not the CEO stopping.
+  const crash = start('crash');
+  await working(crash);
+  assert.deepEqual(await crash.box.interrupt!(), { ok: true });
+  assert.deepEqual(await crash.out.then((o) => [o.ok, o.stopped, o.error]), [false, undefined, t().cli.exited('claude', 1)]);
+
+  // Pressed twice before the CLI answers: the second does nothing.
+  const twice = start('twice');
+  await working(twice);
+  const first = twice.box.interrupt!();
+  assert.deepEqual(await twice.box.interrupt!(), { ok: false, reason: t().cli.noTurn });
+  assert.deepEqual(await first, { ok: true });
+  await twice.out;
+
+  // Refused: the panel hears why, the turn goes on and ends as it would have, here with an error of its own.
+  const refused = start('refuse');
+  await working(refused);
+  assert.deepEqual(await refused.box.interrupt!(), { ok: false, reason: 'not now' });
+  const kept = await refused.out;
+  assert.deepEqual([kept.ok, kept.stopped, kept.error, kept.text], [false, undefined, 'error_max_turns', 'Kept going.']);
+});
+
+test('stop this turn only (P01S14C02): only the turn of the run with background tasks stops, everyone else works on; once it did stop nothing follows it; refused, the queue and the handoff stay; a choice for changed work does nothing', async () => {
+  let refuse = false;
+  // The CLI ended the run after the interrupt with no turn after it (its task ended with it).
+  let endStopped = false;
+  let interrupts = 0;
+  let wake!: () => void;
+  const claude = {
+    id: 'claude',
+    detect: async () => ({ id: 'claude', installed: true }),
+    async run(req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal) {
+      onEvent({ kind: 'session', id: 'S1' });
+      onEvent({ kind: 'tool', id: 't1', name: 'Bash', detail: 'Wait' });
+      onEvent({ kind: 'background', id: 'T', description: 'Tests', status: 'running' });
+      const woke = new Promise<'woke'>((r) => (wake = () => r('woke')));
+      req.inbox!.interrupt = async () => {
+        interrupts++;
+        if (refuse) return { ok: false, reason: 'not now' };
+        onEvent({ kind: 'tool_done', id: 't1', ok: false });
+        onEvent({ kind: 'turn', ended: true });
+        if (endStopped) setTimeout(() => wake(), 0);
+        return { ok: true };
+      };
+      const aborted = new Promise<'aborted'>((r) => signal.addEventListener('abort', () => r('aborted')));
+      if ((await Promise.race([woke, aborted])) === 'aborted') return { ok: false, text: '', sessionId: 'S1' };
+      if (endStopped) {
+        onEvent({ kind: 'background', id: 'T', status: 'stopped' });
+        return { ok: false, stopped: true, text: '', error: t().cli.stopped, sessionId: 'S1' };
+      }
+      onEvent({ kind: 'background', id: 'T', status: 'completed' });
+      onEvent({ kind: 'turn', ended: false });
+      onEvent({ kind: 'text', delta: 'Tests passed. @codex please check.' });
+      return { ok: true, text: '', sessionId: 'S1' };
+    },
+  } as unknown as AgentAdapter;
+  let codexRuns = 0;
+  let codexGo!: () => void;
+  const codex = {
+    id: 'codex',
+    detect: async () => ({ id: 'codex', installed: true }),
+    async run(_req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal) {
+      codexRuns++;
+      onEvent({ kind: 'session', id: 'C1' });
+      const go = new Promise<'go'>((r) => (codexGo = () => r('go')));
+      const aborted = new Promise<'aborted'>((r) => signal.addEventListener('abort', () => r('aborted')));
+      if ((await Promise.race([go, aborted])) === 'aborted') return { ok: false, text: '', sessionId: 'C1' };
+      onEvent({ kind: 'text', delta: 'Codex idea.' });
+      return { ok: true, text: '', sessionId: 'C1' };
+    },
+  } as unknown as AgentAdapter;
+  const adapters = { claude, codex, gemini: codex } as Record<AgentId, AgentAdapter>;
+  const store = { save: async () => {}, setLast: async () => {} } as any;
+  const session = new ChatSession(
+    'panel',
+    { mode: 'brainstorm', profile: 'balanced', autonomy: 'readonly', autopilot: false },
+    {
+      adapters,
+      router: new Router(() => ({ classifier: 'heuristic', affinity: {}, models: {}, strengths: {} }), adapters, () => tmpdir()),
+      log: { info: () => {}, error: () => {} },
+      cwd: () => tmpdir(),
+      available: () => ['claude', 'codex'],
+      limits: () => ({}),
+      onLimits: () => {},
+      onExhausted: () => {},
+      onRunEnd: () => {},
+      maxIterations: () => 1,
+      maxHandoffs: () => 3,
+    },
+    store,
+    () => {},
+    () => {},
+    () => {},
+  );
+  const orch = session.orch;
+  const until = async (ok: () => boolean) => {
+    for (let i = 0; i < 300 && !ok(); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(ok());
+  };
+  const of = (agent: AgentId) => orch.conversation.messages.filter((m) => m.agent === agent).at(-1)!;
+  const chat = () => orch.conversation.id;
+  const prefs = session.prefs;
+  const auto = { ...prefs, mode: 'auto' } as const;
+
+  // Both answer at once; Claude's tests run in the background. Stopping Claude's turn leaves Codex writing.
+  const round = orch.send('ideas for the release', prefs);
+  await until(() => orch.backgroundRunning().claude === 1 && codexRuns === 1);
+  const work = stopWork(orch.conversation.messages);
+  assert.deepEqual([work.runs.length, work.tasks, work.turn], [2, ['T'], true]);
+  assert.equal(orch.sameWork('another chat', work), false);
+  assert.equal(orch.sameWork(chat(), { ...work, runs: work.runs.slice(1) }), false, 'a run ended since');
+  assert.equal(orch.sameWork(chat(), { ...work, tasks: ['S'] }), false, 'another task since');
+  assert.equal(orch.sameWork(chat(), work), true);
+  assert.deepEqual(await orch.stopTurn(), { ok: true });
+  assert.deepEqual([interrupts, of('claude').status, of('claude').turnStopped, of('codex').status], [1, 'streaming', true, 'streaming'], 'Codex works on');
+  assert.equal(stopWork(orch.conversation.messages).turn, false, 'Codex writing is no turn of Claude to stop');
+  codexGo();
+  await until(() => of('codex').status === 'done');
+  assert.equal(messageText(of('codex')), 'Codex idea.');
+  wake();
+  await round;
+  assert.deepEqual([of('claude').status, of('claude').turnStopped, of('claude').background![0].status, messageText(of('claude'))], ['done', undefined, 'completed', 'Tests passed. @codex please check.']);
+  assert.deepEqual([codexRuns, orch.conversation.messages.some((m) => m.kind === 'synthesis')], [1, false], 'nothing follows the stopped turn');
+
+  // Alone, its answer names a colleague: no handoff follows a turn the CEO stopped.
+  const alone = orch.send('@claude run the tests', auto);
+  await until(() => orch.backgroundRunning().claude === 1);
+  assert.deepEqual(await orch.stopTurn(), { ok: true });
+  wake();
+  await alone;
+  assert.deepEqual([of('claude').status, codexRuns], ['done', 1], 'no handoff');
+  // With only the background task left there is no turn to stop, and nothing else is touched.
+  const late = orch.send('@claude run the tests', auto);
+  await until(() => orch.backgroundRunning().claude === 1);
+  assert.deepEqual(await orch.stopTurn(), { ok: true });
+  assert.deepEqual(await orch.stopTurn(), { ok: false, reason: t().cli.noTurn });
+  wake();
+  await late;
+
+  // The CLI ends the run right after the interrupt: stopped, not failed.
+  endStopped = true;
+  const cut = orch.send('@claude run the tests', auto);
+  await until(() => orch.backgroundRunning().claude === 1);
+  assert.deepEqual(await orch.stopTurn(), { ok: true });
+  await cut;
+  assert.deepEqual([of('claude').status, of('claude').error], ['stopped', undefined]);
+  endStopped = false;
+
+  // Refused: the run goes on as it was, to its handoff.
+  refuse = true;
+  const handoff = orch.send('@claude run the tests', auto);
+  await until(() => orch.backgroundRunning().claude === 1);
+  assert.deepEqual(await orch.stopTurn(), { ok: false, reason: 'not now' });
+  assert.deepEqual([of('claude').status, of('claude').turnStopped], ['streaming', undefined]);
+  wake();
+  await until(() => codexRuns === 2);
+  codexGo();
+  await handoff;
+  assert.deepEqual([of('claude').status, of('codex').status], ['done', 'done'], 'the handoff went on');
+
+  // Refused with a message queued behind: the queue keeps it. A choice for work that has changed since does nothing at
+  // all; End everything, chosen for the work as it is, stops it all as Stop always did.
+  void session.run({ type: 'send', text: '@claude run the tests', prefs: auto });
+  await until(() => orch.backgroundRunning().claude === 1);
+  await session.run({ type: 'send', text: '@codex then the docs', prefs: auto });
+  const asked = stopWork(orch.conversation.messages);
+  await session.run({ type: 'stop', turn: true, chat: chat(), runs: asked.runs, tasks: asked.tasks });
+  assert.deepEqual([session.queue.length, of('claude').status, of('claude').turnStopped], [1, 'streaming', undefined]);
+  await session.run({ type: 'stop', chat: chat(), runs: asked.runs, tasks: ['gone'] });
+  assert.deepEqual([session.queue.length, of('claude').status], [1, 'streaming']);
+  await session.run({ type: 'stop', chat: chat(), runs: asked.runs, tasks: asked.tasks });
+  await until(() => !orch.running);
+  assert.deepEqual([of('claude').status, of('claude').background![0].status, session.queue.length, codexRuns], ['stopped', 'stopped', 0, 2]);
 });

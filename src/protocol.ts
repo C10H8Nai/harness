@@ -1,4 +1,4 @@
-import type { AgentId, Prefs, ViewState } from './core/types';
+import type { AgentId, Prefs, TurnStop, ViewState } from './core/types';
 
 /** Webview → extension host. */
 export type ToHost =
@@ -8,7 +8,11 @@ export type ToHost =
   | { type: 'draftReceived' }
   /** `priority`: "Send ahead" (P01S04), only for a busy chat; without it (older views, Telegram) — a plain send. */
   | { type: 'send'; text: string; prefs: Prefs; priority?: boolean }
-  | { type: 'stop' }
+  /**
+   * `runs`, `tasks`: the work in progress the CEO chose for and the background tasks it left (P01S14C02); work changed
+   * since makes the choice void. `turn`: "Stop this turn only", which ends no run and spares those tasks.
+   */
+  | { type: 'stop'; turn?: boolean; chat?: string; runs?: string[]; tasks?: string[] }
   | { type: 'prefs'; prefs: Prefs }
   | { type: 'newChat' }
   | { type: 'openChat'; id: string }
@@ -35,4 +39,8 @@ export type ToHost =
   | { type: 'command'; command: 'settings' | 'refresh' | 'limits' | 'log' | 'trust' | 'telegram' };
 
 /** Extension host → webview. */
-export type ToWebview = { type: 'state'; state: ViewState } | { type: 'takeDraft' };
+export type ToWebview =
+  | { type: 'state'; state: ViewState }
+  | { type: 'takeDraft' }
+  /** How "Stop this turn only" went (P01S14C02). */
+  | ({ type: 'turnStop' } & TurnStop);

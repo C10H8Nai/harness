@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { usable } from '../../core/members';
 import { acceptDraft, appendDraft, chatMissingNote } from '../../core/restore';
 import type { AgentView, Autonomy, Mode, Prefs, Profile, QueuedView } from '../../core/types';
@@ -24,6 +24,10 @@ interface Props {
   incomingDraft?: string;
   /** Text taken back from the chat (P01S04 D7 b), oldest first. */
   returned?: { id: string; text: string }[];
+  /** Stop (button or Esc): the view may ask first what to stop (P01S14C02). */
+  onStop?: () => void;
+  /** Shown above the input, in the composer's bar. */
+  above?: ReactNode;
 }
 
 interface MentionOption {
@@ -41,7 +45,8 @@ const MODES: { id: Mode; icon: string }[] = [
 const PROFILES: Profile[] = ['eco', 'balanced', 'max'];
 const AUTONOMY: Autonomy[] = ['readonly', 'auto', 'full'];
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue, chatMissing, incomingDraft, returned }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue, chatMissing, incomingDraft, returned, onStop, above }, ref) {
+  const stop = onStop ?? (() => post({ type: 'stop' }));
   const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
   // The missing-chat note travels with the draft in the view's state (read before the first render, like the draft).
   const [keptNote, setKeptNote] = useState(() => loadUiState<{ chatMissingNote: boolean }>().chatMissingNote === true);
@@ -193,7 +198,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
       // Alt+Enter: the other mode, for this message only.
       send(e.altKey ? !ahead : ahead);
     } else if (e.key === 'Escape' && running) {
-      post({ type: 'stop' });
+      stop();
     }
   };
 
@@ -205,6 +210,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
         onPromote={(id) => post({ type: 'sendQueued', id })}
         onRemove={(id) => post({ type: 'unqueue', id })}
       />
+      {above}
 
       {note && (
         <div className="composer-note">
@@ -253,7 +259,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
         />
         <div className="input-actions">
           {running && (
-            <button className="icon-button stop" title={c.stopAll} onClick={() => post({ type: 'stop' })}>
+            <button className="icon-button stop" title={c.stopAll} onClick={stop}>
               <i className="codicon codicon-debug-stop" />
             </button>
           )}

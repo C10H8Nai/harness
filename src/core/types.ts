@@ -89,6 +89,40 @@ export interface RunRequest {
  */
 export interface RunInbox {
   write?: (text: string, taken?: (late: boolean) => void) => Promise<'adopted' | 'late' | 'missed'>;
+  /**
+   * Ends the turn in progress but not the run (P01S14C02): the CLI stops what it is doing in the foreground, its
+   * background tasks go on and wake it with how they ended. Set while the turn can still be stopped this way.
+   */
+  interrupt?: () => Promise<TurnStop>;
+}
+
+/** How "Stop this turn only" went (P01S14C02): `reason` says why the turn may still be going. */
+export type TurnStop = { ok: true } | { ok: false; reason: string };
+
+/**
+ * What Stop acts on (P01S14C02): every run in progress and the background tasks they left running. `turn`: one of the
+ * runs with such tasks is in a turn of its own, which "Stop this turn only" can end without them.
+ */
+export interface StopWork {
+  runs: string[];
+  tasks: string[];
+  turn: boolean;
+}
+
+export function stopWork(messages: ChatMessage[]): StopWork {
+  const live = messages.filter((m) => m.status === 'streaming' || m.status === 'routing');
+  const tasks = (m: ChatMessage) => (m.background ?? []).filter((x) => x.status === 'running').map((x) => x.id);
+  return {
+    runs: live.map((m) => m.id),
+    tasks: live.flatMap(tasks),
+    turn: live.some((m) => m.status === 'streaming' && !m.turnEnded && tasks(m).length > 0),
+  };
+}
+
+/** The same runs and tasks: a choice made for one applies to the other. */
+export function sameStopWork(a: Pick<StopWork, 'runs' | 'tasks'>, b: Pick<StopWork, 'runs' | 'tasks'>): boolean {
+  const same = (x: string[], y: string[]) => x.length === y.length && x.every((id) => y.includes(id));
+  return same(a.runs, b.runs) && same(a.tasks, b.tasks);
 }
 
 /** Normalised stream events emitted by every adapter. */
@@ -117,6 +151,8 @@ export interface RunOutcome {
   structured?: unknown;
   error?: string;
   usage?: Usage;
+  /** The CEO stopped the turn (P01S14C02) and nothing answered after it: stopped, not failed. */
+  stopped?: boolean;
 }
 
 export interface AgentStatus {
@@ -266,6 +302,8 @@ export interface ChatMessage {
    * (P01S14).
    */
   turnEnded?: boolean;
+  /** The CEO stopped this turn only (P01S14C02): its background tasks go on and wake it to report here. */
+  turnStopped?: boolean;
   createdAt: number;
   endedAt?: number;
 }

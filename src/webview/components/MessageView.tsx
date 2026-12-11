@@ -146,7 +146,9 @@ function AgentMessage({ message: m, busy, canReview, outOfQuota, piece }: Props)
         )}
 
         {tail && m.background?.length ? <BackgroundTasks tasks={m.background} /> : null}
-        {tail && awaitingBackground && <div className="bg-waiting">{s.backgroundRunning(backgroundRunning)}</div>}
+        {tail && awaitingBackground && (
+          <div className="bg-waiting">{m.turnStopped ? s.turnStopped(backgroundRunning) : s.backgroundRunning(backgroundRunning)}</div>
+        )}
         {tail && waiting && !awaitingBackground && (
           <div className="thinking">
             {s.thinking}<span className="dots" />

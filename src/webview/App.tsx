@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } f
 import { usable, withMembers } from '../core/members';
 import { exhaustedUntil } from '../core/quota';
 import { panelMemory } from '../core/restore';
-import { AGENT_LABELS, type ChatMessage, type Mode, type Prefs, type ViewState } from '../core/types';
+import { AGENT_LABELS, sameStopWork, stopWork, type ChatMessage, type Mode, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
 import { Composer, type ComposerHandle } from './components/Composer';
@@ -10,6 +10,7 @@ import { EmptyState } from './components/EmptyState';
 import { FollowupCard } from './components/FollowupCard';
 import { Header } from './components/Header';
 import { MessageView, type Piece, RoundHeader } from './components/MessageView';
+import { StopChoice, type StopChoosing } from './components/StopChoice';
 import { TrustNotice } from './components/TrustNotice';
 import { runPieces } from './util';
 import { loadUiState, post, saveUiState } from './vscode';
@@ -28,10 +29,23 @@ export function App() {
   const stick = useRef(true);
   const conversationId = state?.conversation.id;
   const hasMessages = !!state?.conversation.messages.length;
+  // Stop pressed while background tasks run (P01S14C02): what to stop, asked for the work running then.
+  const [choosing, setChoosing] = useState<StopChoosing | null>(null);
+  const work = stopWork(state?.conversation.messages ?? []);
+  const workKey = `${conversationId}|${work.runs.join()}|${work.tasks.join()}`;
+  // The choice follows the work: changed, it is asked again for what runs now; no background task left, it goes.
+  useEffect(
+    () => setChoosing((c) => (!c ? c : !work.tasks.length ? null : sameStopWork(c, work) ? c : { runs: work.runs, tasks: work.tasks })),
+    [workKey],
+  );
 
   useEffect(() => {
     const onMessage = (e: MessageEvent<ToWebview>) => {
       if (e.data?.type === 'state') setState(e.data.state);
+      if (e.data?.type === 'turnStop') {
+        const r = e.data;
+        setChoosing((c) => (!c || r.ok ? null : { ...c, sent: false, note: r.reason }));
+      }
       if (e.data?.type === 'takeDraft') {
         const draft = composer.current?.takeDraft() ?? loadUiState<{ draft: string }>().draft ?? '';
         saveUiState({ draft: '', chatMissingNote: false });
@@ -182,6 +196,12 @@ export function App() {
           chatMissing={state.chatMissing}
           incomingDraft={state.incomingDraft}
           returned={state.returned}
+          onStop={() => {
+            if (choosing) setChoosing(null);
+            else if (work.tasks.length) setChoosing({ runs: work.runs, tasks: work.tasks });
+            else post({ type: 'stop' });
+          }}
+          above={choosing && <StopChoice work={work} chat={state.conversation.id} choosing={choosing} onChoosing={setChoosing} />}
         />
       ) : (
         <TrustNotice workspace={state.workspace} />

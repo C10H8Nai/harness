@@ -1509,6 +1509,32 @@ kbd {
   font-size: 11px;
 }
 
+.stop-choice {
+  flex-wrap: wrap;
+  color: var(--fg);
+}
+
+.stop-choice-text {
+  flex: 1;
+  min-width: 12em;
+}
+
+.stop-choice button:not(.icon-button) {
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--vscode-button-secondaryBackground, var(--surface-2));
+  color: var(--vscode-button-secondaryForeground, var(--fg));
+}
+
+.stop-choice button:not(.icon-button):hover:not(:disabled) {
+  background: var(--vscode-button-secondaryHoverBackground, var(--surface-2));
+}
+
+.stop-choice button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .icon-button.stop {
   width: 26px;
   height: 26px;

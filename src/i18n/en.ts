@@ -116,6 +116,16 @@ export const en = {
       brainstorm: 'A topic to brainstorm: every agent will answer…',
     } as Record<Mode, string>,
     stopAll: 'Stop everyone (Esc)',
+    stopChoice: {
+      title: (n: number) => `${n} background task${n === 1 ? '' : 's'} running. What should stop?`,
+      noTurn: (n: number) => `${n} background task${n === 1 ? '' : 's'} running; the turn ${n === 1 ? 'it' : 'they'} came from is over, so there is no turn to stop on its own.`,
+      failed: (why: string) => `Couldn't stop only this turn: ${why}.`,
+      turn: 'Stop this turn only',
+      turnHint: 'Background tasks go on and report back in the same box',
+      all: 'End everything',
+      allHint: 'Background tasks end too',
+      cancel: 'Keep going (Esc)',
+    },
     queue: 'Add to the queue (Enter)',
     send: 'Send (Enter)',
     sendMenu: 'Send options',
@@ -208,6 +218,7 @@ export const en = {
     stopped: 'Stopped',
     background: 'Background tasks',
     backgroundRunning: (n: number) => `${n} background task${n === 1 ? '' : 's'} running`,
+    turnStopped: (n: number) => `Turn stopped; ${n} background task${n === 1 ? '' : 's'} still running`,
     backgroundStatus: { running: 'running', completed: 'completed', failed: 'failed', stopped: 'stopped', unknown: 'status unknown' } as Record<
       'running' | 'completed' | 'failed' | 'stopped' | 'unknown',
       string
@@ -400,6 +411,8 @@ export const en = {
     notFound: (bin: string) => `“${bin}” not found`,
     agyNotInstalled: 'Antigravity CLI (agy) is not installed',
     stopped: 'stopped',
+    noTurn: 'this turn can no longer be stopped on its own',
+    stopUnconfirmed: 'the CLI did not confirm it',
     exited: (cli: string, code: number | null) => `${cli} exited with code ${code}`,
     // Not "not found": the orchestrator reads that as a stale session.
     missingCwd: (dir: string) => `the working folder is missing: ${dir}`,
