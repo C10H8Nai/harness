@@ -95,6 +95,11 @@ export interface RunOutcome {
   structured?: unknown;
   error?: string;
   usage?: Usage;
+  /**
+   * The native session to resume is gone (true) or not (false). Undefined: the orchestrator guesses from the error,
+   * which a CLI's other "not found" errors (a plugin, a model) can fool.
+   */
+  sessionLost?: boolean;
 }
 
 export interface AgentStatus {

@@ -357,6 +357,13 @@ export const ru: Strings = {
     noAnswer: (cli) => `${cli} завершил запуск без ответа`,
     items: (n) => `${n} пунктов`,
     inPath: (pattern, path) => `${pattern} в ${path}`,
+    cannotResume: (cli) => `${cli} не умеет продолжать прежний разговор (нет ни session/resume, ни session/load); ничего не отправлено`,
+    blocked: (what) => `Harness отказал: ${what}`,
+    unexpectedAsk: (tool) => `${tool} (запросил разрешение, которое полный доступ не выдаёт)`,
+    noTargetPath: (tool) => `${tool} (нет пути к файлу для проверки)`,
+    outsideWorkspace: (paths) => `${paths} (вне рабочей папки)`,
+    maxTokens: (cli) => `${cli} упёрся в лимит вывода: ответ обрезан`,
+    maxTurns: (cli) => `${cli} упёрся в лимит запросов к модели за один ход: работа не закончена`,
   },
 };
 
