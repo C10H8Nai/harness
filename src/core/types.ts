@@ -205,6 +205,8 @@ export interface ChatMessage {
   error?: string;
   /** The run failed because the agent's subscription quota is spent. */
   outOfQuota?: boolean;
+  /** A notice shown in the window only, never sent to Telegram: it names another tab (P01S01C03). */
+  deskOnly?: boolean;
   createdAt: number;
   endedAt?: number;
 }
@@ -285,6 +287,30 @@ export function keptChat(conv: Pick<Conversation, 'name' | 'messages'>): boolean
 /** The chat's name on screen: the user's own, else the title of its first message, else `untitled` (a new chat). */
 export function chatName(conv: Pick<Conversation, 'name' | 'title' | 'messages'>, untitled: string): string {
   return conv.name || (conv.messages.length ? conv.title : untitled);
+}
+
+/** What a team tab's title says about its chat (P01S01C03 D11). */
+export type TabStatus = 'running' | 'waiting' | 'done' | 'stopped' | 'error';
+
+/**
+ * A team tab's status: running, or how the work since the CEO's last message ended as a whole. Stopped if any of it
+ * was stopped, failed if any failed, waiting for the CEO when the lead's last report asks to go on or is blocked,
+ * else done. An answer done over (a rerun by the same member, or a colleague taking over when its quota ran out)
+ * no longer counts. A chat no one has answered yet has none.
+ */
+export function tabStatus(conv: Pick<Conversation, 'messages'>, running: boolean): TabStatus | undefined {
+  if (running) return 'running';
+  const msgs = conv.messages;
+  let from = msgs.length;
+  while (from > 0 && msgs[from - 1].role !== 'user') from--;
+  const answers = msgs.slice(from).filter((m) => m.role === 'agent');
+  const last = answers[answers.length - 1];
+  if (!last) return undefined;
+  const current = answers.filter((m, i) => !answers.slice(i + 1).some((n) => n.replyTo === m.replyTo && (n.agent === m.agent || m.outOfQuota)));
+  if (current.some((m) => m.status === 'stopped')) return 'stopped';
+  if (current.some((m) => m.status === 'error')) return 'error';
+  if (last.kind === 'report' && last.teamStatus && last.teamStatus.status !== 'done') return 'waiting';
+  return last.status === 'done' ? 'done' : undefined;
 }
 
 export function messageText(m: ChatMessage): string {

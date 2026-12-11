@@ -8,13 +8,14 @@ import { GeminiAdapter } from '../core/agents/gemini';
 import { ChatSession, type SharedDeps } from './session';
 import type { BridgeTarget } from './telegram/bridge';
 import { readPanelMemory } from '../core/restore';
-import type { Logger } from '../core/proc';
+import { truncate, type Logger } from '../core/proc';
 import { Router, type RouterConfig } from '../core/router';
 import {
   AGENT_IDS,
   AGENT_LABELS,
   chatName,
   keptChat,
+  tabStatus,
   type AgentAdapter,
   type AgentId,
   type AgentLimits,
@@ -37,6 +38,10 @@ const LIMITS_POLL_MS = 5 * 60_000;
 const LIMITS_MIN_GAP_MS = 60_000;
 /** An editor tab's title while its chat has no name of the user's. */
 const PANEL_TITLE = 'AI Team';
+/** How much of the chat's name a tab shows before its status (P01S01C03). */
+const TAB_NAME_CHARS = 24;
+/** How many closed team tabs "Reopen Closed Tab" remembers. */
+const MAX_CLOSED_TABS = 20;
 
 export class Controller implements vscode.Disposable {
   private readonly adapters: Record<AgentId, AgentAdapter>;
@@ -50,6 +55,8 @@ export class Controller implements vscode.Disposable {
   private target: ChatSession;
   private sidebarTouched = false;
   private moving?: Promise<void>;
+  /** Chats of the team tabs the CEO closed, the last one last (P01S01C03). */
+  private readonly closedTabs: string[] = [];
   private requestDraft?: () => void;
   private takeDraft?: (draft: string) => void;
   private readonly statusItem: vscode.StatusBarItem;
@@ -212,7 +219,7 @@ export class Controller implements vscode.Disposable {
         this.defaultPrefs = value;
         void this.context.globalState.update('harness.prefs', value);
         if (session.kind === 'sidebar') void this.context.workspaceState.update('harness.sidebarPrefs', value);
-      });
+      }, () => this.writer(session));
     this.sessions.add(session);
     return session;
   }
@@ -223,6 +230,12 @@ export class Controller implements vscode.Disposable {
     this.target = session;
     this.releaseIdle(previous);
     this.telegram.targetChanged();
+  }
+
+  /** Another tab or the side bar whose run may change files in this workspace now (P01S01C03 D9). */
+  private writer(except: ChatSession): string | undefined {
+    const other = [...this.sessions].find((s) => s !== except && s.orch.changingFiles);
+    return other && chatName(other.orch.conversation, PANEL_TITLE);
   }
 
   private releaseIdle(session: ChatSession): void {
@@ -306,6 +319,9 @@ export class Controller implements vscode.Disposable {
     panel.onDidDispose(() => {
       session.panel = undefined;
       session.webview = undefined;
+      // Only the CEO closing the tab disposes it: a reload, closing the window or moving the tab to a new window
+      // doesn't (checked in VS Code 1.150). Shutting down is an interruption (S13), not a stop.
+      if (!this.closing) this.closedTab(session);
       this.releaseIdle(session);
     });
   }
@@ -336,6 +352,37 @@ export class Controller implements vscode.Disposable {
     }
     this.connectPanel(session, panel);
     if (panel.active) this.focused(session);
+  }
+
+  /** The CEO closed a team tab (P01S01C03 D10): its work stops; a chat worth keeping can be reopened. */
+  private closedTab(session: ChatSession): void {
+    const id = session.orch.conversation.id;
+    if (keptChat(session.orch.conversation)) {
+      const i = this.closedTabs.indexOf(id);
+      if (i >= 0) this.closedTabs.splice(i, 1);
+      this.closedTabs.push(id);
+      this.closedTabs.splice(0, this.closedTabs.length - MAX_CLOSED_TABS);
+    }
+    session.close();
+  }
+
+  /**
+   * Opens the chat of the team tab closed last as it was saved, nothing rerun (P01S01C03): beside the team tab in
+   * front as choosing it from that tab's history would, or in a new tab. Chats deleted since are skipped.
+   */
+  async reopenClosedTab(): Promise<void> {
+    for (let id = this.closedTabs.pop(); id; id = this.closedTabs.pop()) {
+      const conv = this.owner(id) ? undefined : await this.store.load(id);
+      const owner = this.owner(id);
+      if (!owner && !conv) continue;
+      const here = this.activeTab();
+      if (here) return this.openChat(here, id, false);
+      if (owner) return this.reveal(owner);
+      const next = this.createSession('panel');
+      await next.load(conv);
+      return this.showPanel(next);
+    }
+    void vscode.window.showInformationMessage(t().host.nothingToReopen);
   }
 
   /** The team tab the user is on: the editor commands below act on it. */
@@ -395,12 +442,7 @@ export class Controller implements vscode.Disposable {
     const conv = !this.owner(id) ? await this.store.load(id) : undefined;
     const owner = this.owner(id);
     if (owner) {
-      if (owner !== session) {
-        if (owner.panel) owner.panel.reveal(owner.panel.viewColumn);
-        else if (owner === this.sidebar) await vscode.commands.executeCommand('harness.chat.focus');
-        else this.showPanel(owner, session.panel?.viewColumn);
-        this.focused(owner);
-      }
+      if (owner !== session) await this.reveal(owner, session.panel?.viewColumn);
       return;
     }
     if (!conv) return void vscode.window.showWarningMessage(t().host.chatNotFound);
@@ -409,6 +451,14 @@ export class Controller implements vscode.Disposable {
       await next.load(conv);
       this.showPanel(next, session.panel?.viewColumn);
     } else await session.load(conv);
+  }
+
+  /** Brings a chat open somewhere to the front: its tab, the side bar, or a new tab for a closed tab's run. */
+  private async reveal(owner: ChatSession, column?: vscode.ViewColumn): Promise<void> {
+    if (owner.panel) owner.panel.reveal(owner.panel.viewColumn);
+    else if (owner === this.sidebar) await vscode.commands.executeCommand('harness.chat.focus');
+    else this.showPanel(owner, column);
+    this.focused(owner);
   }
 
   private telegramTarget(session: ChatSession): BridgeTarget {
@@ -444,7 +494,7 @@ export class Controller implements vscode.Disposable {
         session.chatMissing = false;
         return this.scheduleEmit(session);
       case 'send': case 'stop': case 'review': case 'fix': case 'rerun': case 'debate': case 'continueTeam': case 'unqueue':
-        return session.run(m);
+        return session.run(m, phone);
       case 'prefs': return session.setPrefs(m.prefs);
       case 'newChat':
         if (phone) return session.load();
@@ -494,10 +544,20 @@ export class Controller implements vscode.Disposable {
   }
 
   private emit(session: ChatSession): void {
-    // The tab shows the name the user gave the chat (P01S01C04); a chat without one keeps the usual title.
-    const title = session.orch.conversation.name || PANEL_TITLE;
+    const title = this.tabTitle(session);
     if (session.panel && session.panel.title !== title) session.panel.title = title;
     if (session.webview) void session.webview.postMessage({ type: 'state', state: this.viewState(session) } satisfies ToWebview);
+  }
+
+  /**
+   * A team tab's title (P01S01C03 D11): the chat's name, the user's own (P01S01C04) or its first message's, cut
+   * short, then its status. A new chat keeps the usual title.
+   */
+  private tabTitle(session: ChatSession): string {
+    const conv = session.orch.conversation;
+    const name = truncate(chatName(conv, PANEL_TITLE), TAB_NAME_CHARS);
+    const status = tabStatus(conv, session.orch.running);
+    return status ? `${name} · ${t().host.tabStatus[status]}` : name;
   }
 
   private viewState(session: ChatSession): ViewState {

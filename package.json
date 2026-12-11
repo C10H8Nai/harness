@@ -103,6 +103,11 @@
         "category": "Harness"
       },
       {
+        "command": "harness.reopenClosedTab",
+        "title": "%command.reopenClosedTab%",
+        "category": "Harness"
+      },
+      {
         "command": "harness.refreshAgents",
         "title": "%command.refreshAgents%",
         "category": "Harness",

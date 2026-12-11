@@ -477,7 +477,7 @@ export class TelegramBridge {
       return;
     }
     if (m.role === 'system') {
-      if (!prev) this.push(m.id, [`ℹ️ ${escapeHtml(messageText(m))}`], {});
+      if (!prev && !m.deskOnly) this.push(m.id, [`ℹ️ ${escapeHtml(messageText(m))}`], {});
       return;
     }
     if (!settled(m)) return;
