@@ -367,10 +367,15 @@ test('tabs: a title tells the task and how its latest work ended; a second tab c
   assert.equal(a.title, 'AI Team', 'a new chat keeps the usual title');
   const started = () => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').length : 0);
   const notices = (web: Web) => latest(web).conversation.messages.filter((m) => m.kind === 'notice');
-  const claudeSaid = (web: Web) => latest(web)?.conversation.messages.some((m) => m.agent === 'claude' && m.status === 'streaming' && messageText(m).includes('0.1.0'));
+  // Claude at work on `ask`, its first words in: found by the question, so a state from before can't pass for it.
+  const claudeAt = (web: Web, ask: string) => {
+    const msgs = latest(web)?.conversation.messages ?? [];
+    const q = msgs.find((m) => m.role === 'user' && messageText(m) === ask);
+    return q && msgs.find((m) => m.agent === 'claude' && m.replyTo === q.id && m.status === 'streaming' && messageText(m).includes('0.1.0'));
+  };
   const full = { ...PREFS, autonomy: 'full' } as const;
   const aRun = a.webview.send({ type: 'send', text: '@claude fix the login bug in the auth module', prefs: full });
-  await until(() => claudeSaid(a.webview) || undefined, 'A wrote its first words');
+  await until(() => claudeAt(a.webview, '@claude fix the login bug in the auth module'), 'A wrote its first words');
   await snapshot(a.webview);
   assert.equal(a.title, '@claude fix the login bu… · Running');
   const told = strings().notices.concurrentWriter('@claude fix the login bug in the auth module');
@@ -385,19 +390,19 @@ test('tabs: a title tells the task and how its latest work ended; a second tab c
   await ideas;
   // A rerun with full access does change files: B hears of A once, before that member, and goes on.
   const look = b.webview.send({ type: 'send', text: '@claude look around', prefs: PREFS });
-  await until(() => claudeSaid(b.webview) || undefined, 'B reading');
+  const looked = await until(() => claudeAt(b.webview, '@claude look around'), 'B reading');
   await b.webview.send({ type: 'stop' });
   await look;
+  await snapshot(b.webview);
   assert.deepEqual(notices(b.webview), []);
   await b.webview.send({ type: 'prefs', prefs: full });
-  const looked = latest(b.webview).conversation.messages.filter((m) => m.agent === 'claude').at(-1)!;
   const redo = b.webview.send({ type: 'rerun', id: looked.id, stronger: false });
-  await until(() => claudeSaid(b.webview) || undefined, 'B rerun at work');
+  await until(() => (claudeAt(b.webview, '@claude look around')?.id ?? looked.id) !== looked.id || undefined, 'B rerun at work');
   await b.webview.send({ type: 'stop' });
   await redo;
   // A message sent with write access starts a new run: told again, once.
   const tidy = b.webview.send({ type: 'send', text: '@claude tidy the docs', prefs: { ...PREFS, autonomy: 'auto' } });
-  await until(() => claudeSaid(b.webview) || undefined, 'B writing');
+  await until(() => claudeAt(b.webview, '@claude tidy the docs'), 'B writing');
   await snapshot(b.webview);
   assert.deepEqual(notices(b.webview).map((m) => [messageText(m), m.deskOnly]), [[told, true], [told, true]], 'in the window only');
   assert.deepEqual(notices(a.webview), [], 'the tab that started first is not told');
@@ -428,7 +433,7 @@ test('tabs: a title tells the task and how its latest work ended; a second tab c
   const round = c.webview.send({ type: 'send', text: 'ideas for the release', prefs: { ...PREFS, mode: 'brainstorm' } });
   await until(() => {
     const m = latest(c.webview)?.conversation.messages ?? [];
-    return (m.filter((x) => x.kind === 'brainstorm' && x.status === 'done').length === 2 && claudeSaid(c.webview)) || undefined;
+    return (m.filter((x) => x.kind === 'brainstorm' && x.status === 'done').length === 2 && claudeAt(c.webview, 'ideas for the release')) || undefined;
   }, 'two answers in, Claude at work');
   const cId = latest(c.webview).conversation.id;
   const runs = started();
