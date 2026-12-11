@@ -197,7 +197,9 @@ function AgentMessage({ message: m, busy, review, outOfQuota, piece }: Props) {
 
         {tail && m.status === 'streaming' && m.reconnectNotice && <div className="thinking" role="status">{m.reconnectNotice}</div>}
         {tail && m.background?.length ? <BackgroundTasks tasks={m.background} /> : null}
-        {tail && awaitingBackground && <div className="bg-waiting">{s.backgroundRunning(backgroundRunning)}</div>}
+        {tail && awaitingBackground && (
+          <div className="bg-waiting">{m.turnStopped ? s.turnStopped(backgroundRunning) : s.backgroundRunning(backgroundRunning)}</div>
+        )}
         {tail && !m.reconnectNotice && waiting && !awaitingBackground && (
           <div className="thinking">
             {s.thinking}<span className="dots" />

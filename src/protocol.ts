@@ -1,5 +1,5 @@
 import type { LookChange, LookOwner } from './core/appearance';
-import type { AgentId, Autonomy, ComposerDraft, NativeCommand, Prefs, ViewState } from './core/types';
+import type { AgentId, Autonomy, ComposerDraft, NativeCommand, Prefs, TurnStop, ViewState } from './core/types';
 
 /** Webview → extension host. */
 export type ToHost =
@@ -13,7 +13,11 @@ export type ToHost =
   | { type: 'nativeCommand'; text: string; agent: AgentId; name: string; args: string; prefs: Prefs; chat: string }
   /** The slash menu opened for this member: list its commands for the workspace folder. */
   | { type: 'listCommands'; agent: AgentId }
-  | { type: 'stop' }
+  /**
+   * `runs`, `tasks`: the work in progress the CEO chose for and the background tasks it left (P01S14C02); work changed
+   * since makes the choice void. `turn`: "Stop this turn only", which ends no run and spares those tasks.
+   */
+  | { type: 'stop'; turn?: boolean; chat?: string; runs?: string[]; tasks?: string[] }
   | { type: 'prefs'; prefs: Prefs }
   | { type: 'newChat' }
   | { type: 'openChat'; id: string }
@@ -69,4 +73,6 @@ export type ToWebview =
   /** The agents a member's CLI offers, or why they couldn't be listed or the choice couldn't be saved. */
   | { type: 'memberAgents'; agent: AgentId; agents?: { id: string; description?: string }[]; error?: string }
   /** A member's commands for the slash menu, or why they couldn't be read. */
-  | { type: 'commands'; agent: AgentId; commands?: NativeCommand[]; error?: string };
+  | { type: 'commands'; agent: AgentId; commands?: NativeCommand[]; error?: string }
+  /** How "Stop this turn only" went (P01S14C02). */
+  | ({ type: 'turnStop' } & TurnStop);

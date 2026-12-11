@@ -5,7 +5,7 @@ import { withValidPrefs } from '../core/restore';
 import { withoutRoles } from '../core/roles';
 import { newConversation, Orchestrator, type OrchestratorDeps } from '../core/orchestrator';
 import { keptChat, type AgentId, type ComposerDraft, type Conversation, type Prefs } from '../core/types';
-import type { ToHost } from '../protocol';
+import type { ToHost, ToWebview } from '../protocol';
 import type { ConversationStore } from './store';
 
 type RunRequest = Extract<ToHost, { type: 'send' | 'stop' | 'review' | 'fix' | 'rerun' | 'debate' | 'continueTeam' | 'unqueue' | 'sendQueued' | 'retract' }>;
@@ -80,9 +80,18 @@ export class ChatSession {
         }
         return this.orch.send(sent.text, sent.prefs);
       }
-      case 'stop':
+      case 'stop': {
+        // Chosen for work that has changed since (P01S14C02): the view shows what runs now and asks again.
+        if (m.runs && !this.orch.sameWork(m.chat, { runs: m.runs, tasks: m.tasks ?? [] })) return this.changed();
+        if (m.turn) {
+          // The rest of the work goes on, the queue too.
+          const result = await this.orch.stopTurn();
+          void this.webview?.postMessage({ type: 'turnStop', ...result } satisfies ToWebview);
+          return;
+        }
         this.queue.length = 0;
         return this.orch.stop();
+      }
       case 'unqueue': {
         // Taken back (P01S04 D9): its text goes to the input like a message sent ahead (D7 b). By ID, since the queue
         // may have moved on since the click.

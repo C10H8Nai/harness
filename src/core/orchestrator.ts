@@ -39,6 +39,10 @@ import {
   type RunOutcome,
   type Tier,
   type ToolPart,
+  type StopWork,
+  type TurnStop,
+  sameStopWork,
+  stopWork,
 } from './types';
 
 export interface OrchestratorDeps {
@@ -291,6 +295,35 @@ export class Orchestrator {
     for (const ac of this.controllers.keys()) ac.abort();
     for (const m of this.conversation.messages) if (m.status === 'routing') m.status = 'stopped';
     this.deps.onChange();
+  }
+
+  /** The work in progress in `chat` is still `work` (P01S14C02): a stop chosen for it applies, not to work changed since. */
+  sameWork(chat: string | undefined, work: Pick<StopWork, 'runs' | 'tasks'>): boolean {
+    return (chat === undefined || chat === this.conversation.id) && sameStopWork(stopWork(this.conversation.messages), work);
+  }
+
+  /**
+   * "Stop this turn only" (P01S14C02): the turn in progress of each run with background tasks still running is
+   * interrupted; its tasks go on and wake it to report in the same box. Everyone else's work goes on. Once the turn
+   * did stop, nothing that would have followed it starts (a handoff, a synthesis).
+   */
+  async stopTurn(): Promise<TurnStop> {
+    const conv = this.conversation;
+    const targets = conv.messages.filter((m) => m.status === 'streaming' && !m.turnEnded && (m.background ?? []).some((x) => x.status === 'running'));
+    if (!targets.length) return { ok: false, reason: t().cli.noTurn };
+    const results = await Promise.all(
+      targets.map(async (m): Promise<TurnStop> => {
+        const interrupt = this.inboxes.get(m.id)?.interrupt;
+        const r = interrupt ? await interrupt() : { ok: false as const, reason: t().cli.noTurn };
+        if (r.ok && this.conversation === conv) {
+          this.halted.add(m);
+          m.turnStopped = true;
+          this.deps.onChange();
+        }
+        return r;
+      }),
+    );
+    return results.find((r) => !r.ok) ?? { ok: true };
   }
 
   // ---------- Entry points ----------
@@ -1401,7 +1434,7 @@ export class Orchestrator {
         // A stale native session (deleted, other machine): start fresh once.
         // A CLI command belongs to this session: it doesn't move to a new one (P01S16C01).
         const lost = outcome.sessionLost ?? /session|conversation|thread|not found|no such/i.test(outcome.error ?? '');
-        if (!outcome.ok && session && !o.native && !ac.signal.aborted && !msg.parts.length && lost) {
+        if (!outcome.ok && !outcome.stopped && session && !o.native && !ac.signal.aborted && !msg.parts.length && lost) {
           this.deps.log.info(`${route.agent}: session ${session.id} unusable (${outcome.error}); starting a new one`);
           if (!o.side) delete conv.sessions[route.agent];
           session = undefined;
@@ -1416,7 +1449,7 @@ export class Orchestrator {
         if (outcome.usage) msg.usage = outcome.usage;
         if (outcome.notice) this.notice(outcome.notice, msg.id);
         if (!msg.parts.some((p) => p.type === 'text') && outcome.text) msg.parts.push({ type: 'text', text: outcome.text });
-        if (ac.signal.aborted) msg.status = 'stopped';
+        if (ac.signal.aborted || outcome.stopped) msg.status = 'stopped';
         else if (outcome.ok) {
           msg.status = 'done';
           if (this.exhausted(route.agent)) this.deps.onExhausted(route.agent, null);
@@ -1668,7 +1701,11 @@ export class Orchestrator {
         break;
       case 'turn':
         if (ev.ended) msg.turnEnded = true;
-        else delete msg.turnEnded;
+        else {
+          delete msg.turnEnded;
+          // A turn a background task woke isn't the one the CEO stopped.
+          delete msg.turnStopped;
+        }
         break;
       case 'usage':
         msg.usage = ev.usage;
