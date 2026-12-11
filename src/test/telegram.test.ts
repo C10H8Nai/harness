@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fakeCli } from './helpers';
-import { messageText, type ViewState } from '../core/types';
+import type { ViewState } from '../core/types';
 import { activate, deactivate } from '../extension';
 import { setLocale, t as strings } from '../i18n';
 import { silentCli, startHost } from './session-host';
@@ -297,10 +297,6 @@ test('telegram tabs: a phone can interrupt its own run, and each button keeps it
   tg.say('/stop');
   await until(() => !state(b).running, 'phone command stops B');
   await tap('v:missing', words.otherChat);
-  // B started changing files while A did: the window says so, the phone isn't told another tab's name (P01S01C03).
-  const told = state(b).conversation.messages.find((m) => m.kind === 'notice' && m.deskOnly);
-  assert.ok(told, 'B was told of A');
-  assert.ok(!tg.sent().some((c) => String(c.body.text).includes(messageText(told).slice(-30))));
 });
 
 test('telegram tabs: closing the only editor keeps its phone chat running and restores it to the sidebar', async (testContext) => {

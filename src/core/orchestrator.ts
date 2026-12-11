@@ -56,8 +56,6 @@ export interface OrchestratorDeps {
   hasQueued: () => boolean;
   /** How many rounds in a row agents may hand the turn to each other by @mention (0 — never). */
   maxHandoffs: () => number;
-  /** The name of another tab whose run may change files in this workspace now (P01S01C03 D9). */
-  concurrentWriter?: () => string | undefined;
 }
 
 interface DispatchOpts {
@@ -141,15 +139,8 @@ export class Orchestrator {
   private controllers = new Map<AbortController, string | undefined>();
   /** The tab was closed (P01S01C03): nothing new starts until the run in progress has ended. */
   private halting = false;
-  /** This run has started a member that may change files (P01S01C03 D9). Both clear when the run ends. */
-  private runWrites = false;
 
   constructor(private readonly deps: OrchestratorDeps) {}
-
-  /** A run is going on in which a member may change files in the workspace (P01S01C03 D9). */
-  get changingFiles(): boolean {
-    return this.running && this.runWrites;
-  }
 
   get running(): boolean {
     return this.controllers.size > 0;
@@ -791,13 +782,6 @@ export class Orchestrator {
   private async dispatch(o: DispatchOpts): Promise<ChatMessage> {
     const { route } = o;
     const conv = this.conversation;
-    // Another tab is changing this workspace too (P01S01C03 D9): said once a run, before its first member that may
-    // change files, in the window only (the phone isn't told another tab's name). The run goes on.
-    if (route.autonomy !== 'readonly' && !this.runWrites) {
-      this.runWrites = true;
-      const other = this.deps.concurrentWriter?.();
-      if (other) this.notice(t().notices.concurrentWriter(other), o.replyTo, true);
-    }
     const msg = o.message ?? this.add({ role: 'agent', parts: [], status: 'streaming' });
     Object.assign(msg, {
       agent: route.agent,
@@ -1029,8 +1013,8 @@ export class Orchestrator {
     return msg;
   }
 
-  private notice(text: string, replyTo?: string, deskOnly?: boolean): void {
-    this.add({ role: 'system', kind: 'notice', parts: [{ type: 'text', text }], status: 'done', replyTo, ...(deskOnly && { deskOnly }) });
+  private notice(text: string, replyTo?: string): void {
+    this.add({ role: 'system', kind: 'notice', parts: [{ type: 'text', text }], status: 'done', replyTo });
   }
 
   private find(id: string): ChatMessage | undefined {
@@ -1053,7 +1037,7 @@ export class Orchestrator {
   }
 
   private settle(): void {
-    if (!this.running) this.halting = this.runWrites = false;
+    if (!this.running) this.halting = false;
     this.deps.onChange();
     this.deps.onSettled(this.conversation);
   }

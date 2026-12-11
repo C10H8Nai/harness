@@ -219,7 +219,7 @@ export class Controller implements vscode.Disposable {
         this.defaultPrefs = value;
         void this.context.globalState.update('harness.prefs', value);
         if (session.kind === 'sidebar') void this.context.workspaceState.update('harness.sidebarPrefs', value);
-      }, () => this.writer(session));
+      });
     this.sessions.add(session);
     return session;
   }
@@ -230,12 +230,6 @@ export class Controller implements vscode.Disposable {
     this.target = session;
     this.releaseIdle(previous);
     this.telegram.targetChanged();
-  }
-
-  /** Another tab or the side bar whose run may change files in this workspace now (P01S01C03 D9). */
-  private writer(except: ChatSession): string | undefined {
-    const other = [...this.sessions].find((s) => s !== except && s.orch.changingFiles);
-    return other && chatName(other.orch.conversation, PANEL_TITLE);
   }
 
   private releaseIdle(session: ChatSession): void {

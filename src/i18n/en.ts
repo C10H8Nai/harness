@@ -217,7 +217,6 @@ export const en = {
     noAgents: 'No agents available. Check that the CLIs are installed and enabled in the Harness settings.',
     routerNoAgents: 'No agents available: check the CLI installation and the Harness settings.',
     unavailable: (agents: string) => `Unavailable: ${agents}, skipping.`,
-    concurrentWriter: (tab: string) => `"${tab}" is changing files in this workspace too. Both go on; watch for edits to the same files.`,
     reviewNeedsSecond: 'A review needs a second available agent.',
     planUnparsed: (isPlan: boolean) =>
       `Couldn’t parse the lead’s plan, no tasks were assigned. ${isPlan ? 'Click “Retry” under the plan.' : 'Click “Another iteration”.'}`,

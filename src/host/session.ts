@@ -5,7 +5,7 @@ import type { ToHost } from '../protocol';
 import type { ConversationStore } from './store';
 
 type RunRequest = Extract<ToHost, { type: 'send' | 'stop' | 'review' | 'fix' | 'rerun' | 'debate' | 'continueTeam' | 'unqueue' }>;
-export type SharedDeps = Omit<OrchestratorDeps, 'onChange' | 'onRunStart' | 'onSettled' | 'hasQueued' | 'concurrentWriter'>;
+export type SharedDeps = Omit<OrchestratorDeps, 'onChange' | 'onRunStart' | 'onSettled' | 'hasQueued'>;
 /** A message waiting for the run in progress; `phone`: sent from Telegram. */
 type Queued = Extract<RunRequest, { type: 'send' }> & { phone?: boolean };
 
@@ -30,11 +30,9 @@ export class ChatSession {
     private readonly changed: () => void,
     private readonly historyChanged: () => void,
     private readonly savePrefs: (prefs: Prefs) => void,
-    writer: () => string | undefined = () => undefined,
   ) {
     this.orch = new Orchestrator({
       ...deps,
-      concurrentWriter: writer,
       onChange: changed,
       onRunStart: () => void store.save(this.orch.conversation, this.kind === 'sidebar').then(historyChanged),
       onSettled: (conv) => this.settled(conv),

@@ -327,7 +327,7 @@ test('tabs: a named blank chat reopens from the side bar after a reload; a name 
   }
 });
 
-test('tabs: a title tells the task and how its latest work ended; a second tab changing files hears of the first once; closing a tab stops its work and what would follow, and it reopens as it was (P01S01C03)', async (t) => {
+test('tabs: a title tells the task and how its latest work ended; a second tab changing files is not told of the first; closing a tab stops its work and what would follow, and it reopens as it was (P01S01C03)', async (t) => {
   // The state alone: how the work since the CEO's last message ended as a whole.
   const q = chat('Q');
   const ask = q.messages[0];
@@ -378,9 +378,8 @@ test('tabs: a title tells the task and how its latest work ended; a second tab c
   await until(() => claudeAt(a.webview, '@claude fix the login bug in the auth module'), 'A wrote its first words');
   await snapshot(a.webview);
   assert.equal(a.title, '@claude fix the login bu… · Running');
-  const told = strings().notices.concurrentWriter('@claude fix the login bug in the auth module');
 
-  // B, while A changes files. A brainstorm only reads, even from a tab with full access: nothing to say.
+  // B, while A changes files: a brainstorm, a rerun with full access and a message with write access go on unremarked.
   await mock.commands.get('harness.newChat')!();
   const b = mock.panels.at(-1)!;
   await snapshot(b.webview);
@@ -388,7 +387,6 @@ test('tabs: a title tells the task and how its latest work ended; a second tab c
   await until(() => latest(b.webview)?.conversation.messages.some((m) => m.kind === 'synthesis') || undefined, 'B synthesis');
   await b.webview.send({ type: 'stop' });
   await ideas;
-  // A rerun with full access does change files: B hears of A once, before that member, and goes on.
   const look = b.webview.send({ type: 'send', text: '@claude look around', prefs: PREFS });
   const looked = await until(() => claudeAt(b.webview, '@claude look around'), 'B reading');
   await b.webview.send({ type: 'stop' });
@@ -400,12 +398,11 @@ test('tabs: a title tells the task and how its latest work ended; a second tab c
   await until(() => (claudeAt(b.webview, '@claude look around')?.id ?? looked.id) !== looked.id || undefined, 'B rerun at work');
   await b.webview.send({ type: 'stop' });
   await redo;
-  // A message sent with write access starts a new run: told again, once.
   const tidy = b.webview.send({ type: 'send', text: '@claude tidy the docs', prefs: { ...PREFS, autonomy: 'auto' } });
   await until(() => claudeAt(b.webview, '@claude tidy the docs'), 'B writing');
   await snapshot(b.webview);
-  assert.deepEqual(notices(b.webview).map((m) => [messageText(m), m.deskOnly]), [[told, true], [told, true]], 'in the window only');
-  assert.deepEqual(notices(a.webview), [], 'the tab that started first is not told');
+  assert.deepEqual(notices(b.webview), [], 'the title shows which tab is running: no notice about it');
+  assert.deepEqual(notices(a.webview), []);
   assert.equal(b.title, '@codex @gemini ideas · Running', 'a tab is named by its first message');
 
   // Closing A stops it and saves what it had written; B works on. Reopened, A is as it was left and nothing reruns.

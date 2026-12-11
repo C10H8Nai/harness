@@ -205,8 +205,6 @@ export interface ChatMessage {
   error?: string;
   /** The run failed because the agent's subscription quota is spent. */
   outOfQuota?: boolean;
-  /** A notice shown in the window only, never sent to Telegram: it names another tab (P01S01C03). */
-  deskOnly?: boolean;
   createdAt: number;
   endedAt?: number;
 }
