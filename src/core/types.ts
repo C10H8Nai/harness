@@ -132,7 +132,8 @@ export type AgentEvent =
   /** `newBlock`: this text starts a new paragraph/turn, not a continuation. */
   | { kind: 'text'; delta: string; newBlock?: boolean }
   | { kind: 'tool'; id: string; name: string; detail?: string }
-  | { kind: 'tool_done'; id: string; ok: boolean }
+  /** `stopped`: it ended because the CEO stopped the turn (P01S14C02), not because it failed. */
+  | { kind: 'tool_done'; id: string; ok: boolean; stopped?: boolean }
   /**
    * What the CLI said about a background task (P01S14): fields it didn't give are left out. `startedAt` only when the
    * CLI gave the time.
@@ -180,7 +181,8 @@ export interface ToolPart {
   id: string;
   name: string;
   detail?: string;
-  status: 'running' | 'ok' | 'error';
+  /** `stopped`: cut off by Stop, a stopped turn or a reload, which isn't a failure (P01S14C02). */
+  status: 'running' | 'ok' | 'error' | 'stopped';
   /** When the tool started and ended (P01S14): the view shows how long it has run, then how long it took. */
   startedAt?: number;
   endedAt?: number;

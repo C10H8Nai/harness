@@ -133,8 +133,8 @@ test('restore: a reply stopped by the reload shows its tools stopped too', async
   assert.equal(reply.status, 'stopped');
   assert.deepEqual(
     reply.parts.map((p) => p.type === 'tool' && p.status),
-    ['error'],
-    'no tool spins under a stopped reply',
+    ['stopped'],
+    'no tool spins under a stopped reply, nor shows as failed',
   );
   dispose();
 });

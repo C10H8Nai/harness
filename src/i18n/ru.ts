@@ -224,6 +224,7 @@ export const ru: Strings = {
     tierTask: (tier) => `${tier} задача`,
     tools: (n) => `${n} ${plural(n, 'действие', 'действия', 'действий')}`,
     toolsFailed: (n) => `${n} с ошибкой`,
+    toolsStopped: (n) => `${n} остановлено`,
     teamTasks: 'Задачи команды',
     after: (tasks) => `после ${tasks}`,
     goToTask: 'Перейти к выполнению',

@@ -235,6 +235,7 @@ export const en = {
     tierTask: (tier: string) => `${tier} task`,
     tools: (n: number) => `${n} ${n === 1 ? 'action' : 'actions'}`,
     toolsFailed: (n: number) => `${n} failed`,
+    toolsStopped: (n: number) => `${n} stopped`,
     teamTasks: 'Team tasks',
     after: (tasks: string) => `after ${tasks}`,
     goToTask: 'Go to the run',

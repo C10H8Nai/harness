@@ -63,7 +63,8 @@ export class ClaudeAdapter implements AgentAdapter {
     }
 
     const prompt = req.autonomy === 'readonly' && !req.ephemeral ? req.prompt + readonlyHint(chrome) : req.prompt;
-    const state = new StreamState(req.cwd, onEvent);
+    // Created below; read only once events arrive. A tool that ends in error after an interrupt was stopped, not failed.
+    const state: StreamState = new StreamState(req.cwd, onEvent, (): boolean => !!inbox?.interrupted);
     const inbox = req.inbox && new Inbox(req.inbox, { background: () => state.backgroundRunning, inTurn: () => state.inTurn });
     if (inbox) args.push('--input-format', 'stream-json', '--replay-user-messages');
     const res = await runJsonl(
@@ -149,6 +150,10 @@ class Inbox {
   private stopSent = false;
   /** The result that ended a turn the CEO stopped. */
   stoppedResult?: unknown;
+  /** An interrupt went out for the turn in progress and wasn't refused. */
+  get interrupted(): boolean {
+    return this.stopSent;
+  }
   private stops = 0;
   /** Closes the input should the CLI go quiet with no task left and no turn begun, rather than wait forever. */
   private quiet?: NodeJS.Timeout;
@@ -294,6 +299,8 @@ class StreamState {
   constructor(
     private readonly cwd: string,
     private readonly emit: (e: AgentEvent) => void,
+    /** An interrupt went out for the turn in progress (P01S14C02). */
+    private readonly interrupted: () => boolean = () => false,
   ) {}
 
   handle(ev: any): void {
@@ -338,7 +345,7 @@ class StreamState {
         if (!Array.isArray(content)) break;
         for (const block of content) {
           if (block.type !== 'tool_result') continue;
-          this.emit({ kind: 'tool_done', id: block.tool_use_id, ok: !block.is_error });
+          this.emit({ kind: 'tool_done', id: block.tool_use_id, ok: !block.is_error, ...(block.is_error && this.interrupted() && { stopped: true }) });
           // A command sent to the background answers at once with the task's id: the task itself runs on.
           const task = ev.tool_use_result?.backgroundTaskId;
           if (typeof task === 'string' && task) {
