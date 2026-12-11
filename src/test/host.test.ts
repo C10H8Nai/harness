@@ -856,25 +856,21 @@ test('CLI bridges: guides ship with the extension; drafts wait for the user; onb
     assert.ok(webview.posted.slice(before).every((p) => p.type !== 'state' || !p.state.running), 'nothing ran');
 
     // The draft stays in the chat the user was in: the editor tab's while it is in front, the side bar's otherwise.
-    const tab = vscode.fakeWebview();
-    let closeTab = () => {};
-    const panel: any = { webview: tab, active: true, reveal: () => {}, onDidDispose: (fn: () => void) => void (closeTab = fn) };
-    const createPanel = vscode.window.createWebviewPanel;
-    (vscode.window as any).createWebviewPanel = () => panel;
+    await m.commands.get('harness.newTab')!();
+    const panel = m.panels.at(-1)!;
+    const tab = panel.webview;
     try {
-      await m.commands.get('harness.openInEditor')!();
-      tab.send({ type: 'ready' });
+      await tab.send({ type: 'ready' });
       const drafted = (w: { posted: any[] }, from: number) => w.posted.slice(from).filter((p) => p.type === 'draft').length;
       let [inTab, inSide] = [tab.posted.length, webview.posted.length];
       await m.commands.get('harness.draftBridge')!('aider');
       assert.deepEqual([drafted(tab, inTab), drafted(webview, inSide)], [1, 0], 'from the editor tab');
-      panel.active = false;
+      panel.setActive(false);
       [inTab, inSide] = [tab.posted.length, webview.posted.length];
       await m.commands.get('harness.draftBridge')!('aider');
       assert.deepEqual([drafted(tab, inTab), drafted(webview, inSide)], [0, 1], 'from the side bar');
     } finally {
-      (vscode.window as any).createWebviewPanel = createPanel;
-      closeTab();
+      panel.dispose();
     }
 
     // The onboarding text carries everything an outside agent needs: this machine's folder, part 2 and the CLI's page.

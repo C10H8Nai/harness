@@ -538,4 +538,16 @@ export const zhTW: Strings = {
     useFile: '使用這個 CLI',
     useFolder: '使用這個資料夾',
   },
+  bridges: {
+    pickCli: '哪一款 CLI？',
+    shared: '其他 CLI',
+    sharedHint: '共用說明：橋接規則與接入步驟',
+    unknownCli: '<CLI>',
+    draft: (guide, cli) => `請依 \`${guide}\` 用 shell 呼叫 ${cli}，做：`,
+    copied: (label) => `已複製${label ? ` ${label} 的` : ''}接入說明：貼給準備這個 CLI 的 agent`,
+    copyTitle: (label) => `把 ${label ?? '一款 agent CLI'} 接入 Harness`,
+    copyFolder: (dir) => `這台電腦的描述檔資料夾：${dir}`,
+    copyNote: '這份說明本身就完整：裡面提到的檔案在 Harness 擴充套件裡，你那邊不一定讀得到。',
+    missing: (what) => `這次安裝裡沒有這份說明：${what}`,
+  },
 };
