@@ -74,6 +74,42 @@ export interface RunRequest {
   jsonSchema?: object;
   /** One-shot call: no tools, no saved session (router, synthesis). */
   ephemeral?: boolean;
+  /** Runs one of the CLI's own commands as is: the adapter writes it in the CLI's syntax and adds nothing to it. */
+  native?: { name: string; args: string };
+}
+
+/**
+ * How Harness runs a CLI's own command. `compact`: summarises the native session in place. `query`: answered by the CLI
+ * without changing the session. `prompt`: a custom command or skill, run as a turn with the chat's permissions.
+ * `builtin`, `reset`: listed by the CLI but not run from the panel (not verified there; would clear the chat).
+ */
+export type NativeCommandKind = 'compact' | 'query' | 'prompt' | 'builtin' | 'reset';
+
+/** A command or skill a member's CLI offers for the current folder. */
+export interface NativeCommand {
+  name: string;
+  description: string;
+  argumentHint?: string;
+  kind: NativeCommandKind;
+}
+
+export const runnableCommand = (c: NativeCommand | undefined): boolean => !!c && (c.kind === 'compact' || c.kind === 'query' || c.kind === 'prompt');
+
+/**
+ * `@member /name args`, or `/name args` with no member named, typed in the composer. `name` is empty when only the
+ * slash was typed. A path such as `/src/a.ts` has another slash in it and stays text.
+ */
+export function parseNativeCommand(text: string): { mention?: string; name: string; args: string } | undefined {
+  const m = /^(?:@([\p{L}\p{N}_-]+)\s+)?\/([\w.:-]*)(?:\s+([\s\S]*))?$/u.exec(text.trim());
+  return m ? { mention: m[1], name: m[2], args: (m[3] ?? '').trim() } : undefined;
+}
+
+/** What compacting a native session ended with. `before`/`after`: context tokens the CLI reported, when it did. */
+export interface CompactOutcome {
+  ok: boolean;
+  error?: string;
+  before?: number;
+  after?: number;
 }
 
 /** Normalised stream events emitted by every adapter. */
@@ -113,6 +149,10 @@ export interface AgentAdapter {
   readLimits?(): Promise<AgentLimits | undefined>;
   /** Models the CEO can pin this agent to. */
   listModels?(): Promise<string[]>;
+  /** The CLI's own commands and skills for this folder, read without a model call. */
+  listCommands?(cwd: string): Promise<NativeCommand[]>;
+  /** Compacts a native session and resolves once the CLI confirms it, or says it failed. */
+  compact?(req: { sessionId: string; cwd: string; model?: string; instructions?: string }, signal: AbortSignal): Promise<CompactOutcome>;
 }
 
 // ---- Conversation model (shared with the webview) ----
@@ -205,6 +245,8 @@ export interface ChatMessage {
   error?: string;
   /** The run failed because the agent's subscription quota is spent. */
   outOfQuota?: boolean;
+  /** A CLI command the CEO ran directly, e.g. "/compact": no review, rerun or relay. */
+  command?: string;
   createdAt: number;
   endedAt?: number;
 }
@@ -245,6 +287,8 @@ export interface AgentView {
   busy: boolean;
   /** Models to pin, for the agent card's menu. */
   models: string[];
+  /** The CLI lists its own commands and skills: `@member /` opens them (P01S16C01). */
+  commands?: boolean;
 }
 
 export interface TelegramView {

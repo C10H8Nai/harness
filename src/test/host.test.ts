@@ -1,7 +1,7 @@
 // Extension host end-to-end: activation → webview → chat flows, with `vscode` mocked and
 // fake CLIs replaying recorded streams (no quota spent).
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -434,6 +434,207 @@ test('models: the CEO pins a model per agent; every run of that agent uses it', 
     const answer = s.conversation.messages.find((m) => m.agent === 'gemini')!;
     assert.equal(answer.route?.tier, 'critical');
     assert.equal(answer.route?.model, 'gemini-3.8-flash-high');
+  } finally {
+    dispose();
+  }
+});
+
+test('native commands: the slash menu lists each CLI, a command reaches only this chat\'s session, unlisted ones are not sent (P01S16C01)', async () => {
+  // Stand-ins that log each call (arguments, then Claude's whole prompt on one line or Codex's last line) and keep
+  // per-run session ids. Listing commands isn't logged. With "no-greet" in the folder, Claude no longer lists /greet.
+  const dir = mkdtempSync(join(tmpdir(), 'harness-native-'));
+  const claude = join(dir, 'claude');
+  const codex = join(dir, 'codex');
+  const log = join(dir, 'calls.log');
+  const commands = (greet: boolean) =>
+    JSON.stringify({
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        response: {
+          commands: [
+            { name: 'compact', description: 'Free up context', argumentHint: '<optional custom summarization instructions>', builtin: true },
+            { name: 'clear', description: 'Start over', builtin: true },
+            { name: 'model', description: 'Set the model', builtin: true },
+            ...(greet ? [{ name: 'greet', description: 'Greets (project)', argumentHint: '<name>' }] : []),
+          ],
+        },
+      },
+    });
+  writeFileSync(
+    claude,
+    [
+      '#!/bin/sh',
+      'if [ "$1" = "--version" ]; then echo "9.9.9-fake"; exit 0; fi',
+      'case "$1 $2" in "-p /usage") exit 0 ;; esac',
+      'input=$(cat)',
+      'first=$(printf "%s" "$input" | head -n 1)',
+      'case "$input" in *\'"subtype":"initialize"\'*)',
+      `  if [ -f "${dir}/no-greet" ]; then echo '${commands(false)}'; else echo '${commands(true)}'; fi`,
+      '  exit 0 ;; esac',
+      `printf 'claude %s\\t%s\\n' "$*" "$(printf '%s' "$input" | tr '\\n' '|')" >> "${log}"`,
+      'resume=""; prev=""; for a in "$@"; do [ "$prev" = "--resume" ] && resume="$a"; prev="$a"; done',
+      `if [ -z "$resume" ]; then n=$(cat "${dir}/claude-n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "${dir}/claude-n"; sid="claude-s$n"; else sid="$resume"; fi`,
+      'case "$first" in /compact*)',
+      `  echo '{"type":"system","subtype":"status","status":null,"compact_result":"success","session_id":"'$sid'"}'`,
+      `  echo '{"type":"system","subtype":"compact_boundary","session_id":"'$sid'","compact_metadata":{"pre_tokens":61629,"post_tokens":27283}}'`,
+      `  echo '{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"","session_id":"'$sid'"}' ;;`,
+      '*)',
+      `  echo '{"type":"system","subtype":"init","session_id":"'$sid'"}'`,
+      `  echo '{"type":"result","subtype":"success","is_error":false,"result":"OK '$sid'","session_id":"'$sid'"}' ;;`,
+      'esac',
+      '',
+    ].join('\n'),
+  );
+  writeFileSync(
+    codex,
+    [
+      '#!/bin/sh',
+      'if [ "$1" = "--version" ]; then echo "9.9.9-fake"; exit 0; fi',
+      'if [ "$1" = "app-server" ]; then',
+      '  while IFS= read -r line; do',
+      '    case "$line" in',
+      '      *\'"account/rateLimits/read"\'*) exit 0 ;;',
+      `      *'"skills/list"'*) echo '{"id":2,"result":{"data":[{"cwd":"p","errors":[],"skills":[{"name":"agents-echo","description":"Echo","enabled":true},{"name":"off","description":"x","enabled":false}]}]}}' ;;`,
+      '      *\'"thread/compact/start"\'*)',
+      `        tid=$(printf '%s' "$line" | sed 's/.*"threadId":"\\([^"]*\\)".*/\\1/')`,
+      `        printf 'codex compact\\t%s\\n' "$tid" >> "${log}"`,
+      `        echo '{"id":3,"result":{}}'`,
+      `        echo '{"method":"item/completed","params":{"threadId":"'$tid'","item":{"type":"contextCompaction","id":"i1"}}}'`,
+      `        echo '{"method":"turn/completed","params":{"threadId":"'$tid'","turn":{"id":"t1","status":"completed","error":null}}}' ;;`,
+      '    esac',
+      '  done',
+      '  exit 0',
+      'fi',
+      'input=$(cat)',
+      `printf 'codex %s\\t%s\\n' "$*" "$(printf '%s' "$input" | tail -n 1)" >> "${log}"`,
+      `if [ "$2" = "resume" ]; then tid="$3"; else n=$(cat "${dir}/codex-n" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "${dir}/codex-n"; tid="codex-t$n"; fi`,
+      `echo '{"type":"thread.started","thread_id":"'$tid'"}'`,
+      `echo '{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"OK '$tid'"}}'`,
+      `echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'`,
+      '',
+    ].join('\n'),
+  );
+  chmodSync(claude, 0o755);
+  chmodSync(codex, 0o755);
+  writeFileSync(log, '');
+  const calls = () => readFileSync(log, 'utf8').split('\n').filter(Boolean);
+
+  const { webview, last, dispose } = startHost({ 'harness.agents.claude.path': claude, 'harness.agents.codex.path': codex, 'harness.language': 'en' });
+  try {
+    const prefs = { mode: 'auto', profile: 'balanced', autonomy: 'auto', autopilot: false };
+    /** What the composer posts for `@agent /name args` in the open chat. */
+    const command = (agent: string, name: string, args = '', p = prefs) =>
+      webview.send({ type: 'nativeCommand', text: `@${agent} /${name}${args ? ' ' + args : ''}`, agent, name, args, prefs: p, chat: last()!.conversation.id });
+    webview.send({ type: 'ready' });
+    await until(() => last()?.agents.find((a) => a.id === 'codex')?.installed, 'agents detected');
+    assert.deepEqual(last()!.agents.filter((a) => a.commands).map((a) => a.id), ['claude', 'codex']);
+
+    // The menu: each member's own list.
+    webview.send({ type: 'listCommands', agent: 'claude' });
+    webview.send({ type: 'listCommands', agent: 'codex' });
+    const lists = await until(() => {
+      const got = webview.posted.filter((m) => m.type === 'commands');
+      return got.length >= 2 ? got : undefined;
+    }, 'command lists');
+    const names = (agent: string) => lists.find((m) => m.agent === agent).commands.map((c: any) => `${c.name}:${c.kind}`);
+    assert.deepEqual(names('claude'), ['compact:compact', 'clear:reset', 'model:builtin', 'greet:prompt']);
+    assert.deepEqual(names('codex'), ['compact:compact', 'agents-echo:prompt']);
+
+    const settle = (n: number) => until(() => !last()!.running && last()!.conversation.messages.filter((m) => m.role === 'agent').length === n && last(), `${n} answers`);
+
+    // Chat A and chat B each start their own session with both members.
+    webview.send({ type: 'send', text: '@claude @codex hello A', prefs });
+    await settle(2);
+    const a = last()!.conversation;
+    // Saving waits a moment after a run; a new chat before that would leave A unsaved.
+    await until(() => last()!.history.some((h) => h.id === a.id), 'chat A saved');
+    webview.send({ type: 'newChat' });
+    await until(() => last()!.conversation.id !== a.id, 'chat B open');
+    webview.send({ type: 'send', text: '@claude @codex hello B', prefs });
+    await settle(2);
+    const b = last()!.conversation;
+    assert.notEqual(a.sessions.claude!.id, b.sessions.claude!.id);
+    assert.notEqual(a.sessions.codex!.id, b.sessions.codex!.id);
+
+    // Compact in A only: each CLI gets its own command for A's session, Claude with the CEO's instructions.
+    webview.send({ type: 'openChat', id: a.id });
+    await until(() => last()!.conversation.id === a.id, 'chat A open');
+    const before = calls().length;
+    command('claude', 'compact', 'keep the to-dos');
+    await settle(3);
+    command('codex', 'compact');
+    await settle(4);
+    const compacted = calls().slice(before);
+    assert.equal(compacted.length, 2, compacted.join('\n'));
+    assert.match(compacted[0], new RegExp(`^claude .*--resume ${a.sessions.claude!.id}\\b.*\\t/compact keep the to-dos$`));
+    assert.equal(compacted[1], `codex compact\t${a.sessions.codex!.id}`);
+    const replies = last()!.conversation.messages.filter((m) => m.command?.startsWith('/compact'));
+    assert.deepEqual(replies.map((m) => [m.agent, m.status, m.parts.map((p: any) => p.text).join('')]), [
+      ['claude', 'done', 'Context compacted: 61.6k → 27.3k tokens.'],
+      ['codex', 'done', 'Context compacted.'],
+    ]);
+
+    // A's next message carries on in the same sessions.
+    webview.send({ type: 'send', text: '@claude @codex next in A', prefs });
+    await settle(6);
+    const next = calls().slice(before + 2);
+    assert.match(next.find((l) => l.startsWith('claude '))!, new RegExp(`--resume ${a.sessions.claude!.id}\\b`));
+    assert.match(next.find((l) => l.startsWith('codex '))!, new RegExp(`exec resume ${a.sessions.codex!.id}\\b`));
+    assert.equal(last()!.conversation.sessions.claude!.id, a.sessions.claude!.id);
+
+    // Unlisted, reset and terminal-only commands, and Codex's compact with text after it, are refused in place.
+    const quiet = calls().length;
+    command('claude', 'nope');
+    command('claude', 'clear');
+    command('claude', 'model');
+    command('codex', 'status');
+    command('codex', 'compact', 'keep the to-dos');
+    await settle(11);
+    const refused = last()!.conversation.messages.filter((m) => m.role === 'agent').slice(-5);
+    assert.deepEqual(refused.map((m) => m.status), ['error', 'error', 'error', 'error', 'error']);
+    assert.match(refused[0].error!, /Claude has no \/nope here, so nothing was sent/);
+    assert.match(refused[1].error!, /would start the chat over/);
+    assert.match(refused[2].error!, /isn’t run from the panel yet/);
+    assert.match(refused[3].error!, /Codex has no \/status here/);
+    assert.match(refused[4].error!, /Codex’s \/compact takes nothing after it/);
+    assert.equal(calls().length, quiet, 'nothing reached a CLI');
+
+    // A refused command's reply can't be rerun or reviewed: that would send it to the model as a prompt.
+    webview.send({ type: 'rerun', id: refused[0].id, stronger: false });
+    webview.send({ type: 'review', id: refused[0].id });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(last()!.conversation.messages.filter((m) => m.role === 'agent').length, 11);
+    assert.equal(calls().length, quiet);
+
+    // A command removed after the menu opened is checked again when sent, and not sent.
+    writeFileSync(join(dir, 'no-greet'), '');
+    command('claude', 'greet', 'world');
+    await settle(12);
+    assert.match(last()!.conversation.messages.at(-1)!.error!, /Claude has no \/greet here/);
+    assert.equal(calls().length, quiet);
+    rmSync(join(dir, 'no-greet'));
+
+    // A custom command and a skill in a read-only chat: sent as typed, with the read-only permissions.
+    const ro = { ...prefs, autonomy: 'readonly' };
+    command('claude', 'greet', 'world', ro);
+    await settle(13);
+    command('codex', 'agents-echo', '', ro);
+    await settle(14);
+    const [greet, skill] = calls().slice(quiet);
+    assert.match(greet, /--permission-mode dontAsk --allowedTools Read/);
+    assert.match(greet, /\t\/greet world$/, 'no read-only hint appended to the arguments');
+    assert.match(skill, /sandbox_mode="read-only"/);
+    assert.match(skill, /\t\$agents-echo$/);
+
+    // B was never compacted, and a chat with no sessions can't be.
+    assert.ok(!calls().some((l) => l.includes(b.sessions.claude!.id) || l.includes(b.sessions.codex!.id)));
+    webview.send({ type: 'newChat' });
+    await until(() => last()!.conversation.id !== a.id && !last()!.conversation.messages.length, 'chat C open');
+    command('claude', 'compact');
+    await settle(1);
+    assert.match(last()!.conversation.messages[1].error!, /Claude has no session in this chat yet/);
+    assert.equal(calls().length, quiet + 2);
   } finally {
     dispose();
   }

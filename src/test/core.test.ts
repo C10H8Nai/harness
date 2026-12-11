@@ -4,15 +4,16 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
-import { ClaudeAdapter, parseClaudeLimits, parseClaudeUsage } from '../core/agents/claude';
-import { CodexAdapter, parseCodexModels, parseCodexRateLimits } from '../core/agents/codex';
+import { ClaudeAdapter, parseClaudeCommands, parseClaudeLimits, parseClaudeUsage, readCompaction } from '../core/agents/claude';
+import { CodexAdapter, parseCodexModels, parseCodexRateLimits, parseCodexSkills, readCodexCompaction } from '../core/agents/codex';
 import { GeminiAdapter, agyError, outsideDirs, parseAgyModels } from '../core/agents/gemini';
 import { resolveLocale, setLocale, t } from '../i18n';
-import { discussionTier, handoffMentions, parseMentions, teamBrief } from '../core/orchestrator';
+import { Orchestrator, discussionTier, handoffMentions, newConversation, parseMentions, teamBrief } from '../core/orchestrator';
+import { nullLogger } from '../core/proc';
 import { parsePlan, parseStatus, stripPlanBlock } from '../core/plan';
 import { exhaustedUntil, quotaError } from '../core/quota';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
-import type { AgentEvent, AgentId, AgentLimits, Autonomy } from '../core/types';
+import { parseNativeCommand, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type AgentSession, type Autonomy, type NativeCommand, type Prefs } from '../core/types';
 
 const pkg = require('../../package.json');
 const props = pkg.contributes.configuration.properties;
@@ -404,4 +405,159 @@ test('gemini (agy) adapter: read-only runs may read the files outside the worksp
   assert.match(runs[1], new RegExp(`--add-dir ${out}`), 'the conversation remembers the folders');
   await run(prompt, 'auto');
   assert.doesNotMatch(runs[2], /--add-dir/, 'the sandbox stays as it is');
+});
+
+test('native commands: what counts as a command, and what each CLI lists (P01S16C01)', () => {
+  assert.deepEqual(parseNativeCommand('@claude /compact'), { mention: 'claude', name: 'compact', args: '' });
+  assert.deepEqual(parseNativeCommand('  @Codex /agents-echo say hi\nplease '), { mention: 'Codex', name: 'agents-echo', args: 'say hi\nplease' });
+  assert.deepEqual(parseNativeCommand('@claude /plugin:skill-name'), { mention: 'claude', name: 'plugin:skill-name', args: '' });
+  assert.deepEqual(parseNativeCommand('@claude /__remote-workflow'), { mention: 'claude', name: '__remote-workflow', args: '' });
+  // A bare slash waits in the menu; a command without a member still counts, so the composer can ask for one.
+  assert.deepEqual(parseNativeCommand('@claude /'), { mention: 'claude', name: '', args: '' });
+  assert.deepEqual(parseNativeCommand('/compact keep the to-dos'), { mention: undefined, name: 'compact', args: 'keep the to-dos' });
+  // Paths and slashes elsewhere stay text.
+  for (const text of ['@claude /src/app.ts is broken', '/src/app.ts', '@claude look at /etc', 'see @claude /compact', '@claude //x']) {
+    assert.equal(parseNativeCommand(text), undefined, text);
+  }
+
+  const init = {
+    type: 'control_response',
+    response: {
+      subtype: 'success',
+      response: {
+        commands: [
+          { name: 'compact', description: 'Free up context', argumentHint: '<optional custom summarization instructions>', builtin: true },
+          { name: 'context', description: 'Show current context usage', argumentHint: '', builtin: true },
+          { name: 'usage', description: 'Show session cost', argumentHint: '', aliases: ['cost', 'stats'], builtin: true },
+          { name: 'clear', description: 'Start a new session', argumentHint: '[name]', aliases: ['reset', 'new'], builtin: true },
+          { name: 'model', description: 'Set the AI model', argumentHint: '<model>', builtin: true },
+          { name: 'greet', description: 'Greets someone by name (project)', argumentHint: '<name>', descriptionEnding: ' (project)' },
+          { name: 'superpowers:brainstorming', description: 'Explore intent' },
+        ],
+      },
+    },
+  };
+  const kinds = Object.fromEntries(parseClaudeCommands(init)!.map((c) => [c.name, c.kind]));
+  assert.deepEqual(kinds, {
+    compact: 'compact', context: 'query', usage: 'query', cost: 'query', stats: 'query',
+    clear: 'reset', reset: 'reset', new: 'reset', model: 'builtin', greet: 'prompt', 'superpowers:brainstorming': 'prompt',
+  });
+  assert.equal(parseClaudeCommands(init)!.find((c) => c.name === 'greet')!.argumentHint, '<name>');
+  assert.equal(parseClaudeCommands(init)!.find((c) => c.name === 'context')!.argumentHint, undefined);
+  assert.equal(parseClaudeCommands({ type: 'system', subtype: 'init' }), undefined);
+
+  // Claude's /compact: the outcome and the context sizes it reports.
+  const seen: Parameters<typeof readCompaction>[1] = {};
+  for (const line of [
+    { type: 'system', subtype: 'status', status: 'compacting' },
+    { type: 'system', subtype: 'status', status: null, compact_result: 'success' },
+    { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual', pre_tokens: 61629, post_tokens: 27283 } },
+    { type: 'result', subtype: 'success', is_error: false, num_turns: 0 },
+  ]) readCompaction(line, seen);
+  assert.deepEqual({ result: seen.result, before: seen.before, after: seen.after }, { result: 'success', before: 61629, after: 27283 });
+
+  // Codex: enabled skills once each, and compaction done only when its item and turn complete for this thread.
+  const skills = parseCodexSkills({
+    data: [
+      { cwd: '/p', errors: [], skills: [{ name: 'agents-echo', description: 'Echo', enabled: true }, { name: 'off', description: 'x', enabled: false }] },
+      { cwd: '/q', errors: [], skills: [{ name: 'agents-echo', description: 'Echo', enabled: true }, { name: 'imagegen', description: 'long', shortDescription: 'Images', enabled: true }] },
+    ],
+  });
+  assert.deepEqual(skills.map((s) => [s.name, s.kind, s.description]), [['agents-echo', 'prompt', 'Echo'], ['imagegen', 'prompt', 'Images']]);
+  const compaction = (lines: any[]) => {
+    const state = {};
+    for (const m of lines) {
+      const out = readCodexCompaction(m, 't-a', state);
+      if (out) return out;
+    }
+    return undefined;
+  };
+  const item = (thread: string) => ({ method: 'item/completed', params: { threadId: thread, item: { type: 'contextCompaction' } } });
+  const turn = (thread: string, status: string, error?: string) => ({ method: 'turn/completed', params: { threadId: thread, turn: { status, error: error ? { message: error } : null } } });
+  assert.deepEqual(compaction([{ id: 3, result: {} }, item('t-a'), turn('t-a', 'completed')]), { ok: true });
+  assert.equal(compaction([{ id: 3, result: {} }, item('t-b'), turn('t-b', 'completed')]), undefined, "another thread's events don't count");
+  assert.deepEqual(compaction([{ id: 3, result: {} }, turn('t-a', 'completed')]), { ok: false, error: 'completed' }, 'a turn without the compaction item failed');
+  assert.deepEqual(compaction([turn('t-a', 'failed', 'context too small')]), { ok: false, error: 'context too small' });
+  assert.deepEqual(compaction([{ id: 2, error: { message: 'thread not found' } }]), { ok: false, error: 'thread not found' });
+});
+
+test('native commands: run in the chat they were typed in, keep its session, and wait while a message is routed (P01S16C01)', async () => {
+  const runs: string[] = [];
+  const compacts: string[] = [];
+  const fake = (id: AgentId): AgentAdapter => ({
+    id,
+    detect: async () => ({ id, installed: true }),
+    run: async (req) => {
+      runs.push(`${id} ${req.sessionId ?? 'new'} ${req.native ? '/' + req.native.name : 'prompt'}`);
+      if (req.native && req.sessionId === 'lost') return { ok: false, text: '', error: 'No conversation found with session ID: lost' };
+      return { ok: true, text: 'ok', sessionId: req.sessionId ?? `${id}-new` };
+    },
+    listCommands: async () => [],
+    compact: async (req) => {
+      compacts.push(req.sessionId);
+      return { ok: true };
+    },
+  });
+  // Routing that waits until the test lets it pick Claude.
+  const slow = new Router(() => config, {} as never, () => tmpdir());
+  let routed!: () => void;
+  slow.route = async (text, rctx) => {
+    await new Promise<void>((r) => (routed = r));
+    return { route: slow.forAgent('claude', text, rctx), team: false };
+  };
+  const orch = new Orchestrator({
+    adapters: { claude: fake('claude'), codex: fake('codex'), gemini: fake('gemini') },
+    router: slow,
+    log: nullLogger,
+    cwd: () => tmpdir(),
+    available: () => ['claude', 'codex'],
+    limits: () => ({}),
+    onLimits: () => {},
+    onExhausted: () => {},
+    onRunEnd: () => {},
+    onChange: () => {},
+    onSettled: () => {},
+    maxIterations: () => 5,
+    hasQueued: () => false,
+    maxHandoffs: () => 0,
+  });
+  const prefs: Prefs = { mode: 'auto', profile: 'balanced', autonomy: 'auto', autopilot: false };
+  const chat = (claude: string) => ({ ...newConversation(), sessions: { claude: { id: claude, seen: -1 } as AgentSession } });
+  const compact = { command: { name: 'compact', description: '', kind: 'compact' } as NativeCommand };
+  const greet = { command: { name: 'greet', description: '', kind: 'prompt' } as NativeCommand };
+  const reply = () => orch.conversation.messages.filter((m) => m.command).at(-1)!;
+
+  // A message still being routed may go to Claude: compacting its session waits.
+  orch.load(chat('a'));
+  const routing = orch.send('fix the parser', prefs);
+  await orch.nativeCommand('@claude /compact', 'claude', 'compact', '', async () => compact, prefs);
+  assert.deepEqual(compacts, []);
+  assert.equal(reply().error, t().commands.routing);
+  routed();
+  await routing;
+  assert.deepEqual(runs, ['claude a prompt']);
+  await orch.nativeCommand('@claude /compact', 'claude', 'compact', '', async () => compact, prefs);
+  assert.deepEqual(compacts, ['a'], 'once routed and answered, it compacts');
+
+  // Another chat opened while the CLI lists its commands: the command runs in neither.
+  const a = chat('a2');
+  orch.load(a);
+  let answer!: (v: typeof compact) => void;
+  const pending = orch.nativeCommand('@claude /compact', 'claude', 'compact', '', () => new Promise((r) => (answer = r)), prefs);
+  orch.load(chat('b'));
+  answer(compact);
+  await pending;
+  assert.deepEqual(compacts, ['a']);
+  assert.equal(a.messages.at(-1)!.status, 'stopped');
+  assert.equal(orch.conversation.messages.length, 0, 'nothing shows up in the chat opened meanwhile');
+  await orch.nativeCommand('@claude /compact', 'claude', 'compact', '', async () => compact, prefs);
+  assert.deepEqual(compacts, ['a', 'b'], 'typed in that chat, it runs there');
+
+  // A command whose session can't be resumed fails once, with the reason; the chat keeps that session.
+  orch.load(chat('lost'));
+  await orch.nativeCommand('@claude /greet x', 'claude', 'greet', 'x', async () => greet, prefs);
+  assert.deepEqual(runs.filter((r) => r.endsWith('/greet')), ['claude lost /greet']);
+  assert.equal(orch.conversation.sessions.claude!.id, 'lost');
+  assert.equal(reply().status, 'error');
+  assert.match(reply().error!, /No conversation found/);
 });

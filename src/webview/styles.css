@@ -1355,6 +1355,25 @@ kbd {
   opacity: 0.8;
 }
 
+/* A member's own commands can run into the hundreds: the menu scrolls. */
+.command-menu {
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.command-args {
+  flex: none;
+  color: var(--muted);
+  font-family: var(--vscode-editor-font-family);
+  font-size: 11px;
+}
+
+.composer-note {
+  margin-bottom: 6px;
+  color: var(--vscode-editorWarning-foreground, var(--muted));
+  font-size: 12px;
+}
+
 .toolbar {
   display: flex;
   flex-wrap: wrap;

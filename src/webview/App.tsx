@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { exhaustedUntil } from '../core/quota';
-import { AGENT_LABELS, type Mode, type Prefs, type ViewState } from '../core/types';
+import { AGENT_LABELS, type AgentId, type Mode, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
-import { Composer, type ComposerHandle } from './components/Composer';
+import { Composer, type ComposerHandle, type CommandLists } from './components/Composer';
 import { EmptyState } from './components/EmptyState';
 import { Header } from './components/Header';
 import { MessageView, RoundHeader } from './components/MessageView';
@@ -19,6 +19,7 @@ export function App() {
   const hostPrefs = JSON.stringify(state?.prefs);
   useEffect(() => setLocalPrefs(undefined), [hostPrefs]);
   const [atBottom, setAtBottom] = useState(true);
+  const [commands, setCommands] = useState<CommandLists>({});
   const composer = useRef<ComposerHandle>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -27,6 +28,10 @@ export function App() {
   useEffect(() => {
     const onMessage = (e: MessageEvent<ToWebview>) => {
       if (e.data?.type === 'state') setState(e.data.state);
+      if (e.data?.type === 'commands') {
+        const { agent, commands: list, error } = e.data;
+        setCommands((c) => ({ ...c, [agent as AgentId]: { list, error } }));
+      }
     };
     window.addEventListener('message', onMessage);
     post({ type: 'ready' });
@@ -122,7 +127,17 @@ export function App() {
         </button>
       )}
       {state.trusted ? (
-        <Composer ref={composer} prefs={prefs} onPrefs={updatePrefs} agents={state.agents} running={state.running} queue={state.queue} />
+        <Composer
+          ref={composer}
+          prefs={prefs}
+          onPrefs={updatePrefs}
+          agents={state.agents}
+          running={state.running}
+          queue={state.queue}
+          commands={commands}
+          sessions={state.conversation.sessions}
+          chat={state.conversation.id}
+        />
       ) : (
         <TrustNotice workspace={state.workspace} />
       )}

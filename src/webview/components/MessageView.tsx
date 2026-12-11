@@ -284,10 +284,10 @@ function Footer({ m, busy, canReview, text, handOver }: { m: ChatMessage; busy: 
   const s = t().message;
   const a = s.actions;
   // Plans, reviews and summaries are about other work; plan tasks and the report keep their own brief.
-  const work = m.kind !== 'synthesis' && m.kind !== 'review' && m.kind !== 'plan';
+  const work = m.kind !== 'synthesis' && m.kind !== 'review' && m.kind !== 'plan' && !m.command;
   const redoable = work && m.kind !== 'task' && m.kind !== 'report';
 
-  if (m.status === 'error' || m.status === 'stopped') {
+  if ((m.status === 'error' || m.status === 'stopped') && !m.command) {
     // Mirrors the host: discussions stay with their author, other work goes to a colleague with quota left.
     const elsewhere = handOver && m.kind !== 'brainstorm' && m.kind !== 'debate' && m.kind !== 'fix';
     const retry = elsewhere ? a.retryElsewhere(AGENT_LABELS[m.agent!]) : a.retry;

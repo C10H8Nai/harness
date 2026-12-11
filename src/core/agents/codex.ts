@@ -2,7 +2,7 @@ import { open, readdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { t } from '../../i18n';
-import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, LimitWindow, RunOutcome, RunRequest, Usage } from '../types';
+import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, CompactOutcome, LimitWindow, NativeCommand, RunOutcome, RunRequest, Usage } from '../types';
 import { type Logger, nullLogger, resolveBinary, runJsonl, runText, truncate, tryParseJson } from '../proc';
 import { shortPath } from './claude';
 
@@ -54,8 +54,10 @@ export class CodexAdapter implements AgentAdapter {
     }
     args.push('-');
 
-    // Codex has no "append system prompt" flag: new threads get the brief inline.
-    const prompt = !req.sessionId && req.systemPrompt ? `${req.systemPrompt}\n\n---\n\n${req.prompt}` : req.prompt;
+    // Codex has no "append system prompt" flag: new threads get the brief inline. A skill is called by its `$name`,
+    // which Codex picks up anywhere in the prompt; `exec` would take a "/command" as plain text.
+    const task = req.native ? `$${req.native.name}${req.native.args ? ' ' + req.native.args : ''}` : req.prompt;
+    const prompt = !req.sessionId && req.systemPrompt ? `${req.systemPrompt}\n\n---\n\n${task}` : task;
 
     const state = new CodexStream(req.cwd, onEvent);
     try {
@@ -94,6 +96,99 @@ export class CodexAdapter implements AgentAdapter {
     const file = join(process.env.CODEX_HOME ?? join(homedir(), '.codex'), 'models_cache.json');
     return parseCodexModels(tryParseJson(await readFile(file, 'utf8').catch(() => '')));
   }
+
+  /** Compacting, which the app server offers per thread, and the skills it finds for this folder (no model call). */
+  async listCommands(cwd: string): Promise<NativeCommand[]> {
+    const path = await resolveBinary(this.binary());
+    if (!path) throw new Error(t().cli.notFound(this.binary()));
+    let reply: any;
+    await appServer(path, cwd, [{ id: 2, method: 'skills/list', params: { cwds: [cwd] } }], 30_000, undefined, (m) => {
+      if (m?.id !== 2) return false;
+      reply = m;
+      return true;
+    });
+    if (!reply) throw new Error(t().cli.noCommands('codex'));
+    if (reply.error) throw new Error(String(reply.error.message ?? reply.error));
+    return [{ name: 'compact', description: COMPACT_DESCRIPTION, kind: 'compact' }, ...parseCodexSkills(reply.result)];
+  }
+
+  /** `thread/compact/start` on the app server; done when the compaction item and its turn complete. */
+  async compact(req: { sessionId: string; cwd: string }, signal: AbortSignal): Promise<CompactOutcome> {
+    const path = (await resolveBinary(this.binary())) ?? this.binary();
+    const requests = [
+      { id: 2, method: 'thread/resume', params: { threadId: req.sessionId } },
+      { id: 3, method: 'thread/compact/start', params: { threadId: req.sessionId } },
+    ];
+    const seen: { compacted?: boolean; error?: string } = {};
+    let outcome: CompactOutcome | undefined;
+    const finished = await appServer(path, req.cwd, requests, 10 * 60_000, signal, (m) => {
+      outcome = readCodexCompaction(m, req.sessionId, seen);
+      return !!outcome;
+    });
+    if (outcome) return outcome;
+    if (signal.aborted) return { ok: false, error: t().cli.stopped };
+    return { ok: false, error: seen.error ?? (finished ? t().cli.notCompacted('codex') : t().cli.timedOut('codex')) };
+  }
+}
+
+const COMPACT_DESCRIPTION = 'Summarize the conversation so far to free up context';
+
+/** Enabled skills from `skills/list`; Codex calls them by `$name`. */
+export function parseCodexSkills(result: any): NativeCommand[] {
+  const out: NativeCommand[] = [];
+  const names = new Set<string>();
+  for (const entry of Array.isArray(result?.data) ? result.data : []) {
+    for (const s of Array.isArray(entry?.skills) ? entry.skills : []) {
+      if (typeof s?.name !== 'string' || !s.name || s.enabled === false || names.has(s.name)) continue;
+      names.add(s.name);
+      out.push({ name: s.name, description: String(s.interface?.shortDescription ?? s.shortDescription ?? s.description ?? ''), kind: 'prompt' });
+    }
+  }
+  return out;
+}
+
+/**
+ * One app-server message during a compaction; returns the outcome once there is one. The server answers the request
+ * at once and does the work in a turn: a `contextCompaction` item, then the turn's end with its status.
+ */
+export function readCodexCompaction(m: any, threadId: string, seen: { compacted?: boolean; error?: string }): CompactOutcome | undefined {
+  if ((m?.id === 2 || m?.id === 3) && m.error) return { ok: false, error: String(m.error.message ?? m.error) };
+  if (m?.method === 'error' && m.params?.error?.message) seen.error = String(m.params.error.message);
+  const p = m?.params;
+  if (p?.threadId !== threadId) return undefined;
+  if (m.method === 'item/completed' && p.item?.type === 'contextCompaction') seen.compacted = true;
+  if (m.method === 'turn/completed') {
+    const status = p.turn?.status;
+    if (status === 'completed' && seen.compacted) return { ok: true };
+    return { ok: false, error: String(p.turn?.error?.message ?? seen.error ?? status ?? t().cli.notCompacted('codex')) };
+  }
+  return undefined;
+}
+
+/**
+ * Sends requests to `codex app-server` in `cwd` until `done` says a message settles it, the time runs out or the
+ * signal aborts. Resolves true when `done` ended it.
+ */
+async function appServer(path: string, cwd: string, requests: object[], ms: number, signal: AbortSignal | undefined, done: (m: any) => boolean): Promise<boolean> {
+  const all = [{ id: 1, method: 'initialize', params: { clientInfo: { name: 'harness', version: '0.1.0' } } }, { method: 'initialized' }, ...requests];
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), ms);
+  const stop = () => ac.abort();
+  signal?.addEventListener('abort', stop);
+  let ended = false;
+  try {
+    // The server quits on EOF before answering, so stdin stays open until the reply arrives.
+    const stdin = all.map((r) => JSON.stringify({ jsonrpc: '2.0', ...r })).join('\n') + '\n';
+    await runJsonl(path, ['app-server'], { cwd, stdin, holdStdin: true, signal: ac.signal }, (line) => {
+      if (ended || !done(tryParseJson(line))) return;
+      ended = true;
+      ac.abort();
+    });
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
+  }
+  return ended;
 }
 
 export function parseCodexModels(cache: any): string[] {

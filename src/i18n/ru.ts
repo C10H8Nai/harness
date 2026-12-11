@@ -1,4 +1,4 @@
-import type { Strings } from './en';
+import { kTokens, type Strings } from './en';
 
 export const ru: Strings = {
   dateLocale: 'ru-RU',
@@ -86,6 +86,7 @@ export const ru: Strings = {
   openFile: 'Открыть файл',
 
   composer: {
+    commandsLabel: (agent) => `Команды ${agent}`,
     modes: {
       auto: { label: 'Авто', title: 'Роутер выбирает исполнителя, модель и effort. Крупную работу сам отдаёт всей команде' },
       team: { label: 'Команда', title: 'Лид составляет план и раздаёт задачи агентам по сильным сторонам, затем проверяет результат' },
@@ -230,6 +231,26 @@ export const ru: Strings = {
     sittingOut: (agents) => `Без лимита, пропускают: ${agents}.`,
   },
 
+  commands: {
+    loading: (agent) => `Читаю команды ${agent}…`,
+    failed: (agent, why) => `Не удалось прочитать команды ${agent} (${why}), ничего не отправлено.`,
+    unreadable: (agent, why) => `Не удалось прочитать команды ${agent}: ${why}`,
+    none: 'Нет команды или навыка с таким именем.',
+    unsupported: (agent) => `Собственные команды ${agent} из панели не запускаются, ничего не отправлено.`,
+    unknown: (agent, name) => `У ${agent} здесь нет /${name}, ничего не отправлено. Чтобы отправить как текст, начните с другого слова.`,
+    builtin: (agent, name) => `/${name} пока не запускается из панели: используйте его в ${agent} в терминале.`,
+    reset: (name) => `/${name} начнёт чат заново, поэтому здесь не предлагается.`,
+    busy: (agent) => `${agent} занят: запустите команду, когда он закончит ход.`,
+    routing: 'Команда ещё выбирает, кто возьмёт последнее сообщение: запустите команду после этого.',
+    pick: (agent) => `Выберите команду ${agent} в меню.`,
+    pickMember: 'Сначала назовите участника, например @Claude /compact. Чтобы отправить как текст, начните с другого слова.',
+    noArgs: (agent, name) => `/${name} у ${agent} ничего не принимает после себя: уберите лишний текст.`,
+    otherChat: 'Чат сменился до отправки команды, поэтому ничего не запущено.',
+    noSession: (agent) => `У ${agent} ещё нет сессии в этом чате: сначала напишите ему, потом сжимайте.`,
+    compacted: 'Контекст сжат.',
+    compactedTokens: (before, after) => `Контекст сжат: ${kTokens(before)} → ${kTokens(after)} токенов.`,
+  },
+
   reasons: {
     review: (author) => `ревью ответа ${author}`,
     fix: (reviewer) => `исправления по ревью ${reviewer}`,
@@ -349,6 +370,9 @@ export const ru: Strings = {
     agyNotInstalled: 'Antigravity CLI (agy) не установлен',
     stopped: 'остановлено',
     exited: (cli, code) => `${cli} завершился с кодом ${code}`,
+    noCommands: (cli) => `${cli} не прислал список команд`,
+    notCompacted: (cli) => `${cli} не подтвердил сжатие`,
+    timedOut: (cli) => `${cli} не ответил вовремя`,
     missingCwd: (dir) => `рабочая папка не найдена: ${dir}`,
     turnFailed: 'ход завершился ошибкой',
     codexError: 'ошибка codex',

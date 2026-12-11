@@ -17,6 +17,7 @@ import {
   type AgentStatus,
   type Conversation,
   type Exhaustion,
+  type NativeCommand,
   type Prefs,
   type ViewState,
 } from '../core/types';
@@ -28,7 +29,7 @@ import { TelegramService } from './telegram/service';
 
 const DEFAULT_PREFS: Prefs = { mode: 'auto', profile: 'balanced', autonomy: 'auto', autopilot: true };
 /** Messages that start CLI runs; ignored in Restricted Mode. */
-const RUNS_AGENTS = new Set<ToHost['type']>(['send', 'review', 'fix', 'rerun', 'debate', 'continueTeam']);
+const RUNS_AGENTS = new Set<ToHost['type']>(['send', 'nativeCommand', 'review', 'fix', 'rerun', 'debate', 'continueTeam']);
 /** Quotas go stale when the CLIs are also used outside Harness, so they are re-read now and then (no model calls). */
 const LIMITS_POLL_MS = 5 * 60_000;
 const LIMITS_MIN_GAP_MS = 60_000;
@@ -221,6 +222,21 @@ export class Controller implements vscode.Disposable {
           return this.scheduleEmit();
         }
         return this.orch.send(m.text, m.prefs);
+      case 'listCommands':
+        return this.postCommands(m.agent);
+      case 'nativeCommand': {
+        this.setPrefs(m.prefs);
+        // Typed in a chat that is no longer open here (e.g. switched from the phone): it goes nowhere.
+        if (m.chat !== this.orch.conversation.id) return void vscode.window.showWarningMessage(t().commands.otherChat);
+        // Not queued behind other work: the orchestrator refuses it while this member is busy. The list is read
+        // again now, so a command or skill removed since the menu opened is not sent as a prompt.
+        const lookup = () =>
+          this.commandsOf(m.agent).then(
+            (list) => ({ command: list.find((c) => c.name === m.name) }),
+            (e) => ({ error: e instanceof Error ? e.message : String(e) }),
+          );
+        return this.orch.nativeCommand(m.text, m.agent, m.name, m.args, lookup, m.prefs);
+      }
       case 'stop':
         this.queue = [];
         return this.orch.stop();
@@ -273,6 +289,21 @@ export class Controller implements vscode.Disposable {
     }
   }
 
+  /** A member's commands for the workspace folder, read from its CLI each time: skills come and go. */
+  private commandsOf(agent: AgentId): Promise<NativeCommand[]> {
+    const adapter = this.adapters[agent];
+    if (!adapter.listCommands) return Promise.reject(new Error(t().commands.unsupported(AGENT_LABELS[agent])));
+    return adapter.listCommands(this.cwd());
+  }
+
+  private async postCommands(agent: AgentId): Promise<void> {
+    const msg: ToWebview = await this.commandsOf(agent).then(
+      (commands) => ({ type: 'commands', agent, commands }),
+      (e) => ({ type: 'commands', agent, error: e instanceof Error ? e.message : String(e) }),
+    );
+    for (const w of this.webviews) void w.postMessage(msg);
+  }
+
   private scheduleEmit(): void {
     this.updateStatusItem();
     if (this.emitTimer) return;
@@ -303,6 +334,7 @@ export class Controller implements vscode.Disposable {
         limits: this.limits[id],
         busy: busy.has(id),
         models: this.modelChoices(id),
+        commands: !!this.adapters[id].listCommands,
       })),
       running: this.orch.running,
       queue: this.queue.map((q) => q.text),
