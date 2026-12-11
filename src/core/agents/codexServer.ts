@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { t } from '../../i18n';
 import type { AgentEvent, Autonomy, RunOutcome, RunRequest, Usage } from '../types';
-import { type Logger, nullLogger, truncate, tryParseJson } from '../proc';
+import { type Logger, launcher, nullLogger, truncate, tryParseJson } from '../proc';
 import { shortPath } from './claude';
 
 /** An error reply from the app server, or (code `GONE`) no reply: the server went away, was closed or kept silent. */
@@ -126,7 +126,9 @@ export class CodexServer {
     const cmd = await this.binary();
     this.log.info(`$ ${cmd} app-server`);
     this.stderr = '';
-    const child = spawn(cmd, ['app-server'], {
+    // npm's .cmd shims can't be spawned directly on Windows: start the script they run with node instead.
+    const start = launcher(cmd);
+    const child = spawn(start.file, [...start.args, 'app-server'], {
       cwd: homedir(),
       env: process.env,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -180,7 +182,8 @@ export class CodexServer {
       if (child.exitCode !== null) return;
       try {
         if (process.platform !== 'win32') process.kill(-child.pid!, 'SIGKILL');
-        else child.kill();
+        // Windows has no process groups to signal and child.kill ends node alone: taskkill ends the tree.
+        else spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill());
       } catch {
         /* already gone */
       }
@@ -387,8 +390,11 @@ class CodexTurn implements ThreadListener {
       }
       case 'error': {
         const message = String(p.error?.message ?? t().cli.codexError);
-        if (p.willRetry) this.lastRetry = message;
-        else this.failure = message;
+        if (p.willRetry) {
+          this.lastRetry = message;
+          const retry = /(\d+\/\d+)/.exec(message);
+          this.emit({ kind: 'reconnecting', message: retry && /model is at capacity/i.test(message) ? t().cli.capacityRetry(retry[1]) : message });
+        } else this.failure = message;
         return;
       }
       case 'turn/completed': {

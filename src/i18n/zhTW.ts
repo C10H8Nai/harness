@@ -529,6 +529,7 @@ export const zhTW: Strings = {
     denied: (actions) => `沒有權限執行：${actions}。請改用「可編輯」模式`,
     emptyReply: '回覆是空的',
     noAnswer: (cli) => `${cli} 執行結束但沒有回答`,
+    noReply: (cli, what) => `${cli} 沒有回應 ${what}`,
     items: (n) => `${n} 個項目`,
     inPath: (pattern, path) => `在 ${path} 中的 ${pattern}`,
     idleTimeout: (s) => `${s} 秒沒有任何輸出，已停止`,

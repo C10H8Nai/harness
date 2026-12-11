@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { CodexAdapter } from '../core/agents/codex';
 import type { AgentEvent } from '../core/types';
+import { fakeCli } from './helpers';
 
 const reconnect = { type: 'error', message: 'Reconnecting... 2/5 (Selected model is at capacity. Please try a different model.)' };
 const answer = { type: 'item.completed', item: { type: 'agent_message', id: 'answer', text: 'Recovered answer' } };
@@ -13,13 +14,17 @@ const completed = { type: 'turn.completed', usage: { input_tokens: 30, output_to
 async function replay(t: TestContext, records: object[], exitCode = 0) {
   const cwd = mkdtempSync(join(tmpdir(), 'harness-codex-reconnect-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  // 用 Node 執行測試目錄內的 exec 腳本，在 Windows 和 Linux 都能重播 CLI 輸出。
-  const jsonl = records.map((record) => JSON.stringify(record)).join('\n');
-  writeFileSync(join(cwd, 'exec'), `console.log(${JSON.stringify(jsonl)}); process.exitCode = ${exitCode};`);
+  // The records as a recorded `codex exec` run, which the app-server stand-in plays as one turn (P01S04C07); a run
+  // that never ends its turn quits the server with this exit code.
+  const fixture = join(cwd, 'turn.jsonl');
+  writeFileSync(fixture, records.map((record) => JSON.stringify(record)).join('\n'));
+  writeFileSync(join(cwd, 'turn.exit'), String(exitCode));
+  const bin = fakeCli(fixture);
   const events: AgentEvent[] = [];
-  const outcome = await new CodexAdapter(() => process.execPath).run(
+  const outcome = await new CodexAdapter(() => bin).run(
     { cwd, prompt: 'test', autonomy: 'readonly', ephemeral: true },
-    (event) => events.push(event),
+    // The thread ID comes first on the app server; these tests look at what follows it.
+    (event) => event.kind !== 'session' && events.push(event),
     new AbortController().signal,
   );
   return { outcome, events };

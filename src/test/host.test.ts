@@ -1044,7 +1044,28 @@ process.stdin.on('end', () => handle(buf));
     codex,
     `if (args[0] === '--version') { console.log('9.9.9-fake'); process.exit(0); }
 if (args[0] === 'app-server') {
+  const threads = new Map();
   require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+    const m = JSON.parse(line);
+    const p = m.params || {};
+    if (m.method === 'initialize') return say({ id: m.id, result: {} });
+    // Turns: logged like the exec runs before them (resume, sandbox, the prompt's last line).
+    if (m.method === 'thread/start' || m.method === 'thread/resume') {
+      const tid = m.method === 'thread/resume' ? p.threadId : ${next('codex-n', 'codex-t')};
+      threads.set(tid, m.method === 'thread/resume');
+      return say({ id: m.id, result: { thread: { id: tid } } });
+    }
+    if (m.method === 'turn/start') {
+      const tid = p.threadId;
+      const sandbox = { readOnly: 'read-only', workspaceWrite: 'workspace-write', dangerFullAccess: 'danger-full-access' }[p.sandboxPolicy.type];
+      const lines = p.input.map((x) => x.text).join('\\n').replace(/\\n+$/, '').split('\\n');
+      fs.appendFileSync(${JSON.stringify(log)}, 'codex exec ' + (threads.get(tid) ? 'resume ' + tid + ' ' : '') + '-c sandbox_mode="' + sandbox + '"\\t' + lines[lines.length - 1] + '\\n');
+      say({ id: m.id, result: { turn: { id: 'u-' + tid, status: 'inProgress' } } });
+      say({ method: 'item/completed', params: { threadId: tid, turnId: 'u-' + tid, item: { type: 'agentMessage', id: 'm', text: 'OK ' + tid } } });
+      const u = { inputTokens: 1, cachedInputTokens: 0, outputTokens: 1 };
+      say({ method: 'thread/tokenUsage/updated', params: { threadId: tid, turnId: 'u-' + tid, tokenUsage: { total: u, last: u } } });
+      return say({ method: 'turn/completed', params: { threadId: tid, turn: { id: 'u-' + tid, status: 'completed', error: null } } });
+    }
     if (line.includes('"account/rateLimits/read"')) process.exit(0);
     if (line.includes('"skills/list"')) say({ id: 2, result: { data: [{ cwd: 'p', errors: [], skills: [{ name: 'agents-echo', description: 'Echo', enabled: true }, { name: 'off', description: 'x', enabled: false }] }] } });
     if (line.includes('"thread/compact/start"')) {
