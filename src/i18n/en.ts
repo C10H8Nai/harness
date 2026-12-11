@@ -542,6 +542,7 @@ export const en = {
     denied: (actions: string) => `No permission for: ${actions}. Try the “Edits” mode`,
     emptyReply: 'empty reply',
     noAnswer: (cli: string) => `${cli} ended the run without an answer`,
+    noReply: (cli: string, what: string) => `${cli} did not answer ${what}`,
     items: (n: number) => `${n} items`,
     inPath: (pattern: string, path: string) => `${pattern} in ${path}`,
     idleTimeout: (s: number) => `no output for ${s} s, so it was stopped`,

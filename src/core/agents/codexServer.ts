@@ -1,0 +1,488 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { homedir } from 'node:os';
+import { createInterface } from 'node:readline';
+import { t } from '../../i18n';
+import type { AgentEvent, Autonomy, RunOutcome, RunRequest, Usage } from '../types';
+import { type Logger, nullLogger, truncate, tryParseJson } from '../proc';
+import { shortPath } from './claude';
+
+/** An error reply from the app server, or (code `GONE`) no reply: the server went away, was closed or kept silent. */
+export class CodexRpcError extends Error {
+  constructor(
+    readonly method: string,
+    readonly code: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** What a run listens to on its thread: the thread's notifications, and the server going away. */
+export interface ThreadListener {
+  notification(method: string, params: any): void;
+  /** `diagnostic`: the server's last stderr lines, if any; `exit`: how it ended. */
+  lost(diagnostic: string, exit: string): void;
+}
+
+const GONE = -32000;
+
+/**
+ * How the server says a thread to resume doesn't exist (codex 0.170.0: an unknown ID, and one that isn't an ID). Any
+ * other refusal, a locked database say, leaves the thread to resume later.
+ */
+const THREAD_GONE = /no rollout found|invalid session id/i;
+
+/** How long a stopped turn may take to report itself interrupted before the run lets go of it. */
+const STOP_GRACE_MS = 5000;
+
+/**
+ * One `codex app-server` (JSON-RPC 2.0 over stdio, one message per line), shared by the Codex runs in flight: replies
+ * pair with requests by ID and notifications go to the thread they name. The first run starts it and the last one to
+ * finish closes it, so one tab stopping never ends another tab's turn.
+ */
+export class CodexServer {
+  private child?: ChildProcess;
+  private ready?: Promise<void>;
+  private users = 0;
+  /** Runs among the users whose stop the server hasn't confirmed. */
+  private unconfirmed = 0;
+  private seq = 0;
+  private stderr = '';
+  private readonly pending = new Map<number, { method: string; resolve: (v: any) => void; reject: (e: Error) => void }>();
+  private readonly threads = new Map<string, Set<ThreadListener>>();
+
+  constructor(
+    private readonly binary: () => Promise<string>,
+    private readonly log: Logger = nullLogger,
+  ) {}
+
+  /** Joins the shared server, starting and initializing one when no run has it open. Released even if it fails. */
+  async acquire(): Promise<void> {
+    this.users++;
+    await (this.ready ??= this.start());
+  }
+
+  /** Leaves the server (`unconfirmed`: after a stop it never confirmed); the last run out closes it. */
+  release(unconfirmed = false): void {
+    this.users = Math.max(0, this.users - 1);
+    if (unconfirmed) this.unconfirmed = Math.max(0, this.unconfirmed - 1);
+    if (this.users === 0) this.shutdown();
+    else this.endIfOnlyUnconfirmed();
+  }
+
+  /**
+   * A run's stop went unconfirmed. Its turn may still be working, and only ending the server ends it for sure, so
+   * that waits until no other run needs the server; the run keeps waiting till then, so nothing shows it stopped early.
+   */
+  stopUnconfirmed(): void {
+    this.unconfirmed++;
+    this.endIfOnlyUnconfirmed();
+  }
+
+  private endIfOnlyUnconfirmed(): void {
+    if (this.users === 0 || this.users > this.unconfirmed) return;
+    this.log.info('codex app-server: a stop went unconfirmed and no other run needs the server; ending it');
+    this.shutdown(0);
+  }
+
+  /** Ends the server and whatever it still runs, whoever uses it (the extension is going away). */
+  dispose(): void {
+    this.users = 0;
+    this.unconfirmed = 0;
+    this.shutdown(0);
+  }
+
+  /** The process now serving runs, for tests and diagnostics. */
+  get pid(): number | undefined {
+    return this.child?.exitCode === null ? this.child.pid : undefined;
+  }
+
+  listen(threadId: string, listener: ThreadListener): () => void {
+    let set = this.threads.get(threadId);
+    if (!set) this.threads.set(threadId, (set = new Set()));
+    set.add(listener);
+    return () => {
+      set!.delete(listener);
+      if (!set!.size && this.threads.get(threadId) === set) this.threads.delete(threadId);
+    };
+  }
+
+  request<T = any>(method: string, params: unknown, timeoutMs?: number): Promise<T> {
+    const child = this.child;
+    if (!child || child.exitCode !== null || !child.stdin?.writable) return Promise.reject(new CodexRpcError(method, GONE, this.lostText(child?.exitCode ?? null)));
+    const id = ++this.seq;
+    return new Promise<T>((resolve, reject) => {
+      const timer = timeoutMs ? setTimeout(() => this.settle(id, new CodexRpcError(method, GONE, t().cli.noReply('codex app-server', method))), timeoutMs) : undefined;
+      this.pending.set(id, {
+        method,
+        resolve: (v) => (clearTimeout(timer), resolve(v)),
+        reject: (e) => (clearTimeout(timer), reject(e)),
+      });
+      this.send(child, { jsonrpc: '2.0', id, method, params });
+    });
+  }
+
+  private async start(): Promise<void> {
+    const cmd = await this.binary();
+    this.log.info(`$ ${cmd} app-server`);
+    this.stderr = '';
+    const child = spawn(cmd, ['app-server'], {
+      cwd: homedir(),
+      env: process.env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      // Its own process group, so ending it ends the commands its turns started too.
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+    });
+    this.child = child;
+    const gone = (code: number | null, extra = '') => {
+      if (this.child !== child) return;
+      this.stderr += extra;
+      if (this.stderr.trim()) this.log.info(`[codex app-server stderr] ${this.stderr.trim().slice(-2000)}`);
+      const reason = this.lostText(code);
+      const diagnostic = this.tail();
+      this.child = undefined;
+      this.ready = undefined;
+      for (const id of [...this.pending.keys()]) this.settle(id, new CodexRpcError(this.pending.get(id)!.method, GONE, reason));
+      for (const set of [...this.threads.values()]) for (const l of [...set]) l.lost(diagnostic, t().cli.exited('codex', code));
+    };
+    child.on('error', (err) => gone(null, `\n${err.message}`));
+    child.on('close', (code) => gone(code));
+    child.stderr!.on('data', (d: Buffer) => {
+      if (this.child === child) this.stderr = (this.stderr + d.toString()).slice(-20_000);
+    });
+    child.stdin!.on('error', () => {});
+    createInterface({ input: child.stdout! }).on('line', (line) => {
+      if (!line.trim() || this.child !== child) return;
+      let msg: any;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        this.log.info(`codex app-server: not JSON: ${line.slice(0, 200)}`);
+        return;
+      }
+      this.dispatch(child, msg);
+    });
+    await this.request('initialize', { clientInfo: { name: 'harness', version: '0.1.0' } }, 30_000);
+    this.send(child, { jsonrpc: '2.0', method: 'initialized' });
+  }
+
+  /** Closes stdin (the server quits on EOF) and ends the process tree if it lingers. */
+  private shutdown(graceMs = 3000): void {
+    const child = this.child;
+    this.child = undefined;
+    this.ready = undefined;
+    for (const id of [...this.pending.keys()]) this.settle(id, new CodexRpcError(this.pending.get(id)!.method, GONE, t().cli.stopped));
+    for (const set of [...this.threads.values()]) for (const l of [...set]) l.lost('', t().cli.stopped);
+    if (!child || child.exitCode !== null || child.pid === undefined) return;
+    child.stdin!.end();
+    const kill = () => {
+      if (child.exitCode !== null) return;
+      try {
+        if (process.platform !== 'win32') process.kill(-child.pid!, 'SIGKILL');
+        else child.kill();
+      } catch {
+        /* already gone */
+      }
+    };
+    if (graceMs) setTimeout(kill, graceMs).unref();
+    else kill();
+  }
+
+  private settle(id: number, error: Error): void {
+    const p = this.pending.get(id);
+    if (!p) return;
+    this.pending.delete(id);
+    p.reject(error);
+  }
+
+  private send(child: ChildProcess, packet: object): void {
+    child.stdin!.write(`${JSON.stringify(packet)}\n`);
+  }
+
+  private dispatch(child: ChildProcess, msg: any): void {
+    if (msg.id !== undefined && msg.id !== null && !msg.method) {
+      const p = this.pending.get(msg.id);
+      if (!p) return;
+      this.pending.delete(msg.id);
+      if (msg.error) p.reject(new CodexRpcError(p.method, msg.error.code ?? -32603, String(msg.error.message ?? 'error')));
+      else p.resolve(msg.result);
+      return;
+    }
+    if (!msg.method) return;
+    if (msg.id !== undefined && msg.id !== null) {
+      // Harness runs every turn with approval "never", so a request here is unexpected: refuse it rather than let a
+      // command or an edit through unseen.
+      const approval = /requestApproval$/.test(msg.method);
+      this.log.info(`codex app-server asked ${msg.method}; ${approval ? 'declined' : 'refused'}`);
+      this.send(child, approval ? { jsonrpc: '2.0', id: msg.id, result: { decision: 'decline' } } : { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'not supported by Harness' } });
+      return;
+    }
+    const threadId = msg.params?.threadId;
+    if (typeof threadId !== 'string') return;
+    for (const l of [...(this.threads.get(threadId) ?? [])]) {
+      try {
+        l.notification(msg.method, msg.params);
+      } catch (e) {
+        this.log.error(`codex app-server: ${msg.method} handler failed: ${String(e)}`);
+      }
+    }
+  }
+
+  private lostText(code: number | null): string {
+    return this.tail() || t().cli.exited('codex', code);
+  }
+
+  private tail(): string {
+    return this.stderr
+      .trim()
+      .split('\n')
+      .filter((l) => l.trim())
+      .slice(-3)
+      .join('\n');
+  }
+}
+
+/** The sandbox a Harness autonomy level runs with: the same as `codex exec` was given. */
+export function sandboxFor(autonomy: Autonomy): { mode: string; policy: object } {
+  if (autonomy === 'readonly') return { mode: 'read-only', policy: { type: 'readOnly', networkAccess: false } };
+  if (autonomy === 'auto') {
+    return { mode: 'workspace-write', policy: { type: 'workspaceWrite', writableRoots: [], networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false } };
+  }
+  return { mode: 'danger-full-access', policy: { type: 'dangerFullAccess' } };
+}
+
+/**
+ * One turn on the app server: resumes the request's thread (or starts one), starts a turn with this request's model,
+ * effort, folder, sandbox and schema, and turns the thread's notifications into Harness events until the turn ends.
+ * Approval is always "never", as with `codex exec`: nothing escalates, and nothing waits on a person.
+ */
+export async function runCodexTurn(server: CodexServer, req: RunRequest, autonomy: Autonomy, prompt: string, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
+  if (signal.aborted) return { ok: false, text: '', sessionId: req.sessionId, error: t().cli.stopped, sessionLost: false };
+  const turn = new CodexTurn(req.cwd, onEvent);
+  let threadId = req.sessionId;
+  let unlisten = () => {};
+  let interrupted = false;
+  let unconfirmed = false;
+  // Only this run's own turn, once it has an ID; a stop before that reaches it when the ID comes.
+  const interrupt = () => {
+    if (interrupted || !threadId || !turn.turnId) return;
+    interrupted = true;
+    server.request('turn/interrupt', { threadId, turnId: turn.turnId }).catch(() => {});
+  };
+  const onAbort = () => {
+    turn.stopping = true;
+    interrupt();
+    setTimeout(() => {
+      if (turn.over || unconfirmed) return;
+      unconfirmed = true;
+      server.stopUnconfirmed();
+    }, STOP_GRACE_MS).unref();
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    await server.acquire();
+  } catch (e) {
+    signal.removeEventListener('abort', onAbort);
+    turn.over = true;
+    server.release(unconfirmed);
+    return turn.stopping ? turn.outcome(threadId) : { ok: false, text: '', sessionId: threadId, error: String((e as Error).message ?? e), sessionLost: false };
+  }
+  try {
+    const sandbox = sandboxFor(autonomy);
+    const thread = { model: req.model ?? null, cwd: req.cwd, approvalPolicy: 'never', sandbox: sandbox.mode };
+    if (threadId) {
+      // Listen first: a resumed thread reports its running token count, which this turn's usage counts from.
+      unlisten = server.listen(threadId, turn);
+      try {
+        await server.request('thread/resume', { threadId, ...thread, excludeTurns: true });
+      } catch (e) {
+        // Only the server saying the thread doesn't exist lets the orchestrator start a new one; anything else (a
+        // locked database, the server dying, a stop) keeps it, with the reason shown.
+        if (e instanceof CodexRpcError && e.code !== GONE && THREAD_GONE.test(e.message)) turn.lostThread = true;
+        throw e;
+      }
+    } else {
+      const started = await server.request('thread/start', { ...thread, ...(req.ephemeral && { ephemeral: true }) });
+      threadId = String(started.thread.id);
+      unlisten = server.listen(threadId, turn);
+      onEvent({ kind: 'session', id: threadId });
+    }
+    if (signal.aborted) return turn.outcome(threadId);
+    const reply = await server.request('turn/start', {
+      threadId,
+      input: [{ type: 'text', text: prompt, text_elements: [] }],
+      cwd: req.cwd,
+      approvalPolicy: 'never',
+      sandboxPolicy: sandbox.policy,
+      ...(req.model && { model: req.model }),
+      ...(req.effort && { effort: req.effort }),
+      ...(req.jsonSchema && { outputSchema: req.jsonSchema }),
+    });
+    turn.turnId ??= String(reply.turn.id);
+    if (turn.stopping) interrupt();
+    await turn.ended;
+    return turn.outcome(threadId, req.jsonSchema !== undefined);
+  } catch (e) {
+    if (!turn.failure && !turn.stopping) turn.failure = String((e as Error).message ?? e);
+    return turn.outcome(threadId);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    turn.over = true;
+    unlisten();
+    server.release(unconfirmed);
+  }
+}
+
+/** The events of one turn, by the thread's notifications; ended by its `turn/completed`, a stop or the server going. */
+class CodexTurn implements ThreadListener {
+  turnId?: string;
+  stopping = false;
+  /** The run is done with this turn. */
+  over = false;
+  failure?: string;
+  /** The server said the thread to resume doesn't exist. */
+  lostThread = false;
+  text = '';
+  readonly ended: Promise<void>;
+  private end!: () => void;
+  private status?: string;
+  private usage?: Usage;
+  private lastMessage = '';
+  private lastRetry?: string;
+  /** The thread's running token totals as last reported, which this turn's usage is measured from. */
+  private totals?: { input: number; cached: number; output: number };
+  private readonly said = new Map<string, string>();
+  private readonly startedTools = new Set<string>();
+  private plan?: string;
+
+  constructor(
+    private readonly cwd: string,
+    private readonly emit: (e: AgentEvent) => void,
+  ) {
+    this.ended = new Promise((resolve) => (this.end = resolve));
+  }
+
+  lost(diagnostic: string, exit: string): void {
+    if (this.status) return;
+    this.failure ??= diagnostic || this.lastRetry || exit;
+    this.end();
+  }
+
+  notification(method: string, p: any): void {
+    // Before this turn has an ID, only its start and the thread's running totals can be told apart from another turn.
+    if (method === 'turn/started' && !this.turnId) this.turnId = String(p.turn?.id ?? '') || undefined;
+    if (method === 'thread/tokenUsage/updated') return this.tokens(p);
+    if (!this.turnId || (p.turnId ?? p.turn?.id) !== this.turnId) return;
+    switch (method) {
+      case 'item/agentMessage/delta':
+        return this.say(String(p.itemId ?? ''), String(p.delta ?? ''), false);
+      case 'item/started':
+      case 'item/completed':
+        return this.item(p.item ?? {}, method === 'item/completed');
+      case 'turn/plan/updated': {
+        const steps = Array.isArray(p.plan) ? p.plan.length : 0;
+        if (!this.plan) this.tool((this.plan = `plan:${this.turnId}`), 'Plan', t().cli.items(steps));
+        return;
+      }
+      case 'error': {
+        const message = String(p.error?.message ?? t().cli.codexError);
+        if (p.willRetry) this.lastRetry = message;
+        else this.failure = message;
+        return;
+      }
+      case 'turn/completed': {
+        const turn = p.turn ?? {};
+        this.status = String(turn.status ?? 'failed');
+        if (this.status === 'failed') this.failure = String(turn.error?.message ?? this.failure ?? t().cli.turnFailed);
+        if (this.plan) this.emit({ kind: 'tool_done', id: this.plan, ok: true });
+        if (this.usage) this.emit({ kind: 'usage', usage: this.usage });
+        this.end();
+        return;
+      }
+    }
+  }
+
+  outcome(sessionId: string | undefined, structured = false): RunOutcome {
+    const base = { text: this.text, sessionId, usage: this.usage, sessionLost: this.lostThread };
+    if (this.stopping && this.status !== 'completed') return { ...base, ok: false, error: t().cli.stopped };
+    if (this.status === 'completed' && !this.failure) {
+      return { ...base, ok: true, ...(structured && { structured: tryParseJson(this.lastMessage.trim()) }) };
+    }
+    if (this.status === 'interrupted') return { ...base, ok: false, error: String(this.failure ?? t().cli.stopped) };
+    return { ...base, ok: false, error: this.failure ?? this.lastRetry ?? t().cli.turnFailed };
+  }
+
+  /**
+   * A thread's token totals: those reported before this turn are where it starts from (a resumed thread reports its
+   * old totals), and each one in it adds what grew since. A repeat of the same totals adds nothing.
+   */
+  private tokens(p: any): void {
+    const total = p.tokenUsage?.total;
+    if (!total) return;
+    const now = { input: total.inputTokens ?? 0, cached: total.cachedInputTokens ?? 0, output: total.outputTokens ?? 0 };
+    if (this.turnId && p.turnId === this.turnId) {
+      const last = p.tokenUsage.last ?? {};
+      const grew = this.totals
+        ? { input: now.input - this.totals.input, cached: now.cached - this.totals.cached, output: now.output - this.totals.output }
+        : { input: last.inputTokens ?? 0, cached: last.cachedInputTokens ?? 0, output: last.outputTokens ?? 0 };
+      const u = this.usage ?? { input: 0, output: 0, cached: 0 };
+      this.usage = { input: u.input + Math.max(0, grew.input), output: u.output + Math.max(0, grew.output), cached: (u.cached ?? 0) + Math.max(0, grew.cached) };
+    }
+    this.totals = now;
+  }
+
+  private say(id: string, delta: string, whole: boolean): void {
+    const prev = this.said.get(id);
+    if (prev === undefined) {
+      if (!delta) return;
+      const newBlock = this.text.length > 0;
+      this.text += (newBlock ? '\n\n' : '') + delta;
+      this.said.set(id, delta);
+      this.emit({ kind: 'text', delta, newBlock });
+      return;
+    }
+    // The completed item carries the whole message: only what the deltas haven't shown yet is new.
+    const more = whole ? (delta.startsWith(prev) ? delta.slice(prev.length) : '') : delta;
+    if (!more) return;
+    this.text += more;
+    this.said.set(id, prev + more);
+    this.emit({ kind: 'text', delta: more });
+  }
+
+  private item(item: any, completed: boolean): void {
+    const id = String(item.id ?? '');
+    switch (item.type) {
+      case 'agentMessage':
+        if (completed) {
+          this.say(id, String(item.text ?? ''), true);
+          this.lastMessage = String(item.text ?? '');
+        }
+        break;
+      case 'commandExecution':
+        this.tool(id, 'Shell', truncate(String(item.command ?? ''), 140));
+        if (completed) this.emit({ kind: 'tool_done', id, ok: item.exitCode === 0 || item.status === 'completed' });
+        break;
+      case 'fileChange': {
+        const paths = (Array.isArray(item.changes) ? item.changes : []).map((c: any) => shortPath(String(c.path ?? ''), this.cwd));
+        this.tool(id, 'Edit', truncate(paths.join(', '), 140));
+        if (completed) this.emit({ kind: 'tool_done', id, ok: item.status === 'completed' });
+        break;
+      }
+      case 'mcpToolCall':
+        this.tool(id, `${item.server ?? 'mcp'}.${item.tool ?? ''}`);
+        if (completed) this.emit({ kind: 'tool_done', id, ok: item.status !== 'failed' });
+        break;
+      case 'webSearch':
+        this.tool(id, 'WebSearch', truncate(String(item.query ?? ''), 140));
+        if (completed) this.emit({ kind: 'tool_done', id, ok: true });
+        break;
+    }
+  }
+
+  private tool(id: string, name: string, detail?: string): void {
+    if (this.startedTools.has(id)) return;
+    this.startedTools.add(id);
+    this.emit({ kind: 'tool', id, name, detail });
+  }
+}

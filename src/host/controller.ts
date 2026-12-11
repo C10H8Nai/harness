@@ -1200,6 +1200,8 @@ export class Controller implements vscode.Disposable {
     return (this.closing ??= (async () => {
       const last = this.target.kind === 'panel' && !this.target.panel ? this.target : this.sidebar;
       await Promise.all([...this.sessions].map((s) => s.shutdown()));
+      // Then the processes adapters keep between runs (Codex's app server), with no run left to need them.
+      for (const adapter of Object.values(this.adapters)) adapter.dispose?.();
       await this.store.setLast(keptChat(last.orch.conversation) ? last.orch.conversation.id : undefined);
     })());
   }

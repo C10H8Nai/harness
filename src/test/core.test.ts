@@ -844,6 +844,313 @@ test('codex adapter: replays a recorded stream', async () => {
   assert.ok(out.usage && out.usage.input > 0);
 });
 
+type CodexStep =
+  | { say: string }
+  | { tool: string; exit?: number }
+  | { usage: [number, number, number] }
+  | { retry: string }
+  | { waitInterrupt: true }
+  | { hang: true }
+  | { hold: string }
+  | { exit: number; quiet?: boolean }
+  | { done: true };
+
+/**
+ * A stand-in for `codex app-server`: plays the script whose key the prompt contains on each turn/start (several
+ * threads at once, as tabs share one server), knows `threads` (made earlier, e.g. by `codex exec`) with their token
+ * totals, refuses to resume the threads in `refuse` with the given message, and logs every message it receives, with
+ * its pid at start. A `hang` step never ends, interrupted or not.
+ */
+function fakeCodex(o: {
+  scripts: Record<string, CodexStep[]>;
+  threads?: Record<string, [number, number, number]>;
+  refuse?: Record<string, string>;
+  delay?: Record<string, number>;
+}): {
+  bin: string;
+  dir: string;
+  log: () => any[];
+} {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-codex-'));
+  const bin = join(dir, 'cli');
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env node
+const fs = require('node:fs'), path = require('node:path');
+const o = ${JSON.stringify({ ...o, dir })};
+const log = (x) => fs.appendFileSync(path.join(o.dir, 'log.jsonl'), JSON.stringify(x) + '\\n');
+if (process.argv[2] === '--version') { console.log('codex-cli 0.0.0'); process.exit(0); }
+log({ start: process.argv.slice(2), pid: process.pid });
+const out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n');
+const counter = (name) => { const f = path.join(o.dir, name); const n = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) + 1 : 1; fs.writeFileSync(f, String(n)); return n; };
+const tokens = ([i, c, x]) => ({ inputTokens: i, cachedInputTokens: c, outputTokens: x });
+const interrupted = new Set(), waiters = [];
+const wake = () => waiters.splice(0).forEach((f) => f());
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const later = (method, f) => setTimeout(f, (o.delay || {})[method] || 0);
+async function play(threadId, turnId, steps) {
+  const send = (method, params) => out({ method, params: { threadId, turnId, ...params } });
+  send('turn/started', { turn: { id: turnId, status: 'inProgress' } });
+  let k = 0;
+  for (const s of steps) {
+    const id = turnId + '-' + ++k;
+    if (s.say) {
+      send('item/agentMessage/delta', { itemId: id, delta: s.say.slice(0, 3) });
+      send('item/agentMessage/delta', { itemId: id, delta: s.say.slice(3) });
+      send('item/completed', { item: { type: 'agentMessage', id, text: s.say } });
+    } else if (s.tool) {
+      send('item/started', { item: { type: 'commandExecution', id, command: s.tool, status: 'inProgress' } });
+      send('item/completed', { item: { type: 'commandExecution', id, command: s.tool, exitCode: s.exit ?? 0, status: s.exit ? 'failed' : 'completed' } });
+    } else if (s.usage) send('thread/tokenUsage/updated', { tokenUsage: { total: tokens(s.usage), last: tokens(s.usage) } });
+    else if (s.retry) send('error', { error: { message: s.retry }, willRetry: true });
+    else if (s.waitInterrupt) {
+      while (!interrupted.has(turnId)) await new Promise((r) => waiters.push(r));
+      return send('turn/completed', { turn: { id: turnId, status: 'interrupted', error: null } });
+    } else if (s.hang) return new Promise(() => {});
+    else if (s.hold) { while (!fs.existsSync(s.hold)) await sleep(20); }
+    else if (s.exit !== undefined) return process.stderr.write(s.quiet ? '' : 'fake server crashed\\n', () => process.exit(s.exit));
+    else if (s.done) return send('turn/completed', { turn: { id: turnId, status: 'completed', error: null } });
+    await sleep(5);
+  }
+}
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  log(m);
+  const p = m.params || {};
+  if (m.method === 'initialize') return out({ id: m.id, result: { userAgent: 'fake' } });
+  if (m.method === 'thread/start') return later(m.method, () => out({ id: m.id, result: { thread: { id: 'T' + counter('threads') } } }));
+  if (m.method === 'thread/resume') {
+    const old = (o.threads || {})[p.threadId];
+    if ((o.refuse || {})[p.threadId]) return out({ id: m.id, error: { code: -32603, message: o.refuse[p.threadId] } });
+    if (!old) return out({ id: m.id, error: { code: -32600, message: 'no rollout found for thread id ' + p.threadId } });
+    out({ id: m.id, result: { thread: { id: p.threadId } } });
+    return out({ method: 'thread/tokenUsage/updated', params: { threadId: p.threadId, turnId: 'old', tokenUsage: { total: tokens(old), last: tokens(old) } } });
+  }
+  if (m.method === 'turn/start') {
+    const turnId = 'U' + counter('turns');
+    const text = p.input[0].text;
+    log({ turn: turnId, threadId: p.threadId, text });
+    return later(m.method, () => {
+      out({ id: m.id, result: { turn: { id: turnId, status: 'inProgress' } } });
+      play(p.threadId, turnId, o.scripts[Object.keys(o.scripts).find((key) => text.includes(key))]);
+    });
+  }
+  if (m.method === 'turn/interrupt') { interrupted.add(p.turnId); wake(); return out({ id: m.id, result: {} }); }
+  if (m.id !== undefined) out({ id: m.id, error: { code: -32601, message: 'unknown' } });
+}).on('close', () => process.exit(0));
+`,
+  );
+  chmodSync(bin, 0o755);
+  if (process.platform === 'win32') writeFileSync(`${bin}.cmd`, '@node "%~dp0cli" %*\r\n');
+  const log = () => (existsSync(join(dir, 'log.jsonl')) ? readFileSync(join(dir, 'log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+  return { bin, dir, log };
+}
+
+/** Whether the process is still there. */
+const running = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+async function eventually(check: () => boolean, what: string): Promise<void> {
+  for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(check(), what);
+}
+
+const streamedText = (events: AgentEvent[]) => events.flatMap((e) => (e.kind === 'text' ? [e.delta] : [])).join('');
+
+test('codex app server: a turn streams text and tools; each turn sets its permissions; an exec thread resumes', async () => {
+  const fake = fakeCodex({
+    scripts: {
+      first: [{ say: 'Hello there.' }, { tool: 'ls' }, { usage: [100, 20, 10] }, { done: true }],
+      again: [{ say: 'Again.' }, { usage: [1300, 1020, 15] }, { done: true }],
+      json: [{ say: '{"ok":true}' }, { done: true }],
+    },
+    // A thread an older Harness made with `codex exec`; resuming reports its running totals first.
+    threads: { 'EXEC-OLD': [1000, 1000, 5] },
+  });
+  const codex = new CodexAdapter(() => fake.bin);
+  const cwd = mkdtempSync(join(tmpdir(), 'harness-ws-'));
+  const signal = new AbortController().signal;
+  const events: AgentEvent[] = [];
+  const first = await codex.run({ prompt: 'first', cwd, autonomy: 'auto', model: 'gpt-x', effort: 'low', systemPrompt: 'BRIEF' }, (e) => events.push(e), signal);
+  assert.ok(first.ok, first.error);
+  assert.equal(first.text, 'Hello there.');
+  assert.deepEqual(events[0], { kind: 'session', id: 'T1' }, 'the thread is known before the turn starts');
+  assert.equal(streamedText(events), 'Hello there.', 'deltas once; the completed message adds nothing');
+  assert.ok(events.some((e) => e.kind === 'tool' && e.name === 'Shell' && e.detail === 'ls'));
+  assert.ok(events.some((e) => e.kind === 'tool_done' && e.ok));
+  assert.deepEqual(first.usage, { input: 100, output: 10, cached: 20 });
+  const find = (method: string, from = 0) => fake.log().slice(from).find((m) => m.method === method)?.params;
+  assert.deepEqual([find('thread/start').sandbox, find('thread/start').approvalPolicy, find('thread/start').cwd, find('thread/start').model], ['workspace-write', 'never', cwd, 'gpt-x']);
+  let turn = find('turn/start');
+  assert.deepEqual(turn.sandboxPolicy, { type: 'workspaceWrite', writableRoots: [], networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false });
+  assert.deepEqual([turn.approvalPolicy, turn.model, turn.effort, turn.cwd], ['never', 'gpt-x', 'low', cwd]);
+  assert.match(turn.input[0].text, /^BRIEF\n\n---\n\nfirst$/);
+
+  const mark = fake.log().length;
+  const again = await codex.run({ prompt: 'again', cwd, autonomy: 'readonly', sessionId: 'EXEC-OLD', systemPrompt: 'BRIEF' }, () => {}, signal);
+  assert.ok(again.ok, again.error);
+  assert.equal(again.sessionId, 'EXEC-OLD');
+  assert.deepEqual(again.usage, { input: 300, output: 10, cached: 20 }, 'only what this turn added to the thread');
+  assert.equal(find('thread/start', mark), undefined);
+  assert.deepEqual([find('thread/resume', mark).threadId, find('thread/resume', mark).sandbox, find('thread/resume', mark).approvalPolicy], ['EXEC-OLD', 'read-only', 'never']);
+  turn = find('turn/start', mark);
+  assert.deepEqual(turn.sandboxPolicy, { type: 'readOnly', networkAccess: false });
+  assert.equal(turn.input[0].text, 'again', 'a resumed thread has the brief already');
+
+  const json = await codex.run({ prompt: 'json', cwd, autonomy: 'full', sessionId: 'EXEC-OLD', jsonSchema: { type: 'object' } }, () => {}, signal);
+  assert.deepEqual(json.structured, { ok: true });
+  turn = fake.log().filter((m) => m.method === 'turn/start').at(-1).params;
+  assert.deepEqual([turn.sandboxPolicy, turn.outputSchema], [{ type: 'dangerFullAccess' }, { type: 'object' }]);
+  const pids = fake.log().flatMap((m) => (m.pid ? [m.pid] : []));
+  assert.equal(pids.length, 3, 'one server per run when runs take turns');
+  await eventually(() => !pids.some(running), 'no app server is left running');
+});
+
+test('codex app server: two tabs share one server; stopping A interrupts only its turn and B finishes', async () => {
+  const hold = join(mkdtempSync(join(tmpdir(), 'harness-hold-')), 'release-b');
+  const fake = fakeCodex({
+    scripts: {
+      A: [{ say: 'A working.' }, { usage: [50, 0, 5] }, { waitInterrupt: true }],
+      B: [{ say: 'B part one.' }, { usage: [70, 0, 7] }, { hold }, { say: 'B done.' }, { usage: [90, 0, 9] }, { done: true }],
+    },
+  });
+  const codex = new CodexAdapter(() => fake.bin);
+  const cwd = mkdtempSync(join(tmpdir(), 'harness-ws-'));
+  const stopA = new AbortController();
+  const [a, b]: AgentEvent[][] = [[], []];
+  const runA = codex.run({ prompt: 'A', cwd, autonomy: 'auto' }, (e) => a.push(e), stopA.signal);
+  let bDone = false;
+  const runB = codex.run({ prompt: 'B', cwd, autonomy: 'auto' }, (e) => b.push(e), new AbortController().signal).finally(() => (bDone = true));
+  await eventually(() => streamedText(a) === 'A working.' && streamedText(b) === 'B part one.', 'both tabs are working');
+  stopA.abort();
+  const outA = await runA;
+  assert.equal(outA.ok, false);
+  assert.equal(outA.error, t().cli.stopped);
+  assert.equal(outA.text, 'A working.');
+  assert.deepEqual(outA.usage, { input: 50, output: 5, cached: 0 });
+  const turnA = fake.log().find((m) => m.text === 'A');
+  assert.equal(turnA.threadId, (a.find((e) => e.kind === 'session') as { id: string }).id);
+  assert.deepEqual(
+    fake.log().flatMap((m) => (m.method === 'turn/interrupt' ? [m.params] : [])),
+    [{ threadId: turnA.threadId, turnId: turnA.turn }],
+    "one interrupt, for A's own turn",
+  );
+  assert.equal(bDone, false, 'B still works');
+  writeFileSync(hold, '');
+  const outB = await runB;
+  assert.ok(outB.ok, outB.error);
+  assert.equal(outB.text, 'B part one.\n\nB done.');
+  assert.deepEqual(outB.usage, { input: 90, output: 9, cached: 0 }, "B's usage is its own thread's");
+  const pids = fake.log().flatMap((m) => (m.pid ? [m.pid] : []));
+  assert.equal(pids.length, 1, 'one server for both tabs');
+  await eventually(() => !running(pids[0]), 'the server ends with the last run');
+});
+
+test('codex app server: a reconnect is not a failure; a server lost mid-turn fails the turn once and keeps the thread', async () => {
+  const fake = fakeCodex({
+    scripts: {
+      flaky: [{ retry: 'Reconnecting... 1/5' }, { say: 'Recovered.' }, { done: true }],
+      crash: [{ say: 'Half' }, { exit: 3 }],
+      quiet: [{ retry: 'Reconnecting... 2/5 (stream disconnected)' }, { exit: 1, quiet: true }],
+    },
+    refuse: { LOCKED: 'failed to load rollout: database is locked' },
+  });
+  const codex = new CodexAdapter(() => fake.bin);
+  const cwd = mkdtempSync(join(tmpdir(), 'harness-ws-'));
+  const signal = new AbortController().signal;
+  const flaky = await codex.run({ prompt: 'flaky', cwd, autonomy: 'auto' }, () => {}, signal);
+  assert.ok(flaky.ok, flaky.error);
+  assert.equal(flaky.text, 'Recovered.');
+  const crash = await codex.run({ prompt: 'crash', cwd, autonomy: 'auto' }, () => {}, signal);
+  assert.equal(crash.ok, false);
+  assert.equal(crash.text, 'Half');
+  assert.match(crash.error ?? '', /fake server crashed/);
+  assert.ok(crash.sessionId);
+  assert.equal(crash.sessionLost, false, 'the thread is still there to resume');
+  assert.equal(fake.log().filter((m) => m.method === 'turn/start' && m.params.input[0].text === 'crash').length, 1, 'not run again');
+  const quiet = await codex.run({ prompt: 'quiet', cwd, autonomy: 'auto' }, () => {}, signal);
+  assert.equal(quiet.error, 'Reconnecting... 2/5 (stream disconnected)', 'with nothing on stderr, the last retry says what happened');
+  const gone = await codex.run({ prompt: 'flaky', cwd, autonomy: 'auto', sessionId: 'GONE' }, () => {}, signal);
+  assert.equal(gone.ok, false);
+  assert.equal(gone.sessionLost, true, 'no such thread: the orchestrator starts a new one');
+  assert.match(gone.error ?? '', /no rollout found/);
+  const starts = fake.log().filter((m) => m.method === 'thread/start').length;
+  const locked = await codex.run({ prompt: 'flaky', cwd, autonomy: 'auto', sessionId: 'LOCKED' }, () => {}, signal);
+  assert.equal(locked.ok, false);
+  assert.equal(locked.sessionLost, false, 'a thread it could not open now is still the one to resume');
+  assert.equal(locked.sessionId, 'LOCKED');
+  assert.match(locked.error ?? '', /database is locked/);
+  assert.equal(fake.log().filter((m) => m.method === 'thread/start').length, starts, 'no new thread');
+});
+
+test('codex app server: a stop the server never confirms keeps the run until the server ends, after the other tab finishes', async () => {
+  const hold = join(mkdtempSync(join(tmpdir(), 'harness-hold-')), 'release-b');
+  const fake = fakeCodex({
+    scripts: { A: [{ say: 'A working.' }, { hang: true }], B: [{ say: 'B part one.' }, { hold }, { say: 'B done.' }, { done: true }] },
+  });
+  const codex = new CodexAdapter(() => fake.bin);
+  const cwd = mkdtempSync(join(tmpdir(), 'harness-ws-'));
+  const stopA = new AbortController();
+  const [a, b]: AgentEvent[][] = [[], []];
+  let aDone = false;
+  const runA = codex.run({ prompt: 'A', cwd, autonomy: 'auto' }, (e) => a.push(e), stopA.signal).finally(() => (aDone = true));
+  const runB = codex.run({ prompt: 'B', cwd, autonomy: 'auto' }, (e) => b.push(e), new AbortController().signal);
+  await eventually(() => streamedText(a) === 'A working.' && streamedText(b) === 'B part one.', 'both tabs are working');
+  const [pid] = fake.log().flatMap((m) => (m.pid ? [m.pid] : []));
+  stopA.abort();
+  await new Promise((r) => setTimeout(r, 6000));
+  assert.equal(aDone, false, 'A is not shown stopped while its turn may still work');
+  assert.ok(running(pid), "B's turn keeps the server");
+  writeFileSync(hold, '');
+  const outB = await runB;
+  assert.ok(outB.ok, outB.error);
+  assert.equal(outB.text, 'B part one.\n\nB done.');
+  const outA = await runA;
+  assert.equal(outA.error, t().cli.stopped);
+  assert.equal(outA.sessionLost, false);
+  await eventually(() => !running(pid), "ending the server ends A's turn");
+  assert.equal(fake.log().filter((m) => m.method === 'turn/interrupt').length, 1);
+
+  // A turn/start that never answers: the turn has no ID to interrupt, and the run ends when the server does.
+  const stuck = fakeCodex({ scripts: { slow: [{ say: 'Started.' }, { done: true }] }, delay: { 'turn/start': 600_000 } });
+  const alone = new AbortController();
+  const run = new CodexAdapter(() => stuck.bin).run({ prompt: 'slow', cwd, autonomy: 'auto' }, () => {}, alone.signal);
+  await eventually(() => stuck.log().some((m) => m.method === 'turn/start'), 'the turn is being started');
+  const [stuckPid] = stuck.log().flatMap((m) => (m.pid ? [m.pid] : []));
+  alone.abort();
+  assert.equal((await run).error, t().cli.stopped);
+  await eventually(() => !running(stuckPid), 'the server is ended');
+});
+
+test('codex app server: a stop before the turn has an ID starts no turn, or interrupts it once the ID comes', async () => {
+  const fake = fakeCodex({ scripts: { slow: [{ say: 'Started.' }, { waitInterrupt: true }] }, delay: { 'thread/start': 300, 'turn/start': 300 } });
+  const codex = new CodexAdapter(() => fake.bin);
+  const cwd = mkdtempSync(join(tmpdir(), 'harness-ws-'));
+  const early = new AbortController();
+  const first = codex.run({ prompt: 'slow', cwd, autonomy: 'auto' }, () => {}, early.signal);
+  await eventually(() => fake.log().some((m) => m.method === 'thread/start'), 'the thread is being started');
+  early.abort();
+  assert.equal((await first).error, t().cli.stopped);
+  assert.equal(fake.log().filter((m) => m.method === 'turn/start').length, 0, 'no turn after the stop');
+
+  const late = new AbortController();
+  const second = codex.run({ prompt: 'slow', cwd, autonomy: 'auto' }, () => {}, late.signal);
+  await eventually(() => fake.log().some((m) => m.method === 'turn/start'), 'the turn is being started');
+  late.abort();
+  assert.equal((await second).error, t().cli.stopped);
+  const turn = fake.log().find((m) => m.text === 'slow');
+  assert.deepEqual(
+    fake.log().flatMap((m) => (m.method === 'turn/interrupt' ? [m.params] : [])),
+    [{ threadId: turn.threadId, turnId: turn.turn }],
+  );
+});
+
 test('gemini (agy) adapter: replays a recorded stream', async () => {
   const events: AgentEvent[] = [];
   const out = await new GeminiAdapter(() => fakeCli('gemini-stream.jsonl')).run(

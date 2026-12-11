@@ -266,6 +266,8 @@ export interface AgentAdapter {
   listCommands?(cwd: string): Promise<NativeCommand[]>;
   /** Compacts a native session and resolves once the CLI confirms it, or says it failed. */
   compact?(req: { sessionId: string; cwd: string; model?: string; instructions?: string }, signal: AbortSignal): Promise<CompactOutcome>;
+  /** Ends any process the adapter keeps between runs (the extension is going away). */
+  dispose?(): void;
 }
 
 // ---- Conversation model (shared with the webview) ----
