@@ -84,6 +84,8 @@ export interface OrchestratorDeps {
    * just loaded, a member out of quota. `conv` now holds their text for the input (`returned`): persist it.
    */
   onReturned?: (conv: Conversation) => void;
+  /** The name of another tab whose run may change files in this workspace now (P01S01C03 D9). */
+  concurrentWriter?: () => string | undefined;
 }
 
 interface DispatchOpts {
@@ -242,8 +244,17 @@ export class Orchestrator {
   private checkpointAt = 0;
   private checkpointTimer?: ReturnType<typeof setTimeout>;
   private unsaved = new Set<Conversation>();
+  /** The tab was closed (P01S01C03): nothing new starts until the run in progress has ended. */
+  private halting = false;
+  /** This run has started a member that may change files (P01S01C03 D9). Both clear when the run ends. */
+  private runWrites = false;
 
   constructor(private readonly deps: OrchestratorDeps) {}
+
+  /** A run is going on in which a member may change files in the workspace (P01S01C03 D9). */
+  get changingFiles(): boolean {
+    return this.running && this.runWrites;
+  }
 
   get running(): boolean {
     return this.controllers.size > 0;
@@ -329,6 +340,15 @@ export class Orchestrator {
       }),
     );
     return results.find((r) => !r.ok) ?? { ok: true };
+  }
+
+  /**
+   * The CEO closed the tab (P01S01C03 D10): stops like Stop, and also what would follow the answers already in (a
+   * handoff, a synthesis), until the run has ended.
+   */
+  halt(): void {
+    if (this.running) this.halting = true;
+    this.stop();
   }
 
   // ---------- Entry points ----------
@@ -952,7 +972,7 @@ export class Orchestrator {
   private async synthesize(round: string, question: ChatMessage, answers: ChatMessage[], prefs: Prefs, scope?: AgentId[]): Promise<void> {
     if (answers.some((m) => this.halted.has(m))) return;
     const ok = answers.filter((m) => m.status === 'done' && messageText(m));
-    if (ok.length < 2) return;
+    if (ok.length < 2 || this.halting) return;
     const ctx = this.routeContext(prefs, this.conversation.messages.length);
     const pool = scope ? ctx.available.filter((a) => scope.includes(a)) : ctx.available;
     // A hand-picked moderator who can't sum up now leaves the answers as they are (P01S08); nobody else sums up.
@@ -1286,7 +1306,7 @@ export class Orchestrator {
     try {
       for (let round = 0; ; round++) {
         const asks = this.handoffs(this.andReadReplies(replies));
-        if (!asks.size || ac.signal.aborted) return;
+        if (!asks.size || ac.signal.aborted || this.halting) return;
         const notices = t().notices;
         const waiting = [...asks].map(([agent, from]) => notices.calledBy(agentName(agent), senders(from))).join(', ');
         const anchor = replies[replies.length - 1].id;
@@ -1370,6 +1390,13 @@ export class Orchestrator {
     const { route } = o;
     if (route.agent === 'gemini') route.effort = geminiVariant(route.model)?.effort ?? route.effort;
     const conv = this.conversation;
+    // Another tab is changing this workspace too (P01S01C03 D9): said once a run, before its first member that may
+    // change files, in the window only (the phone isn't told another tab's name). The run goes on.
+    if (route.autonomy !== 'readonly' && !this.runWrites) {
+      this.runWrites = true;
+      const other = this.deps.concurrentWriter?.();
+      if (other) this.notice(t().notices.concurrentWriter(other), o.replyTo, true);
+    }
     const msg = o.message ?? this.add({ role: 'agent', parts: [], status: 'streaming' });
     Object.assign(msg, {
       agent: route.agent,
@@ -1831,8 +1858,8 @@ export class Orchestrator {
     return `\n\n${p.customCheck(lines.join('\n'))}`;
   }
 
-  private notice(text: string, replyTo?: string): void {
-    this.add({ role: 'system', kind: 'notice', parts: [{ type: 'text', text }], status: 'done', replyTo });
+  private notice(text: string, replyTo?: string, deskOnly?: boolean): void {
+    this.add({ role: 'system', kind: 'notice', parts: [{ type: 'text', text }], status: 'done', replyTo, ...(deskOnly && { deskOnly }) });
   }
 
   /** Keeps track of a side question's run until it ends, so a handoff to its agent can wait for it. */
@@ -1925,6 +1952,7 @@ export class Orchestrator {
   }
 
   private settle(): void {
+    if (!this.running) this.halting = this.runWrites = false;
     this.deps.onChange();
     this.deps.onSettled(this.conversation);
   }

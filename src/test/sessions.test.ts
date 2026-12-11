@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { acceptDraft, panelMemory, readPanelMemory } from '../core/restore';
-import type { Prefs, ViewState } from '../core/types';
+import { messageText, tabStatus, type AgentId, type ChatMessage, type Prefs, type ViewState } from '../core/types';
+import { t as strings } from '../i18n';
 import { deactivate } from '../extension';
 import { chat, PREFS, silentCli, startHost, until } from './session-host';
 import { fakeWebview, memento, mock, window } from './vscode-mock';
@@ -63,16 +64,14 @@ test('tabs: move the live sidebar with its draft, independently queue, run, stop
   assert.equal((await snapshot(a.webview)).running, true);
   assert.ok(latest(a.webview).agents.find((v) => v.id === 'claude')?.busy);
   assert.ok(!latest(b.webview).agents.some((v) => v.busy));
+  // Closing A stops its run and drops its queue (P01S01C03); its chat reopens from the history as it was left.
   a.dispose();
-  await b.webview.send({ type: 'openChat', id: aId });
-  const reopened = mock.panels.at(-1)!;
-  assert.ok((await snapshot(reopened.webview)).running);
-  assert.equal(latest(reopened.webview).conversation.id, aId);
-  await b.webview.send({ type: 'focus' });
-  reopened.dispose();
-  writeFileSync(release, '');
   await first;
-  await until(() => onDisk(aId)?.messages.filter((m) => m.role === 'agent' && m.status === 'done').length === 2 || undefined, 'closed tab finishes queue');
+  await until(() => onDisk(aId)?.messages.some((m) => m.role === 'agent' && m.status === 'stopped') || undefined, 'closed tab stopped and saved');
+  await b.webview.send({ type: 'openChat', id: aId });
+  const back = await snapshot(mock.panels.at(-1)!.webview);
+  assert.deepEqual([back.conversation.id, back.running, back.queue], [aId, false, []]);
+  assert.equal(args().length, 2, 'nothing reran');
   await deactivate();
   assert.ok(onDisk(bId)?.messages.some((m) => m.role === 'agent' && m.status === 'stopped'));
   assert.deepEqual(new Set(context.workspaceState.get('harness.conversations').map((c: { id: string }) => c.id)), new Set([aId, bId]));
@@ -231,7 +230,7 @@ test('tabs: a name given to a tab stays with its chat, through the focus moving,
     await mock.commands.get('harness.renameTab')!();
     (window as any).showInputBox = ask;
     assert.equal(a.panel.title, '驗證報表');
-    assert.equal(b.panel.title, 'AI Team');
+    assert.equal(b.panel.title, 'Y', 'an unnamed chat shows its first message (P01S01C03)');
     assert.equal(latest(a.panel.webview).conversation.name, '驗證報表');
     assert.equal(host.onDisk(x.id)?.name, '驗證報表');
     const entry = workspaceState.get<{ id: string; title: string; name?: string }[]>('harness.conversations')!.find((e) => e.id === x.id);
@@ -241,7 +240,7 @@ test('tabs: a name given to a tab stays with its chat, through the focus moving,
       mock.inputBox = answer;
       await mock.commands.get('harness.renameTab')!();
     }
-    assert.equal(b.panel.title, 'AI Team');
+    assert.equal(b.panel.title, 'Y');
     assert.equal(latest(b.panel.webview).conversation.name, undefined);
     // A new tab named before its first message is saved with no messages; an unnamed new tab still isn't.
     await mock.commands.get('harness.newChat')!();
@@ -276,7 +275,7 @@ test('tabs: a name given to a tab stays with its chat, through the focus moving,
     assert.deepEqual([blank.conversation.id, blank.conversation.name, blank.chatMissing], [blankId, '草稿頁', undefined]);
     assert.equal(c2.panel.title, '草稿頁');
     // A chat saved before names existed keeps the title of its first message.
-    assert.deepEqual([(await snapshot(o2.panel.webview)).conversation.name, o2.panel.title], [undefined, 'AI Team']);
+    assert.deepEqual([(await snapshot(o2.panel.webview)).conversation.name, o2.panel.title], [undefined, 'Old']);
     // The first message titles the chat as before, but the tab keeps the user's name.
     await until(() => latest(c2.panel.webview)?.agents.find((g) => g.id === 'claude')?.installed || undefined, 'Claude detected');
     await c2.panel.webview.send({ type: 'send', text: '@claude first question', prefs: PREFS });
@@ -284,7 +283,7 @@ test('tabs: a name given to a tab stays with its chat, through the focus moving,
       const s = latest(c2.panel.webview);
       return s?.conversation.messages.some((m) => m.agent === 'claude' && m.status === 'done') && !s.running ? s : undefined;
     }, 'first answer');
-    assert.deepEqual([answered.conversation.name, c2.panel.title], ['草稿頁', '草稿頁']);
+    assert.deepEqual([answered.conversation.name, c2.panel.title], ['草稿頁', '草稿頁 · Done']);
     assert.notEqual(answered.conversation.title, '草稿頁');
   } finally {
     (window as any).showInputBox = ask;
@@ -329,7 +328,7 @@ test('tabs: a named blank chat reopens from the side bar after a reload; a name 
     await mock.commands.get('harness.renameTab')!();
     assert.deepEqual([host.onDisk(blankId)?.name, host.onDisk(blankId)?.messages], ['草稿頁', []]);
     const shown = await snapshot(b.webview);
-    assert.deepEqual([shown.conversation.id, shown.conversation.name, b.title], [y.id, undefined, 'AI Team']);
+    assert.deepEqual([shown.conversation.id, shown.conversation.name, b.title], [y.id, undefined, 'Y']);
     // A chat deleted while its box is open stays deleted.
     (window as any).showInputBox = async () => {
       await b.webview.send({ type: 'deleteChat', id: y.id });
@@ -355,4 +354,121 @@ test('tabs: a named blank chat reopens from the side bar after a reload; a name 
     await deactivate();
     host.dispose();
   }
+});
+
+test('tabs: a title tells the task and how its latest work ended; a second tab changing files hears of the first once; closing a tab stops its work and what would follow, and it reopens as it was (P01S01C03)', async (t) => {
+  // The state alone: how the work since the CEO's last message ended as a whole.
+  const q = chat('Q');
+  const ask = q.messages[0];
+  let n = 0;
+  const answer = (agent: AgentId, status: ChatMessage['status'], more: Partial<ChatMessage> = {}): ChatMessage => ({ id: `m${n++}`, role: 'agent', agent, parts: [], status, replyTo: ask.id, createdAt: 0, ...more });
+  const after = (...answers: ChatMessage[]) => ({ ...q, messages: [ask, ...answers] });
+  const report = (status: 'continue' | 'done') => answer('claude', 'done', { kind: 'report', teamStatus: { status, reason: '' } });
+  assert.deepEqual(
+    [
+      after(),
+      after(answer('claude', 'done')),
+      // The tab closed with one member still at work, whichever answered first.
+      after(answer('codex', 'done'), answer('claude', 'stopped')),
+      after(answer('claude', 'stopped'), answer('codex', 'done')),
+      after(answer('claude', 'error'), answer('codex', 'done')),
+      // Done over: a rerun, a colleague taking over when the quota ran out.
+      after(answer('claude', 'stopped'), answer('claude', 'done')),
+      after(answer('claude', 'error', { outOfQuota: true }), answer('codex', 'done')),
+      after(report('continue')),
+      after(report('done')),
+      // A stop before the CEO's latest message is over.
+      { ...q, messages: [ask, answer('claude', 'stopped'), { ...ask, id: 'next' }, answer('claude', 'done', { replyTo: 'next' })] },
+    ].map((c) => tabStatus(c, false)),
+    [undefined, 'done', 'stopped', 'stopped', 'error', 'done', 'done', 'waiting', 'done', 'done'],
+  );
+  assert.equal(tabStatus(q, true), 'running');
+
+  const dir = mkdtempSync(join(tmpdir(), 'harness-tabstat-'));
+  const calls = join(dir, 'calls'), release = join(dir, 'release');
+  // Claude writes its answer at once and ends on the release; Codex and Gemini answer at once.
+  const { sidebar, dispose, onDisk } = startHost({ settings: { 'harness.agents.claude.path': silentCli({ calls, release, early: true }) } });
+  t.after(dispose);
+  await snapshot(sidebar);
+  await until(() => latest(sidebar)?.agents.every((a) => a.installed) || undefined, 'agents installed');
+  const a = await moveSidebar(sidebar);
+  await snapshot(a.webview);
+  assert.equal(a.title, 'AI Team', 'a new chat keeps the usual title');
+  const started = () => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').length : 0);
+  const notices = (web: Web) => latest(web).conversation.messages.filter((m) => m.kind === 'notice');
+  const claudeSaid = (web: Web) => latest(web)?.conversation.messages.some((m) => m.agent === 'claude' && m.status === 'streaming' && messageText(m).includes('0.1.0'));
+  const full = { ...PREFS, autonomy: 'full' } as const;
+  const aRun = a.webview.send({ type: 'send', text: '@claude fix the login bug in the auth module', prefs: full });
+  await until(() => claudeSaid(a.webview) || undefined, 'A wrote its first words');
+  await snapshot(a.webview);
+  assert.equal(a.title, '@claude fix the login bu… · Running');
+  const told = strings().notices.concurrentWriter('@claude fix the login bug in the auth module');
+
+  // B, while A changes files. A brainstorm only reads, even from a tab with full access: nothing to say.
+  await mock.commands.get('harness.newChat')!();
+  const b = mock.panels.at(-1)!;
+  await snapshot(b.webview);
+  const ideas = b.webview.send({ type: 'send', text: '@codex @gemini ideas', prefs: { ...full, mode: 'brainstorm' } });
+  await until(() => latest(b.webview)?.conversation.messages.some((m) => m.kind === 'synthesis') || undefined, 'B synthesis');
+  await b.webview.send({ type: 'stop' });
+  await ideas;
+  // A rerun with full access does change files: B hears of A once, before that member, and goes on.
+  const look = b.webview.send({ type: 'send', text: '@claude look around', prefs: PREFS });
+  await until(() => claudeSaid(b.webview) || undefined, 'B reading');
+  await b.webview.send({ type: 'stop' });
+  await look;
+  assert.deepEqual(notices(b.webview), []);
+  await b.webview.send({ type: 'prefs', prefs: full });
+  const looked = latest(b.webview).conversation.messages.filter((m) => m.agent === 'claude').at(-1)!;
+  const redo = b.webview.send({ type: 'rerun', id: looked.id, stronger: false });
+  await until(() => claudeSaid(b.webview) || undefined, 'B rerun at work');
+  await b.webview.send({ type: 'stop' });
+  await redo;
+  // A message sent with write access starts a new run: told again, once.
+  const tidy = b.webview.send({ type: 'send', text: '@claude tidy the docs', prefs: { ...PREFS, autonomy: 'auto' } });
+  await until(() => claudeSaid(b.webview) || undefined, 'B writing');
+  await snapshot(b.webview);
+  assert.deepEqual(notices(b.webview).map((m) => [messageText(m), m.deskOnly]), [[told, true], [told, true]], 'in the window only');
+  assert.deepEqual(notices(a.webview), [], 'the tab that started first is not told');
+  assert.equal(b.title, '@codex @gemini ideas · Running', 'a tab is named by its first message');
+
+  // Closing A stops it and saves what it had written; B works on. Reopened, A is as it was left and nothing reruns.
+  const aId = latest(a.webview).conversation.id;
+  a.dispose();
+  await aRun;
+  await until(() => onDisk(aId)?.messages.some((m) => m.role === 'agent' && m.status === 'stopped') || undefined, 'A stopped and saved');
+  assert.ok((await snapshot(b.webview)).running, 'B works on');
+  // A blank tab closed is nothing to reopen.
+  await mock.commands.get('harness.newChat')!();
+  mock.panels.at(-1)!.dispose();
+  b.setActive(true);
+  await mock.commands.get('harness.reopenClosedTab')!();
+  const reopened = mock.panels.at(-1)!;
+  const back = await snapshot(reopened.webview);
+  const kept = back.conversation.messages.find((m) => m.agent === 'claude')!;
+  assert.deepEqual([back.conversation.id, back.running, kept.status, messageText(kept), reopened.title], [aId, false, 'stopped', '0.1.0', '@claude fix the login bu… · Stopped']);
+  await mock.commands.get('harness.reopenClosedTab')!();
+  assert.deepEqual(mock.infos.splice(0), [strings().host.nothingToReopen]);
+
+  // Closing C mid-brainstorm, two answers in and Claude at work: Claude stops and no member starts after (no synthesis).
+  await mock.commands.get('harness.newChat')!();
+  const c = mock.panels.at(-1)!;
+  await snapshot(c.webview);
+  const round = c.webview.send({ type: 'send', text: 'ideas for the release', prefs: { ...PREFS, mode: 'brainstorm' } });
+  await until(() => {
+    const m = latest(c.webview)?.conversation.messages ?? [];
+    return (m.filter((x) => x.kind === 'brainstorm' && x.status === 'done').length === 2 && claudeSaid(c.webview)) || undefined;
+  }, 'two answers in, Claude at work');
+  const cId = latest(c.webview).conversation.id;
+  const runs = started();
+  c.dispose();
+  await round;
+  const cSaved = await until(() => onDisk(cId)?.messages.some((m) => m.agent === 'claude' && m.status === 'stopped') ? onDisk(cId) : undefined, 'C stopped and saved');
+  assert.deepEqual([cSaved.messages.filter((m) => m.role === 'agent').length, cSaved.messages.some((m) => m.kind === 'synthesis'), started()], [3, false, runs], 'no member starts after the tab closed');
+
+  writeFileSync(release, '');
+  await tidy;
+  await snapshot(b.webview);
+  assert.equal(b.title, '@codex @gemini ideas · Done');
+  assert.equal(started(), runs, 'nothing reran');
 });

@@ -320,6 +320,8 @@ export const ru: Strings = {
     statusIdle: 'Открыть чат команды',
     renameTitle: 'Переименовать вкладку',
     renamePrompt: 'Имя остаётся у этого чата, в том числе после перезагрузки.',
+    tabStatus: { running: 'Выполняется', waiting: 'Ждёт вас', done: 'Готово', stopped: 'Остановлено', error: 'Ошибка' },
+    nothingToReopen: 'Нет закрытых вкладок команды.',
   },
 
   notices: {
@@ -328,6 +330,7 @@ export const ru: Strings = {
     routerNoAgents: 'Нет доступных агентов: проверьте установку CLI и настройки Harness.',
     unavailable: (agents) => `Недоступны: ${agents} — пропускаю.`,
     notMember: (agents) => `Не участвуют в этом чате: ${agents}. Добавьте их в меню «Участники» под полем ввода.`,
+    concurrentWriter: (tab) => `«${tab}» тоже меняет файлы в этом рабочем пространстве. Обе работы продолжаются; следите за правками одних и тех же файлов.`,
     reviewNeedsSecond: 'Для ревью нужен второй доступный агент.',
     reviewerOutOfQuota: (agent, reset) => `У ${agent} кончился лимит подписки${reset ? ` (${reset})` : ''}. Выбери другого проверяющего.`,
     roleNames: { owner: 'ответственного', lead: 'лида команды', moderator: 'модератора' },

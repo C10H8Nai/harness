@@ -9,7 +9,7 @@ import type { ToHost, ToWebview } from '../protocol';
 import type { ConversationStore } from './store';
 
 type RunRequest = Extract<ToHost, { type: 'send' | 'stop' | 'review' | 'fix' | 'rerun' | 'debate' | 'continueTeam' | 'unqueue' | 'sendQueued' | 'retract' }>;
-export type SharedDeps = Omit<OrchestratorDeps, 'onChange' | 'onRunStart' | 'onSettled' | 'onCheckpoint' | 'hasQueued'>;
+export type SharedDeps = Omit<OrchestratorDeps, 'onChange' | 'onRunStart' | 'onSettled' | 'onCheckpoint' | 'hasQueued' | 'concurrentWriter'>;
 type SendRequest = Extract<RunRequest, { type: 'send' }>;
 /** A queued message, with an ID of its own for the view to act on. Those sent ahead never wait here (P01S04 D6). */
 type Queued = SendRequest & { id: string };
@@ -26,6 +26,8 @@ export class ChatSession {
   private pendingSave?: Conversation;
   private saveTimer?: NodeJS.Timeout;
   private closing = false;
+  /** The phone started the run in progress (P01S01C03): it goes on when the tab is closed. */
+  private fromPhone = false;
 
   constructor(
     public kind: 'sidebar' | 'panel',
@@ -35,6 +37,7 @@ export class ChatSession {
     private readonly changed: () => void,
     private readonly historyChanged: () => void,
     private readonly savePrefs: (prefs: Prefs) => void,
+    writer: () => string | undefined = () => undefined,
   ) {
     this.orch = new Orchestrator({
       ...deps,
@@ -45,6 +48,7 @@ export class ChatSession {
         const members = chatMembers(all, this.prefs);
         return all.filter((id) => !members.includes(id));
       },
+      concurrentWriter: writer,
       onChange: changed,
       onRunStart: () => this.persist(),
       onSettled: (conv) => this.settled(conv),
@@ -66,7 +70,8 @@ export class ChatSession {
     this.changed();
   }
 
-  async run(m: RunRequest): Promise<void> {
+  /** `phone`: the request came from Telegram, whose runs go on when the tab is closed (P01S01C03). */
+  async run(m: RunRequest, phone = false): Promise<void> {
     switch (m.type) {
       case 'send': {
         this.setPrefs(m.prefs);
@@ -75,9 +80,10 @@ export class ChatSession {
         const sent = m.phone ? { ...m, prefs: withoutRoles(m.prefs) } : m;
         if (this.orch.running && sent.priority) return this.sendAhead(sent.text, sent.prefs);
         if (this.orch.running) {
-          this.queue.push({ ...sent, id: randomUUID() });
+          this.queue.push({ ...sent, id: randomUUID(), ...(phone && { phone }) });
           return this.changed();
         }
+        this.begin(phone);
         return this.orch.send(sent.text, sent.prefs);
       }
       case 'stop': {
@@ -106,7 +112,10 @@ export class ChatSession {
         const item = this.queue.find((q) => q.id === m.id);
         if (!item) return;
         this.queue.splice(this.queue.indexOf(item), 1);
-        if (!this.orch.running) return this.orch.send(item.text, item.prefs);
+        if (!this.orch.running) {
+          this.begin(!!item.phone);
+          return this.orch.send(item.text, item.prefs);
+        }
         return this.sendAhead(item.text, item.prefs);
       }
       case 'retract':
@@ -114,17 +123,32 @@ export class ChatSession {
         if (!this.orch.retract(m.id)) return;
         this.next();
         return this.changed();
-      case 'review': return this.orch.review(m.id, this.prefs, m.reviewer);
-      case 'fix': return this.orch.fix(m.id, this.prefs);
-      case 'rerun': return this.orch.rerun(m.id, this.prefsFor(m), m.stronger);
-      case 'debate': return this.orch.debate(m.round, this.prefsFor(m));
-      case 'continueTeam': return this.orch.continueTeam(m.id, this.prefsFor(m));
+      case 'review': this.begin(phone); return this.orch.review(m.id, this.prefs, m.reviewer);
+      case 'fix': this.begin(phone); return this.orch.fix(m.id, this.prefs);
+      case 'rerun': this.begin(phone); return this.orch.rerun(m.id, this.prefsFor(m), m.stronger);
+      case 'debate': this.begin(phone); return this.orch.debate(m.round, this.prefsFor(m));
+      case 'continueTeam': this.begin(phone); return this.orch.continueTeam(m.id, this.prefsFor(m));
     }
   }
 
   /** The chat's prefs for a request; from the phone, without the roles picked on the desktop (P01S08). */
   private prefsFor(m: { phone?: boolean }): Prefs {
     return m.phone ? withoutRoles(this.prefs) : this.prefs;
+  }
+
+  private begin(phone: boolean): void {
+    if (!this.orch.running) this.fromPhone = phone;
+  }
+
+  /**
+   * The CEO closed this tab (P01S01C03 D10): the work started on the desktop stops and its queued messages go. A run
+   * the phone started, and what the phone queued, go on, as Telegram expects.
+   */
+  close(): void {
+    const phone = this.queue.filter((q) => q.phone);
+    this.queue.splice(0, this.queue.length, ...phone);
+    if (this.orch.running && !this.fromPhone) this.orch.halt();
+    this.changed();
   }
 
   /** Names the chat on screen (P01S01C04) and saves it, empty or not; the history lists it by that name. */
@@ -196,6 +220,7 @@ export class ChatSession {
     const next = this.queue[0];
     if (this.orch.running || this.orch.holding || !next) return;
     this.queue.shift();
+    this.begin(!!next.phone);
     void this.orch.send(next.text, next.prefs);
   }
 

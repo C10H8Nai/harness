@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fakeCli } from './helpers';
-import type { ViewState } from '../core/types';
+import { messageText, type ViewState } from '../core/types';
 import { activate, deactivate } from '../extension';
 import { setLocale, t as strings } from '../i18n';
 import { silentCli, startHost } from './session-host';
@@ -325,6 +325,10 @@ test('telegram tabs: a phone can interrupt its own run, and each button keeps it
   tg.say('/stop');
   await until(() => !state(b).running, 'phone command stops B');
   await tap('v:missing', words.otherChat);
+  // B started changing files while A did: the window says so, the phone isn't told another tab's name (P01S01C03).
+  const told = state(b).conversation.messages.find((m) => m.kind === 'notice' && m.deskOnly);
+  assert.ok(told, 'B was told of A');
+  assert.ok(!tg.sent().some((c) => String(c.body.text).includes(messageText(told).slice(-30))));
 });
 
 test('telegram tabs: closing the only editor keeps its phone chat running and restores it to the sidebar', async (testContext) => {
@@ -336,6 +340,8 @@ test('telegram tabs: closing the only editor keeps its phone chat running and re
   a.dispose();
   writeFileSync(control.release, '');
   await until(() => tg.sent().some((c) => String(c.body.text).includes('<b>Claude</b>')), 'reply from closed editor');
+  // Closing the tab stops desktop work only (P01S01C03): the run the phone started finished.
+  await until(() => host.onDisk(id)?.messages.some((m) => m.role === 'agent' && m.status === 'done'), 'the phone run finished');
   unlinkSync(control.release);
   tg.say('@claude second mobile task');
   await until(() => host.onDisk(id)?.messages.some((m) => m.role === 'user' && m.parts.some((p) => p.type === 'text' && p.text.includes('second mobile task'))), 'new input uses closed editor');

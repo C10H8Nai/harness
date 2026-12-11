@@ -8,6 +8,7 @@
   "command.open": "Открыть чат команды ИИ",
   "command.renameTab": "Переименовать вкладку…",
   "command.moveTabToNewWindow": "Переместить вкладку в новое окно",
+  "command.reopenClosedTab": "Снова открыть закрытую вкладку",
   "command.refreshAgents": "Проверить агентов",
   "command.showLog": "Показать лог",
   "command.telegramConnect": "Подключить Telegram",

@@ -31,7 +31,8 @@ export const PREFS = { mode: 'auto', profile: 'balanced', autonomy: 'readonly', 
  * A stand-in CLI that answers `--version`, quota and model-list queries, then stays silent: a run that never sends a
  * token. A node script, so it runs on Windows too (`cli.cmd` is the shim npm would write).
  */
-export function silentCli(control?: { calls: string; release: string }): string {
+/** `early`: the recorded answer streams at once and only its result waits for the release. */
+export function silentCli(control?: { calls: string; release: string; early?: boolean }): string {
   const bin = join(mkdtempSync(join(tmpdir(), 'harness-silent-')), 'cli');
   writeFileSync(
     bin,
@@ -44,10 +45,13 @@ const control = ${JSON.stringify(control ?? null)};
 if (control) {
   const fs = require('node:fs');
   fs.appendFileSync(control.calls, JSON.stringify(args) + '\\n');
+  const reply = fs.readFileSync(${JSON.stringify(resolve(__dirname, '../src/test/fixtures/claude-stream.jsonl'))}, 'utf8');
+  const lines = reply.trimEnd().split('\\n');
+  if (control.early) process.stdout.write(lines.slice(0, -1).join('\\n') + '\\n');
   const poll = setInterval(() => {
     if (!fs.existsSync(control.release)) return;
     clearInterval(poll);
-    process.stdout.write(fs.readFileSync(${JSON.stringify(resolve(__dirname, '../src/test/fixtures/claude-stream.jsonl'))}));
+    process.stdout.write(control.early ? lines[lines.length - 1] + '\\n' : reply);
   }, 20);
   setTimeout(() => process.exit(1), 30000).unref();
 } else setTimeout(() => {}, 30000);

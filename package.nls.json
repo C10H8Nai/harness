@@ -8,6 +8,7 @@
   "command.open": "Open the AI team chat",
   "command.renameTab": "Rename Tab…",
   "command.moveTabToNewWindow": "Move Tab to New Window",
+  "command.reopenClosedTab": "Reopen Closed Tab",
   "command.refreshAgents": "Check agents",
   "command.showLog": "Show log",
   "command.telegramConnect": "Connect Telegram",
