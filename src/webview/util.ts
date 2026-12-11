@@ -74,3 +74,13 @@ export function menuLeft(card: { left: number; width: number }, menuWidth: numbe
   const left = card.left + menuWidth > viewWidth - margin ? card.width - menuWidth : 0;
   return card.left - originLeft + Math.max(left, margin - card.left);
 }
+
+/**
+ * The input after a draft is added: the user's text stays exactly as typed (trailing spaces, indentation, blank lines
+ * included), and the draft starts its own paragraph after it.
+ */
+export function appendDraft(text: string, draft: string): string {
+  if (!text) return draft;
+  const gap = text.endsWith('\n\n') ? '' : text.endsWith('\n') ? '\n' : '\n\n';
+  return text + gap + draft;
+}

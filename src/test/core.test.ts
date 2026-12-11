@@ -14,7 +14,7 @@ import { parsePlan, parseStatus, stripPlanBlock } from '../core/plan';
 import { exhaustedUntil, quotaError } from '../core/quota';
 import { manualMembers, registerMembers } from '../core/roster';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
-import { menuLeft } from '../webview/util';
+import { appendDraft, menuLeft } from '../webview/util';
 import { AGENT_IDS, AGENT_LABELS, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type Autonomy, type Prefs, type RunRequest } from '../core/types';
 
 const pkg = require('../../package.json');
@@ -797,4 +797,17 @@ test('gemini (agy) adapter: read-only runs may read the files outside the worksp
   assert.match(runs[1], new RegExp(`--add-dir ${out}`), 'the conversation remembers the folders');
   await run(prompt, 'auto');
   assert.doesNotMatch(runs[2], /--add-dir/, 'the sandbox stays as it is');
+});
+
+test('bridge draft: goes after the input exactly as typed, as its own paragraph (P01S11C03)', () => {
+  const draft = 'Following `guide.md`, call Goose through the shell to: ';
+  for (const text of ['', 'one line', 'trailing spaces   ', 'code:\n    indented\n', 'blank line after\n\n', '   ']) {
+    const out = appendDraft(text, draft);
+    assert.equal(out.slice(0, text.length), text, JSON.stringify(text));
+    assert.ok(out.endsWith(draft));
+  }
+  assert.equal(appendDraft('', 'D'), 'D');
+  assert.equal(appendDraft('a', 'D'), 'a\n\nD');
+  assert.equal(appendDraft('a\n', 'D'), 'a\n\nD');
+  assert.equal(appendDraft('a\n\n', 'D'), 'a\n\nD');
 });

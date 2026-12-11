@@ -1,13 +1,15 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react';
 import type { AgentView, Autonomy, Mode, Prefs, Profile } from '../../core/types';
 import { t } from '../../i18n';
-import { AGENT_SHORT, cx } from '../util';
+import { AGENT_SHORT, appendDraft, cx } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
 
 export interface ComposerHandle {
   fill(text: string, mode?: Mode): void;
   /** Puts `@name ` ahead of the draft, keeping the draft, and leaves the caret after it. */
   mention(name: string): void;
+  /** Adds `text` after the draft as its own paragraph, and leaves the caret at the end for the user to finish it. */
+  append(text: string): void;
 }
 
 interface Props {
@@ -54,6 +56,14 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
       requestAnimationFrame(() => {
         area.current?.focus();
         area.current?.setSelectionRange(tag.length, tag.length);
+      });
+    },
+    append(added) {
+      const value = appendDraft(text, added);
+      setText(value);
+      requestAnimationFrame(() => {
+        area.current?.focus();
+        area.current?.setSelectionRange(value.length, value.length);
       });
     },
   }));

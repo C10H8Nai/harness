@@ -418,6 +418,18 @@ export const ru: Strings = {
     useFile: 'Выбрать этот CLI',
     useFolder: 'Выбрать эту папку',
   },
+  bridges: {
+    pickCli: 'Какой CLI?',
+    shared: 'Другой CLI',
+    sharedHint: 'Общее руководство: правила вызова и шаги подключения',
+    unknownCli: '<CLI>',
+    draft: (guide, cli) => `Следуя \`${guide}\`, вызови ${cli} через shell, чтобы: `,
+    copied: (label) => `Инструкции по подключению${label ? ` для ${label}` : ''} скопированы: передайте их агенту, который готовит CLI`,
+    copyTitle: (label) => `Подключение ${label ?? 'агентского CLI'} к Harness`,
+    copyFolder: (dir) => `Папка дескрипторов на этой машине: ${dir}`,
+    copyNote: 'Этот текст самодостаточен: упомянутые в нём файлы лежат внутри расширения Harness и могут быть недоступны там, где вы находитесь.',
+    missing: (what) => `В этой установке нет руководства: ${what}`,
+  },
 };
 
 function plural(n: number, one: string, few: string, many: string): string {
