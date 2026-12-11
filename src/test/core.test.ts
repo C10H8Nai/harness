@@ -1012,13 +1012,14 @@ test('gemini (agy) adapter: read-only runs deny writes, shell and MCP by rule in
   const log = { info: (m: string) => m.startsWith('$ ') && runs.push(m), error: () => {} };
   const gemini = new GeminiAdapter(() => fakeCli('gemini-stream.jsonl'), log);
   const cwd = mkdtempSync(join(tmpdir(), 'harness-ws-'));
-  for (const autonomy of ['readonly', 'full'] as const) {
+  // Editable, not full access: full access runs over `agy acp` now (P01S17C01), which this stand-in doesn't speak.
+  for (const autonomy of ['readonly', 'auto'] as const) {
     const out = await gemini.run({ prompt: 'x', cwd, autonomy }, () => {}, new AbortController().signal);
     assert.ok(out.ok, out.error);
   }
   for (const rule of ['write_file(*)', 'command(*)', 'mcp(*)']) assert.ok(runs[0].includes(rule), rule);
   assert.doesNotMatch(runs[0], /--mode plan|--dangerously-skip-permissions/);
-  assert.doesNotMatch(runs[1], /--settings/, 'full access stays as it is');
+  assert.doesNotMatch(runs[1], /--settings/, 'editable stays as it is');
 });
 
 test('gemini (agy) adapter: an old error that agy repeats in the result does not fail a run that answered', async () => {
