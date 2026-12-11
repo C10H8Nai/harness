@@ -411,8 +411,6 @@ export interface ChatMessage {
   command?: string;
   /** The CEO stopped this turn only (P01S14C02): its background tasks go on and wake it to report here. */
   turnStopped?: boolean;
-  /** A notice shown in the window only, never sent to Telegram: it names another tab (P01S01C03). */
-  deskOnly?: boolean;
   createdAt: number;
   endedAt?: number;
 }

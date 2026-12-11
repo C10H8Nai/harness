@@ -9,7 +9,7 @@ import type { ToHost, ToWebview } from '../protocol';
 import type { ConversationStore } from './store';
 
 type RunRequest = Extract<ToHost, { type: 'send' | 'stop' | 'review' | 'fix' | 'rerun' | 'debate' | 'continueTeam' | 'unqueue' | 'sendQueued' | 'retract' }>;
-export type SharedDeps = Omit<OrchestratorDeps, 'onChange' | 'onRunStart' | 'onSettled' | 'onCheckpoint' | 'hasQueued' | 'concurrentWriter'>;
+export type SharedDeps = Omit<OrchestratorDeps, 'onChange' | 'onRunStart' | 'onSettled' | 'onCheckpoint' | 'hasQueued'>;
 type SendRequest = Extract<RunRequest, { type: 'send' }>;
 /** A queued message, with an ID of its own for the view to act on. Those sent ahead never wait here (P01S04 D6). */
 type Queued = SendRequest & { id: string };
@@ -37,7 +37,6 @@ export class ChatSession {
     private readonly changed: () => void,
     private readonly historyChanged: () => void,
     private readonly savePrefs: (prefs: Prefs) => void,
-    writer: () => string | undefined = () => undefined,
   ) {
     this.orch = new Orchestrator({
       ...deps,
@@ -48,7 +47,6 @@ export class ChatSession {
         const members = chatMembers(all, this.prefs);
         return all.filter((id) => !members.includes(id));
       },
-      concurrentWriter: writer,
       onChange: changed,
       onRunStart: () => this.persist(),
       onSettled: (conv) => this.settled(conv),

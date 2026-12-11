@@ -341,7 +341,6 @@ export const en = {
     routerNoAgents: 'No agents available: check the CLI installation and the Harness settings.',
     unavailable: (agents: string) => `Unavailable: ${agents}, skipping.`,
     notMember: (agents: string) => `Not taking part in this chat: ${agents}. Add them in the Members menu under the input.`,
-    concurrentWriter: (tab: string) => `"${tab}" is changing files in this workspace too. Both go on; watch for edits to the same files.`,
     reviewNeedsSecond: 'A review needs a second available agent.',
     reviewerOutOfQuota: (agent: string, reset: string) => `${agent} is out of its subscription quota${reset ? ` (${reset})` : ''}. Pick another reviewer.`,
     roleNames: { owner: 'owner', lead: 'team lead', moderator: 'moderator' } as Record<Role, string>,

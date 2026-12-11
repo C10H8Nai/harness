@@ -330,7 +330,6 @@ export const ru: Strings = {
     routerNoAgents: 'Нет доступных агентов: проверьте установку CLI и настройки Harness.',
     unavailable: (agents) => `Недоступны: ${agents} — пропускаю.`,
     notMember: (agents) => `Не участвуют в этом чате: ${agents}. Добавьте их в меню «Участники» под полем ввода.`,
-    concurrentWriter: (tab) => `«${tab}» тоже меняет файлы в этом рабочем пространстве. Обе работы продолжаются; следите за правками одних и тех же файлов.`,
     reviewNeedsSecond: 'Для ревью нужен второй доступный агент.',
     reviewerOutOfQuota: (agent, reset) => `У ${agent} кончился лимит подписки${reset ? ` (${reset})` : ''}. Выбери другого проверяющего.`,
     roleNames: { owner: 'ответственного', lead: 'лида команды', moderator: 'модератора' },

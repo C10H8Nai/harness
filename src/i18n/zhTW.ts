@@ -335,7 +335,6 @@ export const zhTW: Strings = {
     routerNoAgents: '沒有可用的 agent：請檢查 CLI 的安裝與 Harness 設定。',
     unavailable: (agents) => `無法使用：${agents}，已略過。`,
     notMember: (agents) => `本頁未參與：${agents}。可在輸入框下方的「成員」選單加回。`,
-    concurrentWriter: (tab) => `「${tab}」也在改這個工作區的檔案。兩邊都會繼續，留意是否改到同一個檔案。`,
     reviewNeedsSecond: '審查需要第二個可用的 agent。',
     reviewerOutOfQuota: (agent, reset) => `${agent} 的訂閱額度已用完${reset ? `（${reset}）` : ''}，請改選其他審查者。`,
     roleNames: { owner: '負責人', lead: '組長', moderator: '主持人' },
