@@ -550,6 +550,18 @@ export const en = {
     useFile: 'Use this CLI',
     useFolder: 'Use this folder',
   },
+  bridges: {
+    pickCli: 'Which CLI?',
+    shared: 'Another CLI',
+    sharedHint: 'The shared guide: bridging rules and onboarding steps',
+    unknownCli: '<CLI>',
+    draft: (guide: string, cli: string) => `Following \`${guide}\`, call ${cli} through the shell to: `,
+    copied: (label: string | undefined) => `Onboarding instructions${label ? ` for ${label}` : ''} copied: paste them to the agent preparing the CLI`,
+    copyTitle: (label: string | undefined) => `Onboarding ${label ?? 'an agent CLI'} to Harness`,
+    copyFolder: (dir: string) => `Descriptor folder on this machine: ${dir}`,
+    copyNote: 'This text is complete on its own: the files it mentions ship inside the Harness extension and may not be readable from where you are.',
+    missing: (what: string) => `The guide isn't in this installation: ${what}`,
+  },
 };
 
 export type Strings = typeof en;

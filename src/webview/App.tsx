@@ -33,13 +33,20 @@ export function App() {
   const stick = useRef(true);
   const conversationId = state?.conversation.id;
   const hasMessages = !!state?.conversation.messages.length;
-  // A new member's @name, held until the input is there: it may come before the first state.
+  // A new member's @name or a bridge draft, held until the input is there: it may come before the first state.
   const [mention, setMention] = useState<string>();
+  const [draft, setDraft] = useState<string>();
   useEffect(() => {
-    if (!mention || !composer.current) return;
-    composer.current.mention(mention);
-    setMention(undefined);
-  }, [mention, state]);
+    if (!composer.current) return;
+    // One at a time: each edit has to see the input the previous one left.
+    if (mention) {
+      composer.current.mention(mention);
+      setMention(undefined);
+    } else if (draft) {
+      composer.current.append(draft);
+      setDraft(undefined);
+    }
+  }, [mention, draft, state]);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent<ToWebview>) => {
@@ -53,6 +60,7 @@ export function App() {
         }
       }
       if (e.data?.type === 'mention') setMention(e.data.name);
+      if (e.data?.type === 'draft') setDraft(e.data.text);
     };
     window.addEventListener('message', onMessage);
     const onFocus = () => post({ type: 'focus' });

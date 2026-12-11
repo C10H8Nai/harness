@@ -1,5 +1,6 @@
 import { geminiVariant } from '../core/geminiModels';
 import { mkdirSync } from 'node:fs';
+import { mkdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import * as vscode from 'vscode';
@@ -35,6 +36,7 @@ import { locale, resolveLocale, setLocale, t } from '../i18n';
 import type { ToHost, ToWebview } from '../protocol';
 import { LookStore } from './looks';
 import { quickInputUi, runAddMember, saveCliAgent, savedPaths, saveMember, type WizardUi } from './addMember';
+import { BRIDGE_BRANDS, bridgeDraft, descriptorDir, guideUri, onboardingText } from './cliBridges';
 import { ConversationStore } from './store';
 import { renderHtml } from './html';
 import { TelegramService } from './telegram/service';
@@ -42,6 +44,8 @@ import { TelegramService } from './telegram/service';
 const DEFAULT_PREFS: Prefs = { mode: 'auto', profile: 'balanced', autonomy: 'auto', autopilot: true };
 /** Messages that start CLI runs; ignored in Restricted Mode. */
 const RUNS_AGENTS = new Set<ToHost['type']>(['send', 'review', 'fix', 'rerun', 'debate', 'continueTeam']);
+/** What the host puts into a chat's input for the user to finish and send. */
+type InputMessage = Extract<ToWebview, { type: 'mention' | 'draft' }>;
 /** Quotas go stale when the CLIs are also used outside Harness, so they are re-read now and then (no model calls). */
 const LIMITS_POLL_MS = 5 * 60_000;
 const LIMITS_MIN_GAP_MS = 60_000;
@@ -107,8 +111,8 @@ export class Controller implements vscode.Disposable {
   private closing?: Promise<void>;
   /** The add-member wizard while it is open: a second call waits for it rather than opening another. */
   private adding?: Promise<void>;
-  /** A new member's @name waiting for the side bar's chat to load. */
-  private pendingMention?: string;
+  /** A new member's @name or a bridge draft waiting for the side bar's chat to load, */
+  private pendingInput?: InputMessage;
   /** Each member's CLI agents, asked once while its settings stay the same: every card menu opening would rerun the CLI. */
   private cliAgentLists = new Map<AgentId, Promise<{ agents: { id: string; description?: string }[] } | { error: string }>>();
   /** Where each member's entry is in the list in effect. */
@@ -598,20 +602,88 @@ export class Controller implements vscode.Disposable {
       void this.refreshLimits([member.id], true);
     }
     void this.refreshAgents();
-    // The tab that asked, if it is still open; its own draft takes the @name.
+    return this.toInput({ type: 'mention', name: member.label }, origin);
+  }
+
+  /** Puts an @name or a draft into the input of the chat it came from, or else of the side bar's chat, shown first. */
+  private async toInput(message: InputMessage, origin?: ChatSession): Promise<void> {
+    // The tab that asked, if it is still open; its own draft takes the text.
     const view = origin && this.sessions.has(origin) ? origin.webview : undefined;
-    if (view) return void view.postMessage({ type: 'mention', name: member.label } satisfies ToWebview);
-    this.pendingMention = member.label;
+    if (view) return void view.postMessage(message satisfies ToWebview);
+    this.pendingInput = message;
     await vscode.commands.executeCommand('harness.chat.focus');
     this.deliverMention();
   }
 
-  /** Hands a waiting @name to the side bar's chat, once its view has loaded. */
+  /** Hands a waiting @name or draft to the side bar's chat, once its view has loaded. */
   private deliverMention(): void {
     const view = this.sidebar.webview;
-    if (!this.pendingMention || !view || !this.readyViews.has(view)) return;
-    void view.postMessage({ type: 'mention', name: this.pendingMention } satisfies ToWebview);
-    this.pendingMention = undefined;
+    if (!this.pendingInput || !view || !this.readyViews.has(view)) return;
+    void view.postMessage(this.pendingInput satisfies ToWebview);
+    this.pendingInput = undefined;
+  }
+
+  /** The CLI the user picks for a bridge action: a known one's id, '' for the shared guide, undefined if cancelled. */
+  private async pickBridge(brand?: string): Promise<string | undefined> {
+    if (brand !== undefined) return brand;
+    const s = t().bridges;
+    const items = [...BRIDGE_BRANDS.map((b) => ({ label: b.label, id: b.id })), { label: s.shared, id: '', detail: s.sharedHint }];
+    return (await vscode.window.showQuickPick(items, { placeHolder: s.pickCli }))?.id;
+  }
+
+  /** The guide for a CLI, read from the installed extension; undefined (after a warning) when it isn't there. */
+  private async bridgeGuide(brand: string | undefined): Promise<{ uri: vscode.Uri; text: string } | undefined> {
+    const uri = guideUri(this.context.extensionUri, brand);
+    try {
+      return { uri, text: await readFile(uri.fsPath, 'utf8') };
+    } catch {
+      void vscode.window.showWarningMessage(t().bridges.missing(uri.fsPath));
+      return undefined;
+    }
+  }
+
+  /** Opens a CLI's bridge page, or the shared guide, from the installed extension (P01S11C03). */
+  async openBridgeGuide(brand?: string): Promise<void> {
+    const pick = await this.pickBridge(brand);
+    if (pick === undefined) return;
+    const guide = await this.bridgeGuide(pick || undefined);
+    if (guide) await vscode.window.showTextDocument(guide.uri, { preview: true });
+  }
+
+  /**
+   * Drafts a request for a member to call a CLI, after what the input already holds. Nothing runs until the user
+   * finishes the task and sends it; whether the member may bridge is for the guide's rules, not for this draft.
+   */
+  async draftBridge(brand?: string, origin?: ChatSession): Promise<void> {
+    // Run from the command palette, the draft belongs to the chat the user was in: the editor tab if it was active.
+    // Taken before the picker opens, which moves the focus.
+    origin ??= [...this.sessions].find((s) => s.panel?.active);
+    const pick = await this.pickBridge(brand);
+    if (pick === undefined) return;
+    const known = BRIDGE_BRANDS.find((b) => b.id === pick);
+    const guide = await this.bridgeGuide(known?.id);
+    if (!guide) return;
+    return this.toInput({ type: 'draft', text: bridgeDraft(guide.uri.fsPath, known?.label ?? t().bridges.unknownCli) }, origin);
+  }
+
+  /** Copies the whole onboarding text for an agent outside the extension, with this machine's descriptor folder. */
+  async copyOnboarding(brand?: string): Promise<void> {
+    const pick = await this.pickBridge(brand);
+    if (pick === undefined) return;
+    const known = BRIDGE_BRANDS.find((b) => b.id === pick);
+    const shared = await this.bridgeGuide(undefined);
+    const page = known && (await this.bridgeGuide(known.id));
+    if (!shared || (known && !page)) return;
+    const dir = descriptorDir(this.context.globalStorageUri).fsPath;
+    await vscode.env.clipboard.writeText(onboardingText(shared.text, dir, known && page ? { label: known.label, page: page.text } : undefined));
+    void vscode.window.showInformationMessage(t().bridges.copied(known?.label));
+  }
+
+  /** Opens the user's descriptor folder in the system file manager, creating it first. */
+  async openDescriptorDir(): Promise<void> {
+    const dir = descriptorDir(this.context.globalStorageUri);
+    await mkdir(dir.fsPath, { recursive: true });
+    await vscode.env.openExternal(dir);
   }
 
   private logger(): Logger {

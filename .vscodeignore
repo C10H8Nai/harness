@@ -12,3 +12,4 @@
 !dist/webview.js
 !dist/webview.css
 !dist/codicon.ttf
+!docs/cli-bridges/**

@@ -116,3 +116,13 @@ export function runPieces(m: Pick<ChatMessage, 'parts' | 'splits'>): RunPiece[] 
   pieces.push({ before, parts: m.parts.slice(from) });
   return pieces;
 }
+
+/**
+ * The input after a draft is added: the user's text stays exactly as typed (trailing spaces, indentation, blank lines
+ * included), and the draft starts its own paragraph after it.
+ */
+export function appendDraft(text: string, draft: string): string {
+  if (!text) return draft;
+  const gap = text.endsWith('\n\n') ? '' : text.endsWith('\n') ? '\n' : '\n\n';
+  return text + gap + draft;
+}

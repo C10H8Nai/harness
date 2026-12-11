@@ -144,6 +144,26 @@
         "command": "harness.copyLink",
         "title": "%command.copyLink%",
         "category": "Harness"
+      },
+      {
+        "command": "harness.openBridgeGuide",
+        "title": "%command.openBridgeGuide%",
+        "category": "Harness"
+      },
+      {
+        "command": "harness.draftBridge",
+        "title": "%command.draftBridge%",
+        "category": "Harness"
+      },
+      {
+        "command": "harness.copyOnboarding",
+        "title": "%command.copyOnboarding%",
+        "category": "Harness"
+      },
+      {
+        "command": "harness.openDescriptorDir",
+        "title": "%command.openDescriptorDir%",
+        "category": "Harness"
       }
     ],
     "menus": {

@@ -60,5 +60,7 @@ export type ToWebview =
   | { type: 'previews'; items: { path: string; data: string }[] }
   /** A member was just added: put its @name in the input, ahead of what is there, for the user to send. */
   | { type: 'mention'; name: string }
+  /** A request to bridge a CLI: goes after what the input holds, for the user to finish and send (P01S11C03). */
+  | { type: 'draft'; text: string }
   /** The agents a member's CLI offers, or why they couldn't be listed or the choice couldn't be saved. */
   | { type: 'memberAgents'; agent: AgentId; agents?: { id: string; description?: string }[]; error?: string };

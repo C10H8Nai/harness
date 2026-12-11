@@ -9,7 +9,8 @@ import { IMAGE_FILE } from '../../core/paths';
 import type { ToWebview } from '../../protocol';
 import { usePreview } from '../previews';
 import { acceptsSuggestion, offeredSuggestion } from '../suggestion';
-import { cx } from '../util';
+// Not core/restore's appendDraft: a bridge draft keeps the user's input exactly as typed (P01S11C03).
+import { appendDraft as appendAsTyped, cx } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
 import { AvatarFace } from './Looks';
 import { MembersPicker } from './MembersPicker';
@@ -21,6 +22,8 @@ export interface ComposerHandle {
   fill(text: string, mode?: Mode): void;
   /** Puts `@name ` ahead of the draft, keeping the draft, and leaves the caret after it. */
   mention(name: string): void;
+  /** Adds `text` after the draft as its own paragraph, and leaves the caret at the end for the user to finish it. */
+  append(text: string): void;
 }
 
 interface Props {
@@ -148,6 +151,14 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
       requestAnimationFrame(() => {
         area.current?.focus();
         area.current?.setSelectionRange(tag.length, tag.length);
+      });
+    },
+    append(added) {
+      const value = appendAsTyped(text, added);
+      setText(value);
+      requestAnimationFrame(() => {
+        area.current?.focus();
+        area.current?.setSelectionRange(value.length, value.length);
       });
     },
   }));

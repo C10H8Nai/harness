@@ -15,7 +15,7 @@ import { prompts } from '../core/prompts';
 import { exhaustedUntil, quotaError } from '../core/quota';
 import { manualMembers, registerMembers } from '../core/roster';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
-import { contextText, menuLeft } from '../webview/util';
+import { appendDraft, contextText, menuLeft } from '../webview/util';
 import { AGENT_IDS, AGENT_LABELS, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type Autonomy, type ChatMessage, type Conversation, type Prefs, type RunInbox, type RunRequest, type ToolPart } from '../core/types';
 
 const pkg = require('../../package.json');
@@ -1520,4 +1520,17 @@ test('background tasks (P01S14): counted while they run, each end kept once; too
     assert.equal(retried.route?.reason, t().reasons.retryInterrupted);
     assert.ok(asked.at(-1)!.prompt.includes(prompts().retryInterrupted), 'told it was cut off, not stopped');
   }
+});
+
+test('bridge draft: goes after the input exactly as typed, as its own paragraph (P01S11C03)', () => {
+  const draft = 'Following `guide.md`, call Goose through the shell to: ';
+  for (const text of ['', 'one line', 'trailing spaces   ', 'code:\n    indented\n', 'blank line after\n\n', '   ']) {
+    const out = appendDraft(text, draft);
+    assert.equal(out.slice(0, text.length), text, JSON.stringify(text));
+    assert.ok(out.endsWith(draft));
+  }
+  assert.equal(appendDraft('', 'D'), 'D');
+  assert.equal(appendDraft('a', 'D'), 'a\n\nD');
+  assert.equal(appendDraft('a\n', 'D'), 'a\n\nD');
+  assert.equal(appendDraft('a\n\n', 'D'), 'a\n\nD');
 });
