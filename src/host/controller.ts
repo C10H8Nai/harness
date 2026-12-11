@@ -399,6 +399,7 @@ export class Controller implements vscode.Disposable {
 
   dispose(): void {
     this.orch.stop();
+    for (const adapter of Object.values(this.adapters)) adapter.dispose?.();
     clearTimeout(this.emitTimer);
     clearTimeout(this.saveTimer);
     clearInterval(this.pollTimer);

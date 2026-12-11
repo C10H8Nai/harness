@@ -803,7 +803,8 @@ export class Orchestrator {
         );
 
         // A stale native session (deleted, other machine): start fresh once.
-        if (!outcome.ok && session && !ac.signal.aborted && !msg.parts.length && /session|conversation|thread|not found|no such/i.test(outcome.error ?? '')) {
+        const lost = outcome.sessionLost ?? /session|conversation|thread|not found|no such/i.test(outcome.error ?? '');
+        if (!outcome.ok && session && !ac.signal.aborted && !msg.parts.length && lost) {
           this.deps.log.info(`${route.agent}: session ${session.id} unusable (${outcome.error}); starting a new one`);
           delete conv.sessions[route.agent];
           session = undefined;

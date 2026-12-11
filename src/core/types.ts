@@ -95,6 +95,11 @@ export interface RunOutcome {
   structured?: unknown;
   error?: string;
   usage?: Usage;
+  /**
+   * The native session to resume is gone (true) or not (false). Undefined: the orchestrator guesses from the error,
+   * which a CLI's other "not found" errors (a plugin, a model) can fool.
+   */
+  sessionLost?: boolean;
 }
 
 export interface AgentStatus {
@@ -113,6 +118,8 @@ export interface AgentAdapter {
   readLimits?(): Promise<AgentLimits | undefined>;
   /** Models the CEO can pin this agent to. */
   listModels?(): Promise<string[]>;
+  /** Ends any process the adapter keeps between runs (the extension is going away). */
+  dispose?(): void;
 }
 
 // ---- Conversation model (shared with the webview) ----

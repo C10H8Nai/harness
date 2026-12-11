@@ -355,6 +355,7 @@ export const ru: Strings = {
     denied: (actions) => `Нет разрешения на: ${actions} — попробуйте режим «Правки»`,
     emptyReply: 'пустой ответ',
     noAnswer: (cli) => `${cli} завершил запуск без ответа`,
+    noReply: (cli, what) => `${cli} не ответил на ${what}`,
     items: (n) => `${n} пунктов`,
     inPath: (pattern, path) => `${pattern} в ${path}`,
   },

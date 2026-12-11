@@ -1,19 +1,22 @@
-import { open, readdir, readFile, writeFile, rm } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { open, readdir, readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { t } from '../../i18n';
-import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, LimitWindow, RunOutcome, RunRequest, Usage } from '../types';
-import { type Logger, nullLogger, resolveBinary, runJsonl, runText, truncate, tryParseJson } from '../proc';
-import { shortPath } from './claude';
+import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, LimitWindow, RunOutcome, RunRequest } from '../types';
+import { type Logger, nullLogger, resolveBinary, runJsonl, runText, tryParseJson } from '../proc';
+import { CodexServer, runCodexTurn } from './codexServer';
 
-/** Drives the official `codex` binary via `codex exec --json`. */
+/** Drives the official `codex` binary: turns on `codex app-server`, which a run can reach while Codex works. */
 export class CodexAdapter implements AgentAdapter {
   readonly id = 'codex' as const;
+  private readonly server: CodexServer;
 
   constructor(
     private readonly binary: () => string,
-    private readonly log: Logger = nullLogger,
-  ) {}
+    log: Logger = nullLogger,
+  ) {
+    this.server = new CodexServer(async () => (await resolveBinary(this.binary())) ?? this.binary(), log);
+  }
 
   async detect(): Promise<AgentStatus> {
     const path = await resolveBinary(this.binary());
@@ -27,59 +30,20 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   async run(req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
-    const path = (await resolveBinary(this.binary())) ?? this.binary();
-    const args = ['exec'];
-    if (req.sessionId) args.push('resume', req.sessionId);
-    args.push('--json', '--skip-git-repo-check');
-    if (req.model) args.push('-m', req.model);
-    if (req.effort) args.push('-c', `model_reasoning_effort="${req.effort}"`);
-    if (req.ephemeral) args.push('--ephemeral');
-
     const autonomy = req.ephemeral ? 'readonly' : req.autonomy;
-    if (autonomy === 'readonly') {
-      // No escalation requests: with `approvals_reviewer = "auto_review"` in the user's config they get auto-approved
-      // and the command runs outside the sandbox.
-      args.push('-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"');
-    } else if (autonomy === 'auto') {
-      args.push('-c', 'sandbox_mode="workspace-write"', '-c', 'sandbox_workspace_write.network_access=true');
-    } else {
-      args.push('-c', 'sandbox_mode="danger-full-access"', '-c', 'approval_policy="never"');
-    }
-
-    let schemaFile: string | undefined;
-    if (req.jsonSchema && !req.sessionId) {
-      schemaFile = join(tmpdir(), `harness-schema-${process.pid}-${Date.now()}.json`);
-      await writeFile(schemaFile, JSON.stringify(req.jsonSchema));
-      args.push('--output-schema', schemaFile);
-    }
-    args.push('-');
-
     // Codex has no "append system prompt" flag: new threads get the brief inline.
     const prompt = !req.sessionId && req.systemPrompt ? `${req.systemPrompt}\n\n---\n\n${req.prompt}` : req.prompt;
-
-    const state = new CodexStream(req.cwd, onEvent);
-    try {
-      const res = await runJsonl(path, args, { cwd: req.cwd, stdin: prompt, signal, log: this.log }, (line) =>
-        state.handle(tryParseJson(line)),
-      );
-      const sessionId = state.threadId ?? req.sessionId;
-
-      if (sessionId && !req.ephemeral) {
-        const limits = await readCodexLimits(sessionId).catch(() => undefined);
-        if (limits) onEvent({ kind: 'limits', limits });
-      }
-
-      if (res.aborted) return { ok: false, text: state.text, sessionId, error: t().cli.stopped };
-      if (state.failure || (res.code !== 0 && !state.completed)) {
-        const error = state.failure ?? (res.stderr.trim().split('\n').slice(-3).join('\n') || t().cli.exited('codex', res.code));
-        return { ok: false, text: state.text, sessionId, error, usage: state.usage };
-      }
-      let structured: unknown;
-      if (req.jsonSchema) structured = tryParseJson(state.lastMessage.trim());
-      return { ok: true, text: state.text, sessionId, structured, usage: state.usage };
-    } finally {
-      if (schemaFile) await rm(schemaFile, { force: true });
+    const out = await runCodexTurn(this.server, req, autonomy, prompt, onEvent, signal);
+    if (out.sessionId && !req.ephemeral) {
+      const limits = await readCodexLimits(out.sessionId).catch(() => undefined);
+      if (limits) onEvent({ kind: 'limits', limits });
     }
+    return out;
+  }
+
+  /** Ends the app server and the turns it still runs. */
+  dispose(): void {
+    this.server.dispose();
   }
 
   /** Live quota from the app server; the newest session log if that fails. */
@@ -102,101 +66,6 @@ export function parseCodexModels(cache: any): string[] {
     .filter((m) => typeof m?.slug === 'string' && m.visibility !== 'hide')
     .sort((a, b) => (a.priority ?? 99) - (b.priority ?? 99))
     .map((m) => m.slug);
-}
-
-class CodexStream {
-  threadId?: string;
-  usage?: Usage;
-  failure?: string;
-  completed = false;
-  text = '';
-  lastMessage = '';
-  private messageText = new Map<string, string>();
-  private startedTools = new Set<string>();
-
-  constructor(
-    private readonly cwd: string,
-    private readonly emit: (e: AgentEvent) => void,
-  ) {}
-
-  handle(ev: any): void {
-    if (!ev || typeof ev !== 'object') return;
-    switch (ev.type) {
-      case 'thread.started':
-        this.threadId = ev.thread_id;
-        this.emit({ kind: 'session', id: ev.thread_id });
-        break;
-      case 'item.started':
-      case 'item.updated':
-      case 'item.completed':
-        this.handleItem(ev.item ?? {}, ev.type === 'item.completed');
-        break;
-      case 'turn.completed':
-        this.completed = true;
-        if (ev.usage) {
-          this.usage = { input: ev.usage.input_tokens ?? 0, output: ev.usage.output_tokens ?? 0, cached: ev.usage.cached_input_tokens ?? 0 };
-          this.emit({ kind: 'usage', usage: this.usage });
-        }
-        break;
-      case 'turn.failed':
-        this.failure = ev.error?.message ?? t().cli.turnFailed;
-        break;
-      case 'error':
-        this.failure = ev.message ?? t().cli.codexError;
-        break;
-    }
-  }
-
-  private handleItem(item: any, completed: boolean): void {
-    const id = String(item.id ?? '');
-    switch (item.type) {
-      case 'agent_message': {
-        const full = String(item.text ?? '');
-        const prev = this.messageText.get(id);
-        if (prev === undefined) {
-          if (!full) return;
-          const newBlock = this.text.length > 0;
-          this.text += (newBlock ? '\n\n' : '') + full;
-          this.emit({ kind: 'text', delta: full, newBlock });
-        } else if (full.startsWith(prev) && full.length > prev.length) {
-          const delta = full.slice(prev.length);
-          this.text += delta;
-          this.emit({ kind: 'text', delta });
-        }
-        this.messageText.set(id, full);
-        if (completed) this.lastMessage = full;
-        break;
-      }
-      case 'command_execution':
-        this.tool(id, 'Shell', truncate(String(item.command ?? ''), 140));
-        if (completed) this.emit({ kind: 'tool_done', id, ok: item.exit_code === 0 || item.status === 'completed' });
-        break;
-      case 'file_change': {
-        const paths = (item.changes ?? []).map((c: any) => shortPath(String(c.path ?? ''), this.cwd));
-        this.tool(id, 'Edit', truncate(paths.join(', '), 140));
-        if (completed) this.emit({ kind: 'tool_done', id, ok: item.status !== 'failed' });
-        break;
-      }
-      case 'mcp_tool_call':
-        this.tool(id, `${item.server ?? 'mcp'}.${item.tool ?? ''}`);
-        if (completed) this.emit({ kind: 'tool_done', id, ok: item.status !== 'failed' });
-        break;
-      case 'web_search':
-        this.tool(id, 'WebSearch', truncate(String(item.query ?? ''), 140));
-        if (completed) this.emit({ kind: 'tool_done', id, ok: true });
-        break;
-      case 'todo_list':
-        this.tool(id, 'Plan', Array.isArray(item.items) ? t().cli.items(item.items.length) : undefined);
-        if (completed) this.emit({ kind: 'tool_done', id, ok: true });
-        break;
-    }
-  }
-
-  private tool(id: string, name: string, detail?: string): void {
-    if (this.startedTools.has(id)) return;
-    this.startedTools.add(id);
-    this.emit({ kind: 'tool', id, name, detail });
-  }
 }
 
 /**
