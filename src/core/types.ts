@@ -59,8 +59,37 @@ export interface Usage {
   cached?: number;
 }
 
+export interface Question {
+  id: string;
+  prompt: string;
+  header?: string;
+  options: { id: string; label: string; description?: string }[];
+  multiple: boolean;
+  allowOther: boolean;
+  secret?: boolean;
+}
+
+export interface Selection {
+  options: string[];
+  text?: string;
+}
+
+export type QuestionReply = { cancel: true } | { answers: Record<string, Selection> };
+
+export interface QuestionCard {
+  id: string;
+  questions: Question[];
+  status: 'waiting' | 'sending' | 'answered' | 'cancelled' | 'interrupted';
+  invalid?: string;
+  answers?: Record<string, Selection>;
+}
+
+/** Each invocation binds one live transport request. Writing is not an acknowledgement. */
+export type AskUser = (questions: Question[], send: (reply: QuestionReply) => boolean) => (accepted: boolean) => void;
+
 /** A single call into an agent CLI. */
 export interface RunRequest {
+  askUser?: AskUser;
   prompt: string;
   cwd: string;
   model?: string;
@@ -258,6 +287,7 @@ export interface PlanTask {
 export type MessageStatus = 'routing' | 'streaming' | 'done' | 'error' | 'stopped';
 
 export interface ChatMessage {
+  questions?: QuestionCard[];
   id: string;
   role: 'user' | 'agent' | 'system';
   agent?: AgentId;
@@ -350,6 +380,10 @@ export interface AgentSession {
   id: string;
   /** Index of the last conversation message this agent has been shown. */
   seen: number;
+}
+
+export function waitingForUser(conv: Pick<Conversation, 'messages'>): boolean {
+  return conv.messages.some((m) => m.status === 'streaming' && m.questions?.some((c) => c.status === 'waiting'));
 }
 
 export interface Conversation {

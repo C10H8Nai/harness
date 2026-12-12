@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { formatReset, t } from '../i18n';
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
 import { prompts } from './prompts';
+import { acceptsQuestions, interruptQuestions, Questions } from './questions';
 import type { Logger } from './proc';
 import { truncate } from './proc';
 import { exhaustedUntil, quotaError } from './quota';
@@ -198,6 +199,8 @@ export class Orchestrator {
   /** Runs in progress that can take a message mid-turn (P01S04C03), by their message. */
   private inboxes = new Map<string, RunInbox>();
 
+  readonly questions = new Questions(() => this.deps.onChange());
+
   constructor(private readonly deps: OrchestratorDeps) {}
 
   get running(): boolean {
@@ -225,6 +228,7 @@ export class Orchestrator {
     this.stop();
     // Runs interrupted by a reload can't be resumed: mark them stopped.
     for (const m of conv.messages) {
+      interruptQuestions(m);
       if (m.status === 'streaming' || m.status === 'routing') m.status = 'stopped';
       // Tools end the way they do when a run ends: only a finished reply counts them as done.
       for (const p of m.parts) if (p.type === 'tool' && p.status === 'running') p.status = toolEnd(m.status);
@@ -251,6 +255,7 @@ export class Orchestrator {
    */
   stop(closing = false): void {
     if (!closing) this.takeBack(this.conversation);
+    this.questions.close();
     for (const ac of this.controllers.keys()) ac.abort();
     for (const m of this.conversation.messages) if (m.status === 'routing') m.status = 'stopped';
     this.deps.onChange();
@@ -1184,6 +1189,8 @@ export class Orchestrator {
             systemPrompt: o.ephemeral ? undefined : teamBrief(route.agent, this.deps.cwd()),
             ephemeral: o.ephemeral,
             inbox,
+            askUser: (route.agent === 'claude' || route.agent === 'codex') && inbox && acceptsQuestions(o) && !this.deps.fromPhone?.()
+              ? this.questions.forRun(msg, ac.signal) : undefined,
           },
           (ev) => this.apply(msg, ev),
           ac.signal,
@@ -1191,7 +1198,7 @@ export class Orchestrator {
 
         // A stale native session (deleted, other machine): start fresh once.
         const lost = outcome.sessionLost ?? /session|conversation|thread|not found|no such/i.test(outcome.error ?? '');
-        if (!outcome.ok && !outcome.stopped && session && !ac.signal.aborted && !msg.parts.length && lost) {
+        if (!outcome.ok && !outcome.stopped && session && !ac.signal.aborted && !msg.parts.length && !msg.questions?.length && lost) {
           this.deps.log.info(`${route.agent}: session ${session.id} unusable (${outcome.error}); starting a new one`);
           if (!o.side) delete conv.sessions[route.agent];
           session = undefined;
@@ -1225,6 +1232,7 @@ export class Orchestrator {
       msg.error = errorText(e);
       this.deps.log.error(`${route.agent} run failed: ${errorText(e)}`);
     } finally {
+      this.questions.close(msg);
       this.controllers.delete(ac);
       this.inboxes.delete(msg.id);
       for (const p of msg.parts) if (p.type === 'tool' && p.status === 'running') p.status = toolEnd(msg.status);

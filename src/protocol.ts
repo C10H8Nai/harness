@@ -1,7 +1,8 @@
-import type { AgentId, Prefs, TurnStop, ViewState } from './core/types';
+import type { AgentId, Prefs, QuestionReply, TurnStop, ViewState } from './core/types';
 
 /** Webview → extension host. */
 export type ToHost =
+  | { type: 'answerQuestion'; cardId: string; reply: QuestionReply }
   | { type: 'ready' }
   | { type: 'focus' }
   | { type: 'sidebarDraft'; draft: string }

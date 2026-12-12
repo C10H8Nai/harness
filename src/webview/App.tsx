@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } f
 import { usable, withMembers } from '../core/members';
 import { exhaustedUntil } from '../core/quota';
 import { panelMemory } from '../core/restore';
-import { AGENT_LABELS, sameStopWork, stopWork, type ChatMessage, type Mode, type Prefs, type ViewState } from '../core/types';
+import { AGENT_LABELS, waitingForUser, sameStopWork, stopWork, type ChatMessage, type Mode, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
 import { Composer, type ComposerHandle } from './components/Composer';
@@ -184,6 +184,9 @@ export function App() {
         <button className="scroll-down" onClick={scrollDown} title={t().scrollDown}>
           <i className="codicon codicon-arrow-down" />
         </button>
+      )}
+      {state.queue.length > 0 && waitingForUser(state.conversation) && (
+        <div className="question-queued" role="status">{t().question.queued}</div>
       )}
       {state.trusted ? (
         <Composer

@@ -1931,3 +1931,31 @@ kbd {
 .team-card.excluded {
   border-left-style: dashed;
 }
+.question-card {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+.question-card[data-status="waiting"] { border-color: var(--accent); }
+.question-status, .question-card small, .question-queued { display: block; color: var(--muted); font-weight: normal; }
+.question-queued { padding: 4px 12px; }
+.question-card fieldset { border: 0; margin: 8px 0 0; padding: 0; min-width: 0; }
+.question-card legend { font-weight: 600; max-width: 100%; padding: 0; }
+.question-option { display: flex; align-items: flex-start; gap: 6px; padding: 4px 0; cursor: pointer; }
+.question-option input { flex: none; width: auto; margin: 3px 0; }
+.question-text {
+  display: block;
+  width: 100%;
+  font: inherit;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--border);
+  padding: 5px;
+}
+.question-error { color: var(--bad); }
+.question-actions { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
+.question-actions button { padding: 4px 9px; border-radius: 4px; background: var(--surface-2); white-space: normal; }
+.question-actions button[type="submit"] { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
+.question-card :focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }

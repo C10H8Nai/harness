@@ -4,6 +4,8 @@ import { t } from '../../i18n';
 import { prompts } from '../prompts';
 import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, BackgroundTask, LimitWindow, RunInbox, RunOutcome, RunRequest, TurnStop, Usage } from '../types';
 import { type Logger, nullLogger, resolveBinary, runJsonl, runText, type StdinPipe, truncate, tryParseJson } from '../proc';
+import { acceptsQuestions } from '../questions';
+import { ClaudeQuestions } from './claudeQuestions';
 import { localTime } from '../quota';
 
 const READONLY_COMMANDS = ['git status', 'git diff', 'git log', 'git show', 'git branch', 'ls', 'find', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'tree', 'pwd'];
@@ -21,6 +23,7 @@ const readonlyHint = (browser: boolean) => prompts().readonlyClaude(READONLY_COM
 /** Drives the official `claude` binary in print mode with stream-json output. */
 export class ClaudeAdapter implements AgentAdapter {
   readonly id = 'claude' as const;
+  private unsupportedQuestions?: string;
 
   constructor(
     private readonly binary: () => string,
@@ -63,27 +66,41 @@ export class ClaudeAdapter implements AgentAdapter {
     }
 
     const prompt = req.autonomy === 'readonly' && !req.ephemeral ? req.prompt + readonlyHint(chrome) : req.prompt;
+    const questions = req.askUser && this.unsupportedQuestions !== path && req.inbox && acceptsQuestions(req)
+      ? new ClaudeQuestions(req.askUser) : undefined;
+    questions?.configure(args, req.autonomy === 'readonly');
     // Created below; read only once events arrive. A tool that ends in error after an interrupt was stopped, not failed.
-    const state: StreamState = new StreamState(req.cwd, onEvent, (): boolean => !!inbox?.interrupted);
+    const state: StreamState = new StreamState(req.cwd, onEvent, (): boolean => !!inbox?.interrupted, questions);
     const inbox = req.inbox && new Inbox(req.inbox, { background: () => state.backgroundRunning, inTurn: () => state.inTurn });
     if (inbox) args.push('--input-format', 'stream-json', '--replay-user-messages');
     const res = await runJsonl(
       path,
       args,
-      { cwd: req.cwd, stdin: inbox ? userLine(prompt) : prompt, onStdin: inbox?.open, signal, log: this.log },
+      {
+        cwd: req.cwd, stdin: inbox ? userLine(prompt) : prompt, signal, log: this.log,
+        onStdin: inbox ? (pipe) => { inbox.open(pipe); questions?.open(pipe); } : undefined,
+      },
       (line) => {
         // The process was ended for a message it would have taken in after its turn: what it still prints doesn't
         // change the result. Otherwise the run goes on until the process exits: background tasks keep it going after
         // the turn's result and wake it with how they ended, a turn of its own in this same run (P01S14).
         if (inbox?.cut) return;
         const ev = tryParseJson(line);
+        questions?.handle(ev);
         inbox?.handle(ev, state.backgroundRunning);
         state.handle(ev);
       },
     );
+    questions?.close();
     inbox?.close();
 
     if (res.aborted) return { ok: false, text: state.text, sessionId: state.sessionId, error: t().cli.stopped };
+    // Avoid replaying a prompt on an unknown delivery outcome. Disable only for a clear option error at startup.
+    if (questions && !state.sessionId && !state.result &&
+        /(?:unknown|unrecognized|unsupported) option[^\n]*--(?:permission-prompt-tool|mcp-config|input-format|replay-user-messages|disallowedTools)/i.test(res.stderr)) {
+      this.unsupportedQuestions = path;
+      return { ok: false, text: state.text, error: t().question.unsupported };
+    }
     const r = state.result;
     // The last turn is one the CEO stopped (P01S14C02); a turn begun after it that broke off is an error, below.
     if (r && r === inbox?.stoppedResult && !state.unfinished) return { ok: false, stopped: true, text: state.text, sessionId: state.sessionId, error: t().cli.stopped, usage: state.usage };
@@ -301,6 +318,7 @@ class StreamState {
     private readonly emit: (e: AgentEvent) => void,
     /** An interrupt went out for the turn in progress (P01S14C02). */
     private readonly interrupted: () => boolean = () => false,
+    private readonly questions?: ClaudeQuestions,
   ) {}
 
   handle(ev: any): void {
@@ -332,7 +350,7 @@ class StreamState {
         for (const block of msg.content ?? []) {
           if (block.type === 'text' && !streamed && block.text) {
             this.pushText(block.text, true);
-          } else if (block.type === 'tool_use') {
+          } else if (block.type === 'tool_use' && !this.questions?.isQuestionTool(block.name)) {
             if (typeof block.input?.description === 'string') this.toolDescriptions.set(block.id, block.input.description);
             this.emit({ kind: 'tool', id: block.id, name: block.name, detail: describeTool(block.name, block.input, this.cwd) });
           }

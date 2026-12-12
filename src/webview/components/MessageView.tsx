@@ -18,6 +18,7 @@ import { t } from '../../i18n';
 import { AGENT_SHORT, cx, formatDuration, formatTokens, isFileTool, toolIcon } from '../util';
 import { post } from '../vscode';
 import { Markdown } from './Markdown';
+import { QuestionForm } from './QuestionForm';
 
 const TEAM_STATUS_ICONS: Record<TeamStatus['status'], string> = {
   done: 'pass-filled',
@@ -85,6 +86,7 @@ function AgentMessage({ message: m, busy, canReview, outOfQuota, piece }: Props)
   const head = piece?.first ?? true;
   const tail = piece?.last ?? true;
   const whole = head && tail;
+  const asking = m.questions?.some((q) => q.status === 'waiting' || q.status === 'sending');
   const raw = messageText(m);
   // Plans and checks end with machine-readable blocks for the orchestrator; hide them while they stream too.
   const isPlan = m.kind === 'plan' || m.kind === 'report';
@@ -123,9 +125,10 @@ function AgentMessage({ message: m, busy, canReview, outOfQuota, piece }: Props)
 
         <div className={cx('msg-content', collapsible && !expanded && 'collapsed')}>
           {/* The turn over and only background tasks left (P01S14): its tools show as done, none is still going. */}
-          <Parts parts={parts} live={live && tail && !m.turnEnded} />
+          <Parts parts={parts} live={live && tail && !asking && !m.turnEnded} />
         </div>
-        {tail && isPlan && live && raw.includes('```team-') && (
+        {tail && m.questions?.map((card) => <QuestionForm key={card.id} card={card} />)}
+        {tail && isPlan && live && !asking && raw.includes('```team-') && (
           <div className="thinking">
             {raw.includes('```team-plan') ? s.assigning : s.summing}
             <span className="dots" />
@@ -149,7 +152,7 @@ function AgentMessage({ message: m, busy, canReview, outOfQuota, piece }: Props)
         {tail && awaitingBackground && (
           <div className="bg-waiting">{m.turnStopped ? s.turnStopped(backgroundRunning) : s.backgroundRunning(backgroundRunning)}</div>
         )}
-        {tail && waiting && !awaitingBackground && (
+        {tail && !asking && waiting && !awaitingBackground && (
           <div className="thinking">
             {s.thinking}<span className="dots" />
           </div>

@@ -86,6 +86,7 @@ function appServer(dir: string, fixtures: string[]): string {
 ${APP_SERVER}`);
   return `if [ "$1" = "app-server" ]; then exec node "${join(dir, 'app-server.js')}"; fi`;
 }
+// Interactive print mode keeps stdin open for control replies until the final result.
 const VERSION = 'if [ "$1" = "--version" ]; then echo "0.0.0-fake"; exit 0; fi';
 /**
  * Reads the prompt. A Claude run that takes messages mid-turn (`--input-format stream-json`, P01S04C03) keeps stdin
