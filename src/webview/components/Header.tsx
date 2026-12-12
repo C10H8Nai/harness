@@ -234,7 +234,7 @@ function HistoryMenu({ items, currentId, onClose }: { items: ViewState['history'
             }}
           >
             <span className="history-title">{h.title}</span>
-            <span className="history-time">{relativeTime(h.updatedAt)}</span>
+            <span className="history-time">{h.unsaved ? s.save.failed : relativeTime(h.updatedAt)}</span>
           </button>
           <button className="icon-button subtle" title={s.header.delete} onClick={() => post({ type: 'deleteChat', id: h.id })}>
             <i className="codicon codicon-trash" />

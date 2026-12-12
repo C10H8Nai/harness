@@ -8,6 +8,8 @@ import test from 'node:test';
 import { fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
 import type { ViewState } from '../core/types';
 import { activate } from '../extension';
+import { newConversation } from '../core/orchestrator';
+import { ConversationStore } from '../host/store';
 import * as vscode from './vscode-mock';
 
 // Hermetic: no quota from this machine's own Codex sessions.
@@ -57,6 +59,115 @@ function startHost(settings: Record<string, unknown> = {}) {
   };
   return { root, webview, last, dispose, context };
 }
+
+test('saving: retain the latest text, retry once and isolate unsaved chats from the disk index', async () => {
+  const storageUri = vscode.Uri.file(mkdtempSync(join(tmpdir(), 'harness-save-')));
+  const context: any = { storageUri, workspaceState: vscode.memento() };
+  const transitions: unknown[] = [];
+  const a = newConversation();
+  a.messages.push({ id: 'a', role: 'user', status: 'done', createdAt: 1, parts: [{ type: 'text', text: 'old' }] });
+  const b = { ...newConversation(), title: 'B', messages: [...a.messages] };
+  const store = new ConversationStore(context, () => transitions.push(store.saveStatus(a.id)));
+  const write = vscode.workspace.fs.writeFile;
+  let failed = true;
+  let attempts = 0;
+  vscode.workspace.fs.writeFile = async (uri, data) => {
+    if (uri.fsPath.endsWith(a.id + '.json')) {
+      attempts++;
+      if (failed) throw new Error('ENOSPC');
+    }
+    return write(uri, data);
+  };
+  try {
+    await store.save(a);
+    a.messages[0] = { ...a.messages[0], parts: [{ type: 'text', text: 'new' }] };
+    await store.save(a);
+    await store.save(b);
+    assert.deepEqual(transitions, ['failed'], 'one warning even across checkpoints');
+    assert.deepEqual(store.list().map((e) => e.id), [b.id]);
+    assert.equal(store.history().filter((e) => e.unsaved && e.id === a.id).length, 1);
+    assert.deepEqual((await store.load(a.id))?.messages, a.messages);
+    await Promise.all([store.retry(a, false), store.retry(a, false)]);
+    assert.equal(attempts, 3, 'a second click does not add a write');
+    assert.equal(store.saveStatus(a.id), 'retryFailed');
+    failed = false;
+    await store.retry(a, false);
+    assert.equal(store.lastId(), b.id, 'retrying a tab does not take over the sidebar');
+    assert.deepEqual(transitions, ['failed', 'retrying', 'retryFailed', 'retrying', undefined]);
+    const fresh = new ConversationStore(context);
+    assert.deepEqual((await fresh.load(a.id))?.messages, a.messages);
+    assert.equal(fresh.history().filter((e) => e.id === a.id && !e.unsaved).length, 1);
+    await store.retry(a);
+    assert.equal(attempts, 4, 'stale retry after success ignored');
+  } finally {
+    vscode.workspace.fs.writeFile = write;
+  }
+});
+
+test('saving: index failure, automatic recovery and deletion while a failed save is pending', async () => {
+  const storageUri = vscode.Uri.file(mkdtempSync(join(tmpdir(), 'harness-index-')));
+  const state = vscode.memento();
+  const update = state.update;
+  const store = new ConversationStore({ storageUri, workspaceState: state } as any);
+  const c = newConversation();
+  c.messages.push({ id: 'a', role: 'user', status: 'done', createdAt: 1, parts: [] });
+  let fail = false;
+  state.update = async (key, value) => {
+    if (fail && key === 'harness.conversations' && Array.isArray(value) && value.length) throw new Error('write failed');
+    return update(key, value);
+  };
+  await store.save(c);
+  fail = true;
+  c.title = 'new title';
+  await store.save(c);
+  assert.equal(store.saveStatus(c.id), 'failed');
+  assert.equal(store.history().length, 1);
+  assert.equal(store.history()[0].title, 'new title');
+  fail = false;
+  await store.save(c);
+  assert.equal(store.saveStatus(c.id), undefined);
+  assert.equal(store.list()[0].title, 'new title');
+  fail = true;
+  await store.save(c);
+  const retry = store.retry(c);
+  const removed = store.remove(c.id);
+  await Promise.all([retry, removed]);
+  assert.equal(store.saveStatus(c.id), undefined);
+  assert.equal(await store.load(c.id), undefined);
+  assert.deepEqual(store.history(), []);
+});
+
+test('saving: retry targets the chat on screen and never resends the prompt', async () => {
+  const { webview, last, dispose, context } = startHost();
+  const write = vscode.workspace.fs.writeFile;
+  let blocked = true;
+  vscode.workspace.fs.writeFile = async (uri, data) => {
+    if (blocked && uri.fsPath.startsWith(context.storageUri.fsPath) && uri.fsPath.endsWith('.json')) throw new Error('ENOSPC');
+    return write(uri, data);
+  };
+  try {
+    webview.send({ type: 'ready' });
+    const ready = await until(() => last()?.agents.some((a) => a.id === 'claude' && a.installed) ? last() : undefined, 'Claude detected');
+    const id = ready.conversation.id;
+    webview.send({ type: 'send', text: '@claude read version', prefs: ready.prefs });
+    await until(() => last()?.saveStatus === 'failed' && !last()?.running, 'failed save shown');
+    assert.equal(last()!.history.find((e) => e.id === id)?.unsaved, true);
+    await webview.send({ type: 'retrySave', id: 'other' });
+    await webview.send({ type: 'ready' });
+    assert.equal(last()?.saveStatus, 'failed');
+    await webview.send({ type: 'retrySave', id });
+    await until(() => last()?.saveStatus === 'retryFailed', 'continued failure');
+    blocked = false;
+    await webview.send({ type: 'retrySave', id });
+    await until(() => !last()?.saveStatus && last()?.history.some((e) => e.id === id && !e.unsaved), 'warning cleared');
+    const saved = await new ConversationStore(context).load(id);
+    assert.equal(saved?.messages.filter((m) => m.role === 'user').length, 1);
+    assert.equal(saved?.messages.filter((m) => m.role === 'agent' && m.status === 'done').length, 1);
+  } finally {
+    vscode.workspace.fs.writeFile = write;
+    dispose();
+  }
+});
 
 test('extension host: chat, mentions, brainstorm, review, persistence', async () => {
   const { root, webview, last, dispose } = startHost();

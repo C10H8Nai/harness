@@ -70,7 +70,7 @@ export class Controller implements vscode.Disposable {
     mkdirSync(scratch, { recursive: true });
     const router = new Router(() => this.routerConfig(), this.adapters, () => scratch);
 
-    this.store = new ConversationStore(context);
+    this.store = new ConversationStore(context, () => this.scheduleEmit());
     this.limits = context.globalState.get('harness.limits', {});
     this.prefs = { ...DEFAULT_PREFS, ...context.globalState.get<Partial<Prefs>>('harness.prefs', {}) };
 
@@ -226,6 +226,9 @@ export class Controller implements vscode.Disposable {
         return this.orch.stop();
       case 'prefs':
         return this.setPrefs(m.prefs);
+      case 'retrySave':
+        if (m.id === this.orch.conversation.id) return this.store.retry(this.orch.conversation);
+        return;
       case 'newChat':
         return this.newChat();
       case 'openChat': {
@@ -283,16 +286,17 @@ export class Controller implements vscode.Disposable {
   }
 
   private emit(): void {
-    const msg: ToWebview = { type: 'state', state: this.viewState() };
+    const msg: ToWebview = { type: 'state', state: this.viewState(true) };
     for (const w of this.webviews) void w.postMessage(msg);
     this.telegram.notify();
   }
 
-  private viewState(): ViewState {
+  private viewState(desktop = false): ViewState {
     const busy = this.orch.busyAgents();
     return {
       conversation: this.orch.conversation,
-      history: this.store.list(),
+      saveStatus: desktop ? this.store.saveStatus(this.orch.conversation.id) : undefined,
+      history: desktop ? this.store.history() : this.store.list(),
       agents: AGENT_IDS.map((id) => ({
         id,
         label: AGENT_LABELS[id],

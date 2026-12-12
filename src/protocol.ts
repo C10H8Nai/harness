@@ -9,6 +9,7 @@ export type ToHost =
   | { type: 'newChat' }
   | { type: 'openChat'; id: string }
   | { type: 'deleteChat'; id: string }
+  | { type: 'retrySave'; id: string }
   | { type: 'review'; id: string }
   | { type: 'fix'; id: string }
   | { type: 'rerun'; id: string; stronger: boolean }

@@ -95,6 +95,14 @@ export function App() {
   return (
     <div className="app">
       <Header state={state} prefs={prefs} onPrefs={updatePrefs} />
+      {state.saveStatus && (
+        <div className="save-warning" role="status" title={t().save.hint}>
+          <span>{t().save[state.saveStatus]}</span>
+          <button disabled={state.saveStatus === 'retrying'} onClick={() => post({ type: 'retrySave', id: state.conversation.id })}>
+            {t().save.retry}
+          </button>
+        </div>
+      )}
       <div className="messages" ref={scroller} onScroll={onScroll}>
         <div className="messages-inner">
           {messages.length === 0 ? (

@@ -256,7 +256,8 @@ export interface TelegramView {
 
 export interface ViewState {
   conversation: Conversation;
-  history: { id: string; title: string; updatedAt: number }[];
+  saveStatus?: 'failed' | 'retrying' | 'retryFailed';
+  history: { id: string; title: string; updatedAt: number; unsaved?: boolean }[];
   agents: AgentView[];
   running: boolean;
   /** Messages the CEO sent while the team was busy. */
