@@ -23,6 +23,14 @@ export const zhTW: Strings = {
   dateLocale: 'zh-TW',
   newChat: '新對話',
 
+  save: {
+    failed: '尚未存檔',
+    retrying: '正在存檔…',
+    retryFailed: '重試失敗，尚未存檔',
+    retry: '重試',
+    hint: '請在重載或關閉視窗前重試，以免遺失內容。',
+  },
+
   time: {
     seconds: (s) => `${s} 秒`,
     minutes: (m, s) => (s ? `${m} 分 ${s} 秒` : `${m} 分`),
