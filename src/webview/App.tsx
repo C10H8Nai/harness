@@ -1,6 +1,6 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { pickReviewer, withMembers } from '../core/members';
-import { exhaustedUntil } from '../core/quota';
+import { exhaustedUntil, spentUntil } from '../core/quota';
 import { agentName, setLooks } from '../core/appearance';
 import { panelMemory } from '../core/restore';
 import { registerMembers } from '../core/roster';
@@ -13,13 +13,30 @@ import { EmptyState } from './components/EmptyState';
 import { FollowupCard } from './components/FollowupCard';
 import { Header } from './components/Header';
 import { LookStyles } from './components/Looks';
-import { MessageView, type Piece, RoundHeader } from './components/MessageView';
+import { MessageActions, MessageView, type Piece, RoundHeader } from './components/MessageView';
 import type { ReviewChoice } from './components/ReviewPicker';
 import { StopChoice, type StopChoosing } from './components/StopChoice';
 import { TrustNotice } from './components/TrustNotice';
 import { pageSuggestion } from './suggestion';
 import { runPieces } from './util';
 import { loadUiState, post, saveUiState } from './vscode';
+
+// Split ranges belong to one immutable webview message. Keep the first fragment even before
+// the first cut so a tool list stays open when a steering message is inserted below it.
+type Stretch = { before: string[]; piece?: Piece };
+const uncut: Stretch[] = [{ before: [] }];
+const stretches = new WeakMap<ChatMessage, Stretch[]>();
+
+function messageStretches(m: ChatMessage): Stretch[] {
+  if (!m.splits?.length) return uncut;
+  const saved = stretches.get(m);
+  if (saved) return saved;
+  const rows = runPieces(m).map(({ before, parts }, k, all) => ({
+    before, piece: { parts, first: k === 0, last: k === all.length - 1 },
+  }));
+  stretches.set(m, rows);
+  return rows;
+}
 
 export function App() {
   const [state, setState] = useState<ViewState>();
@@ -155,6 +172,16 @@ export function App() {
 
   const pick = useCallback((text: string, mode: Mode) => composer.current?.fill(text, mode), []);
 
+  const busy = !!state?.running || !state?.trusted;
+  const agents = useMemo(() => (state && prefs ? withMembers(state.agents, prefs) : []), [state?.agents, prefs]);
+  // Quotas can expire during a stream, even if the agent data itself has not changed.
+  const spent = spentUntil(agents.find((a) => a.id === prefs?.reviewer)?.limits);
+  const actions = useMemo(() => {
+    if (!prefs) return null;
+    const review: ReviewChoice = { agents, reviewer: prefs.reviewer, pick: (id) => updatePrefs(pickReviewer(prefs, id)) };
+    return { busy, review };
+  }, [busy, agents, prefs, spent, updatePrefs]);
+
   if (!state || !prefs) {
     return (
       <div className="loading">
@@ -169,64 +196,78 @@ export function App() {
   // The host's roster: ids, labels and @names of the user's members, checked against the looks set above.
   registerMembers(state.extraMembers ?? []);
   const { messages } = state.conversation;
+  // Index discussion participants once, preserving the message order and repeated names.
+  const rounds = new Map<string, string[]>();
+  for (const m of messages) {
+    if (!m.round || !m.agent || m.kind === 'synthesis') continue;
+    const labels = rounds.get(m.round) ?? [];
+    labels.push(agentName(m.agent));
+    rounds.set(m.round, labels);
+  }
   // Those taken back only wait for the input to take their text.
   const followups = (state.conversation.followups ?? []).filter((f) => !f.back);
-  // The chat's members as picked here, before the host's next state confirms them.
-  const agents = withMembers(state.agents, prefs);
-  const review: ReviewChoice = { agents, reviewer: prefs.reviewer, pick: (reviewer) => updatePrefs(pickReviewer(prefs, reviewer)) };
   const outOfQuota = new Set(state.agents.filter((a) => exhaustedUntil(a.limits)).map((a) => a.id));
+  const handOver = (m: ChatMessage) => (m.status === 'error' || m.status === 'stopped') && !!m.agent && outOfQuota.has(m.agent);
   // A message a run took in mid-turn shows inside that run, where it was read (P01S04C06); the earliest run has it.
   // Every run renders as its pieces, one before any cut, so the first cut keeps what is already shown (open tool lists).
   const byId = new Map(messages.map((m) => [m.id, m]));
   const takenIn = new Map<string, string>();
   for (const m of messages) for (const cut of m.splits ?? []) if (!takenIn.has(cut.message)) takenIn.set(cut.message, m.id);
+  const day = new Date().toDateString();
   const view = (m: ChatMessage, piece?: Piece) => (
-    <MessageView message={m} busy={state.running || !state.trusted} review={review} outOfQuota={outOfQuota} piece={piece} />
+    <MessageView
+      message={m}
+      handOver={handOver(m)}
+      piece={piece}
+      locale={state.locale}
+      looks={state.looks}
+      extraMembers={state.extraMembers}
+      day={day}
+    />
   );
 
   return (
     <div className="app">
       <LookStyles looks={state.looks} />
       <Header state={{ ...state, agents }} prefs={prefs} onPrefs={updatePrefs} />
-      <div className="messages" ref={scroller} onScroll={onScroll}>
-        <div className="messages-inner">
-          {messages.length === 0 ? (
-            <EmptyState agents={agents} workspace={state.workspace} trusted={state.trusted} onPick={pick} />
-          ) : (
-            messages.map((m, i) => {
-              if (takenIn.has(m.id)) return null;
-              const startsRound =
-                m.round && (m.kind === 'brainstorm' || m.kind === 'debate') && messages[i - 1]?.round !== m.round;
-              const roundAgents = startsRound
-                ? messages.filter((x) => x.round === m.round && x.kind !== 'synthesis' && x.agent).map((x) => agentName(x.agent!))
-                : [];
-              return (
-                <div key={m.id} id={`msg-${m.id}`}>
-                  {startsRound && <RoundHeader kind={m.kind!} agents={roundAgents} />}
-                  {m.role === 'agent'
-                    ? runPieces(m).map((piece, k, all) => (
-                        <Fragment key={k}>
-                          {piece.before.map((id) => (takenIn.get(id) === m.id ? byId.get(id) : undefined)).map((u) => u && <Fragment key={u.id}>{view(u)}</Fragment>)}
-                          {view(m, { parts: piece.parts, first: k === 0, last: k === all.length - 1 })}
-                        </Fragment>
-                      ))
-                    : view(m)}
-                  {followups
-                    .filter((f) => f.work === m.id)
-                    .map((f) => (
-                      <FollowupCard key={`${f.id}:${f.agent}`} followup={f} locked={followups.some((g) => g.id === f.id && g.steering)} />
-                    ))}
-                </div>
-              );
-            })
-          )}
-          {followups
-            .filter((f) => !f.agent)
-            .map((f) => (
-              <FollowupCard key={f.id} followup={f} />
-            ))}
+      <MessageActions.Provider value={actions}>
+        <div className="messages" ref={scroller} onScroll={onScroll}>
+          <div className="messages-inner">
+            {messages.length === 0 ? (
+              <EmptyState agents={agents} workspace={state.workspace} trusted={state.trusted} onPick={pick} />
+            ) : (
+              messages.map((m, i) => {
+                if (takenIn.has(m.id)) return null;
+                const startsRound =
+                  m.round && (m.kind === 'brainstorm' || m.kind === 'debate') && messages[i - 1]?.round !== m.round;
+                return (
+                  <div key={m.id} id={`msg-${m.id}`}>
+                    {startsRound && <RoundHeader kind={m.kind!} agents={rounds.get(m.round!)?.join(', ') ?? ''} locale={state.locale} />}
+                    {m.role === 'agent'
+                      ? messageStretches(m).map(({ before, piece }, k) => (
+                          <Fragment key={k}>
+                            {before.map((id) => (takenIn.get(id) === m.id ? byId.get(id) : undefined)).map((u) => u && <Fragment key={u.id}>{view(u)}</Fragment>)}
+                            {view(m, piece)}
+                          </Fragment>
+                        ))
+                      : view(m)}
+                    {followups
+                      .filter((f) => f.work === m.id)
+                      .map((f) => (
+                        <FollowupCard key={`${f.id}:${f.agent}`} followup={f} locked={followups.some((g) => g.id === f.id && g.steering)} />
+                      ))}
+                  </div>
+                );
+              })
+            )}
+            {followups
+              .filter((f) => !f.agent)
+              .map((f) => (
+                <FollowupCard key={f.id} followup={f} />
+              ))}
+          </div>
         </div>
-      </div>
+      </MessageActions.Provider>
       {!atBottom && messages.length > 0 && (
         <button className="scroll-down" onClick={scrollDown} title={t().scrollDown}>
           <i className="codicon codicon-arrow-down" />

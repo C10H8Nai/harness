@@ -1,11 +1,10 @@
 import { geminiVariant } from '../../core/geminiModels';
-import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, createContext, memo, useContext, useEffect, useState, type ReactNode } from 'react';
 import { usable } from '../../core/members';
 import { splitAttachments } from '../../core/paths';
 import { stripPlanBlock } from '../../core/plan';
 import { agentName, lookOf } from '../../core/appearance';
 import {
-  type AgentId,
   type BackgroundTask,
   type ChatMessage,
   type MessageKind,
@@ -15,6 +14,7 @@ import {
   type TaskStatus,
   type TeamStatus,
   type ToolPart,
+  type ViewState,
   messageText,
 } from '../../core/types';
 import { t, teamStatusLabel } from '../../i18n';
@@ -50,19 +50,19 @@ export interface Piece {
   last: boolean;
 }
 
+// Only the action bar needs to react to a change of availability or reviewer.
+export const MessageActions = createContext<{ busy: boolean; review: ReviewChoice } | null>(null);
+
 interface Props {
   message: ChatMessage;
-  /** Team or another message is running: actions that start work are disabled. */
-  busy: boolean;
-  /** The chat's agents and reviewer, for the review buttons. */
-  review: ReviewChoice;
-  /** Agents whose last run hit the quota: retrying their failed work goes to a colleague. */
-  outOfQuota: ReadonlySet<AgentId>;
-  /** The stretch of the run to show, when it took in messages mid-turn; the whole run otherwise. */
+  handOver: boolean;
   piece?: Piece;
 }
 
-export function MessageView({ message, busy, review, outOfQuota, piece }: Props) {
+// The receiver keeps unchanged messages by reference. Include the inputs to module-level display helpers too.
+type Display = Pick<ViewState, 'locale' | 'looks' | 'extraMembers'> & { day: string };
+
+export const MessageView = memo(function MessageView({ message, handOver, piece }: Props & Display) {
   if (message.role === 'user') return <UserMessage message={message} />;
   if (message.role === 'system') {
     return (
@@ -71,8 +71,8 @@ export function MessageView({ message, busy, review, outOfQuota, piece }: Props)
       </div>
     );
   }
-  return <AgentMessage message={message} busy={busy} review={review} outOfQuota={outOfQuota} piece={piece} />;
-}
+  return <AgentMessage message={message} handOver={handOver} piece={piece} />;
+});
 
 function UserMessage({ message }: { message: ChatMessage }) {
   const { text, images } = splitAttachments(messageText(message));
@@ -128,7 +128,7 @@ function MessageTime({ ts }: { ts: number }) {
   );
 }
 
-function AgentMessage({ message: m, busy, review, outOfQuota, piece }: Props) {
+function AgentMessage({ message: m, handOver, piece }: Props) {
   const agent = m.agent;
   const live = m.status === 'streaming' || m.status === 'routing';
   const head = piece?.first ?? true;
@@ -215,7 +215,7 @@ function AgentMessage({ message: m, busy, review, outOfQuota, piece }: Props) {
         )}
         {tail && m.status === 'stopped' && <div className="stopped">{m.interrupted ? s.interrupted : s.stopped}</div>}
 
-        {tail && !live && <Footer m={m} busy={busy} review={review} text={text} handOver={!!m.agent && outOfQuota.has(m.agent)} />}
+        {tail && !live && <Footer m={m} text={text} handOver={handOver} />}
       </div>
     </div>
   );
@@ -384,7 +384,8 @@ function PlanCard({ tasks, title }: { tasks: PlanTask[]; title?: string }) {
   );
 }
 
-function Footer({ m, busy, review, text, handOver }: { m: ChatMessage; busy: boolean; review: ReviewChoice; text: string; handOver: boolean }) {
+function Footer({ m, text, handOver }: { m: ChatMessage; text: string; handOver: boolean }) {
+  const { busy, review } = useContext(MessageActions)!;
   const actions: ({ icon: string; label: string; title: string; run: () => void; primary?: boolean } | { label: string; node: ReactNode })[] = [];
   const s = t().message;
   const a = s.actions;
@@ -529,15 +530,15 @@ function shortModel(model: string): string {
   return model.replace(/^claude-/, '');
 }
 
-export function RoundHeader({ kind, agents }: { kind: MessageKind; agents: string[] }) {
+export const RoundHeader = memo(function RoundHeader({ kind, agents }: { kind: MessageKind; agents: string } & Pick<ViewState, 'locale'>) {
   return (
     <div className="round-header">
       <span className="round-line" />
       <span className="round-label">
         <i className={cx('codicon', kind === 'debate' ? 'codicon-comment-discussion' : 'codicon-lightbulb')} />
-        {t().message.kinds[kind === 'debate' ? 'debate' : 'brainstorm']} · {agents.join(', ')}
+        {t().message.kinds[kind === 'debate' ? 'debate' : 'brainstorm']} · {agents}
       </span>
       <span className="round-line" />
     </div>
   );
-}
+});
