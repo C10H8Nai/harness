@@ -205,7 +205,7 @@ export class TelegramBridge {
     const state = this.deps.host.state();
     if (!state.trusted) return this.reply(s.untrusted);
     const agent = replyTo !== undefined ? this.find(this.origin.get(replyTo))?.agent : undefined;
-    const mentions = parseMentions(text);
+    const mentions = parseMentions(text, true);
     const body = agent && !mentions.agents.length && !mentions.all ? `@${agent} ${text}` : text;
     this.own = [...this.own.slice(-19), body];
     await this.deps.host.post({ type: 'send', text: body, prefs: state.prefs });

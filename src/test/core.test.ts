@@ -32,6 +32,27 @@ test('mentions: latin and cyrillic aliases; emails are not mentions', () => {
   assert.deepEqual(parseMentions('пиши на team@codex.dev'), { agents: [], all: false });
 });
 
+test('mentions: paths, links and code never expand the panel audience', () => {
+  const samples = [
+    'node_modules/@team/ui/index.ts', '@all/package', 'src/@claude', '@team.json', 'D:\\專案\\@team\\ui', 'C:\\@gemini',
+    'https://example.org/?q=@team', 'https://host/#@gemini', '[docs](https://example.org/?to=@all)',
+    'vscode://file/read?to=@claude', '`@team`', '``sh `@all` ``', '\n```ts\n@claude\n```', '\n\n    @gemini',
+  ];
+  for (const parse of [parseMentions, handoffMentions]) {
+    for (const sample of samples) {
+      assert.deepEqual(parse('@codex check ' + sample), { agents: ['codex'], all: false }, sample);
+    }
+    assert.deepEqual(parse('https://example.org/@team，請 @claude + **@codex**'), { agents: ['claude', 'codex'], all: false });
+    assert.deepEqual(parse('@team please check `@codex`'), { agents: [], all: true });
+    assert.deepEqual(parse('@claude /compact'), { agents: ['claude'], all: false });
+  }
+});
+
+test('mentions: private Telegram messages still use the original matching rules', () => {
+  assert.deepEqual(parseMentions('`@codex` and src/@team', true), { agents: ['codex'], all: true });
+  assert.deepEqual(handoffMentions('`@codex` and src/@team', true), { agents: [], all: true });
+});
+
 test('handoff mentions: an agent addresses colleagues in prose, not in code or quotes', () => {
   const reply = ['Готово.', '```sh\n@gemini run\n```', '> @claude, как просил CEO', '## @Codex: проверь `src/a.ts`'].join('\n');
   assert.deepEqual(handoffMentions(reply), { agents: ['codex'], all: false });

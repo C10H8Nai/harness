@@ -47,7 +47,8 @@ export class Controller implements vscode.Disposable {
   private limitsReadAt: Partial<Record<AgentId, number>> = {};
   private readonly pollTimer: NodeJS.Timeout;
   private prefs: Prefs;
-  private queue: { text: string; prefs: Prefs }[] = [];
+  private queue: { text: string; prefs: Prefs; phone: boolean }[] = [];
+  private fromPhone = false;
   private panel?: vscode.WebviewPanel;
   readonly telegram: TelegramService;
   private emitTimer?: NodeJS.Timeout;
@@ -92,10 +93,11 @@ export class Controller implements vscode.Disposable {
       maxIterations: () => vscode.workspace.getConfiguration('harness').get<number>('team.maxIterations', 5),
       maxHandoffs: () => vscode.workspace.getConfiguration('harness').get<number>('team.maxHandoffs', 6),
       hasQueued: () => this.queue.length > 0,
+      fromPhone: () => this.fromPhone,
     });
 
     // Telegram answers /status from the phone: keep the quota fresh while it is on, too.
-    this.telegram = new TelegramService(context, logger, { state: () => this.viewState(), post: (m) => this.handle(m) }, () => this.scheduleEmit());
+    this.telegram = new TelegramService(context, logger, { state: () => this.viewState(), post: (m) => this.handle(m, true) }, () => this.scheduleEmit());
 
     this.pollTimer = setInterval(() => {
       if (this.webviews.size || this.telegram.view().state === 'on') void this.refreshLimits();
@@ -207,8 +209,9 @@ export class Controller implements vscode.Disposable {
   }
 
   /** Messages from the webview, and the same from Telegram. */
-  private async handle(m: ToHost): Promise<void> {
+  private async handle(m: ToHost, phone = false): Promise<void> {
     if (!vscode.workspace.isTrusted && RUNS_AGENTS.has(m.type)) return this.emit();
+    if (RUNS_AGENTS.has(m.type) && !this.orch.running) this.fromPhone = phone;
     switch (m.type) {
       case 'ready':
         void this.refreshLimits();
@@ -217,7 +220,7 @@ export class Controller implements vscode.Disposable {
         this.setPrefs(m.prefs);
         if (!m.text.trim()) return;
         if (this.orch.running) {
-          this.queue.push({ text: m.text, prefs: m.prefs });
+          this.queue.push({ text: m.text, prefs: m.prefs, phone });
           return this.scheduleEmit();
         }
         return this.orch.send(m.text, m.prefs);
@@ -321,6 +324,7 @@ export class Controller implements vscode.Disposable {
     this.saveTimer = setTimeout(() => void this.store.save(conv).then(() => this.scheduleEmit()), 300);
     if (!this.orch.running && this.queue.length) {
       const next = this.queue.shift()!;
+      this.fromPhone = next.phone;
       void this.orch.send(next.text, next.prefs);
     }
   }
