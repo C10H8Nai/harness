@@ -211,6 +211,8 @@ export const zhTW: Strings = {
     readAfterStep: '做完這一步就讀',
     steered: '已送入本輪',
     steeredLate: '下一輪已讀',
+    unconfirmed: '送達未確認',
+    retractUnconfirmed: '可能已經讀到了。收回到輸入框後，由你決定要不要再送。',
     readAfterTurn: '做完這一輪就讀',
     aheadRouting: '正在決定由誰回答…',
     retract: '收回',
