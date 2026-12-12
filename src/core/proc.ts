@@ -19,6 +19,11 @@ export interface JsonlRun {
   aborted: boolean;
 }
 
+export interface StdinPipe {
+  write(text: string): boolean;
+  end(): void;
+}
+
 /**
  * Spawns a CLI, feeds `stdin`, and calls `onLine` for every stdout line.
  * Aborting kills the whole process group so tool subprocesses die too.
@@ -27,7 +32,7 @@ export function runJsonl(
   cmd: string,
   args: string[],
   /** `holdStdin`: write stdin but keep it open (servers that quit on EOF); end the run via `signal`. */
-  opts: { cwd: string; stdin?: string; holdStdin?: boolean; signal: AbortSignal; env?: NodeJS.ProcessEnv; log?: Logger },
+  opts: { cwd: string; stdin?: string; holdStdin?: boolean; onStdin?: (pipe: StdinPipe) => void; signal: AbortSignal; env?: NodeJS.ProcessEnv; log?: Logger },
   onLine: (line: string) => void,
 ): Promise<JsonlRun> {
   const log = opts.log ?? nullLogger;
@@ -94,7 +99,16 @@ export function runJsonl(
     child.on('close', (code) => finish(code));
 
     child.stdin.on('error', () => {});
-    if (opts.holdStdin) child.stdin.write(opts.stdin ?? '');
+    if (opts.onStdin) {
+      child.stdin.write(opts.stdin ?? '');
+      const open = () => child.stdin.writable && !child.stdin.writableEnded && child.exitCode === null && !settled;
+      opts.onStdin({
+        write: (text) => open() && (child.stdin.write(text), true),
+        end: () => {
+          if (!child.stdin.writableEnded) child.stdin.end();
+        },
+      });
+    } else if (opts.holdStdin) child.stdin.write(opts.stdin ?? '');
     else child.stdin.end(opts.stdin ?? '');
   });
 }

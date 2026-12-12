@@ -85,6 +85,8 @@ function appServer(dir: string, fixtures: string[]): string {
 ${APP_SERVER}`);
   return `if [ "$1" = "app-server" ]; then exec node "${join(dir, 'app-server.js')}"; fi`;
 }
+// Interactive print mode keeps stdin open for control replies until the final result.
+const READ_PROMPT = 'case " $* " in *" --input-format stream-json "*) read -r prompt ;; *) cat > /dev/null ;; esac';
 const VERSION = 'if [ "$1" = "--version" ]; then echo "0.0.0-fake"; exit 0; fi';
 /** Replays "$f"; a fixture "x.jsonl" may come with "x.stderr" (printed to stderr) and "x.exit" (the exit code). */
 const REPLAY = 'cat "$f"; s="${f%.jsonl}"; [ -f "$s.stderr" ] && cat "$s.stderr" >&2; [ -f "$s.exit" ] && exit "$(cat "$s.exit")"; exit 0';
@@ -93,7 +95,7 @@ const REPLAY = 'cat "$f"; s="${f%.jsonl}"; [ -f "$s.stderr" ] && cat "$s.stderr"
 export function fakeCli(fixture: string): string {
   const dir = mkdtempSync(join(tmpdir(), 'harness-fake-'));
   const bin = join(dir, 'cli');
-  writeFileSync(bin, `#!/bin/sh\n${VERSION}\n${SKIP_QUOTA}\n${appServer(dir, [fixture])}\ncat > /dev/null\nf="${resolve(__dirname, '../src/test/fixtures', fixture)}"\n${REPLAY}\n`);
+  writeFileSync(bin, `#!/bin/sh\n${VERSION}\n${SKIP_QUOTA}\n${appServer(dir, [fixture])}\n${READ_PROMPT}\nf="${resolve(__dirname, '../src/test/fixtures', fixture)}"\n${REPLAY}\n`);
   chmodSync(bin, 0o755);
   return bin;
 }
@@ -118,7 +120,7 @@ export function fakeCliSeq(fixtures: string[]): string {
       VERSION,
       SKIP_QUOTA,
       appServer(dir, fixtures),
-      'cat > /dev/null',
+      READ_PROMPT,
       `n=$(cat "${dir}/count" 2>/dev/null || echo 0)`,
       `echo $((n + 1)) > "${dir}/count"`,
       'case $n in',

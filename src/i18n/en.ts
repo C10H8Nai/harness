@@ -125,6 +125,14 @@ export const en = {
     access: 'What agents may do in the project',
   },
 
+  question: {
+    unsupported: 'This Claude CLI does not support interactive questions. Future runs will use ordinary chat until reload.',
+    waiting: 'Waiting for your answer', sending: 'Sending…', answered: 'Answered', cancelled: 'Cancelled', interrupted: 'Interrupted',
+    multiple: 'Select all that apply', other: 'Other', text: 'Your answer', hidden: 'Answer not saved',
+    invalid: 'Check your answer to this question.', submit: 'Submit', cancel: 'Cancel question',
+    queued: 'Message queued. Answer on the question card.',
+  },
+
   message: {
     kinds: {
       brainstorm: 'Brainstorm',

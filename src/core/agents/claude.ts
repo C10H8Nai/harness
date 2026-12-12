@@ -4,6 +4,8 @@ import { t } from '../../i18n';
 import { prompts } from '../prompts';
 import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, LimitWindow, RunOutcome, RunRequest, Usage } from '../types';
 import { type Logger, nullLogger, resolveBinary, runJsonl, runText, truncate, tryParseJson } from '../proc';
+import { acceptsQuestions } from '../questions';
+import { ClaudeQuestions } from './claudeQuestions';
 import { localTime } from '../quota';
 
 const READONLY_COMMANDS = ['git status', 'git diff', 'git log', 'git show', 'git branch', 'ls', 'find', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'tree', 'pwd'];
@@ -21,6 +23,7 @@ const readonlyHint = (browser: boolean) => prompts().readonlyClaude(READONLY_COM
 /** Drives the official `claude` binary in print mode with stream-json output. */
 export class ClaudeAdapter implements AgentAdapter {
   readonly id = 'claude' as const;
+  private unsupportedQuestions?: string;
 
   constructor(
     private readonly binary: () => string,
@@ -63,12 +66,34 @@ export class ClaudeAdapter implements AgentAdapter {
     }
 
     const prompt = req.autonomy === 'readonly' && !req.ephemeral ? req.prompt + readonlyHint(chrome) : req.prompt;
-    const state = new StreamState(req.cwd, onEvent);
-    const res = await runJsonl(path, args, { cwd: req.cwd, stdin: prompt, signal, log: this.log }, (line) =>
-      state.handle(tryParseJson(line)),
-    );
+    const questions = req.askUser && this.unsupportedQuestions !== path && acceptsQuestions(req) ? new ClaudeQuestions(req.askUser) : undefined;
+    const state = new StreamState(req.cwd, onEvent, questions);
+    let stdin = prompt;
+    let end: (() => void) | undefined;
+    if (questions) {
+      args.push('--input-format', 'stream-json', '--replay-user-messages');
+      questions.configure(args, req.autonomy === 'readonly');
+      stdin = JSON.stringify({
+        type: 'user', message: { role: 'user', content: [{ type: 'text', text: prompt }] }, parent_tool_use_id: null, session_id: '',
+      }) + '\n';
+    }
+    const res = await runJsonl(path, args, {
+      cwd: req.cwd, stdin, signal, log: this.log,
+      onStdin: questions ? (pipe) => { questions.open(pipe); end = pipe.end; } : undefined,
+    }, (line) => {
+      const ev = tryParseJson(line);
+      questions?.handle(ev);
+      state.handle(ev);
+      if (ev?.type === 'result') end?.();
+    }).finally(() => questions?.close());
 
     if (res.aborted) return { ok: false, text: state.text, sessionId: state.sessionId, error: t().cli.stopped };
+    // Avoid replaying a prompt on an unknown delivery outcome. Disable only for a clear option error at startup.
+    if (questions && !state.sessionId && !state.result &&
+        /(?:unknown|unrecognized|unsupported) option[^\n]*--(?:permission-prompt-tool|mcp-config|input-format|replay-user-messages|disallowedTools)/i.test(res.stderr)) {
+      this.unsupportedQuestions = path;
+      return { ok: false, text: state.text, error: t().question.unsupported };
+    }
     const r = state.result;
     if (r && !r.is_error && r.subtype === 'success') {
       return {
@@ -114,6 +139,7 @@ class StreamState {
   constructor(
     private readonly cwd: string,
     private readonly emit: (e: AgentEvent) => void,
+    private readonly questions?: ClaudeQuestions,
   ) {}
 
   handle(ev: any): void {
@@ -139,7 +165,7 @@ class StreamState {
         for (const block of msg.content ?? []) {
           if (block.type === 'text' && !streamed && block.text) {
             this.pushText(block.text, true);
-          } else if (block.type === 'tool_use') {
+          } else if (block.type === 'tool_use' && !this.questions?.isQuestionTool(block.name)) {
             this.emit({ kind: 'tool', id: block.id, name: block.name, detail: describeTool(block.name, block.input, this.cwd) });
           }
         }
