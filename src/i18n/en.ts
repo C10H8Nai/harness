@@ -68,6 +68,7 @@ export const en = {
   header: {
     history: 'Chat history',
     settings: 'Routing and model settings',
+    moreHistory: 'Show more',
     historyEmpty: 'Past discussions will appear here',
     delete: 'Delete',
   },

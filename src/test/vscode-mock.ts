@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 const pkg = require('../../package.json');
 
 export class Uri {
+  readonly scheme = 'file';
   private constructor(readonly fsPath: string) {}
   static file(p: string) {
     return new Uri(p);

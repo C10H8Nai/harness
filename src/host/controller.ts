@@ -37,6 +37,7 @@ export class Controller implements vscode.Disposable {
   private readonly adapters: Record<AgentId, AgentAdapter>;
   private readonly orch: Orchestrator;
   private readonly store: ConversationStore;
+  private historyPages = 1;
   private readonly webviews = new Set<vscode.Webview>();
   private readonly statusItem: vscode.StatusBarItem;
   private readonly disposables: vscode.Disposable[] = [];
@@ -226,6 +227,9 @@ export class Controller implements vscode.Disposable {
         return this.orch.stop();
       case 'prefs':
         return this.setPrefs(m.prefs);
+      case 'moreHistory':
+        this.historyPages++;
+        return this.scheduleEmit();
       case 'retrySave':
         if (m.id === this.orch.conversation.id) return this.store.retry(this.orch.conversation);
         return;
@@ -292,11 +296,15 @@ export class Controller implements vscode.Disposable {
   }
 
   private viewState(desktop = false): ViewState {
+    const entries = desktop ? this.store.history() : this.store.list();
+    const limit = 100 * (desktop ? this.historyPages : 1);
+    const history = entries.slice(0, limit);
     const busy = this.orch.busyAgents();
     return {
       conversation: this.orch.conversation,
       saveStatus: desktop ? this.store.saveStatus(this.orch.conversation.id) : undefined,
-      history: desktop ? this.store.history() : this.store.list(),
+      ...(desktop && entries.length > limit && { moreHistory: true }),
+      history,
       agents: AGENT_IDS.map((id) => ({
         id,
         label: AGENT_LABELS[id],

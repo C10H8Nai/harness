@@ -257,6 +257,7 @@ export interface TelegramView {
 export interface ViewState {
   conversation: Conversation;
   saveStatus?: 'failed' | 'retrying' | 'retryFailed';
+  moreHistory?: boolean;
   history: { id: string; title: string; updatedAt: number; unsaved?: boolean }[];
   agents: AgentView[];
   running: boolean;

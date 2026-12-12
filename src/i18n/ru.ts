@@ -64,6 +64,7 @@ export const ru: Strings = {
   header: {
     history: 'История чатов',
     settings: 'Настройки роутинга и моделей',
+    moreHistory: 'Показать ещё',
     historyEmpty: 'Здесь появятся прошлые обсуждения',
     delete: 'Удалить',
   },

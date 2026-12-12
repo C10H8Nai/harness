@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { rename } from 'node:fs/promises';
 import * as vscode from 'vscode';
 import type { Conversation } from '../core/types';
 
@@ -11,7 +13,6 @@ type PendingSave = { chat: Conversation; status: 'failed' | 'retrying' | 'retryF
 
 const INDEX_KEY = 'harness.conversations';
 const LAST_KEY = 'harness.lastConversation';
-const MAX_HISTORY = 100;
 
 /**
  * Conversations as JSON files in the workspace storage; the index lives in workspaceState.
@@ -93,14 +94,22 @@ export class ConversationStore {
     const entry = this.entry(conv);
     return this.queued(async () => {
       await vscode.workspace.fs.createDirectory(this.dir);
-      await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(this.dir, `${entry.id}.json`), Buffer.from(json));
+      const target = vscode.Uri.joinPath(this.dir, `${entry.id}.json`);
+      const temp = vscode.Uri.joinPath(this.dir, `.${randomUUID()}.${entry.id}.json.tmp`);
+      try {
+        await vscode.workspace.fs.writeFile(temp, Buffer.from(json));
+        // A same-directory rename replaces the local file in one step. Other providers own their URI semantics.
+        if (target.scheme === 'file') await rename(temp.fsPath, target.fsPath);
+        else await vscode.workspace.fs.rename(temp, target, { overwrite: true });
+      } catch (error) {
+        await vscode.workspace.fs.delete(temp).then(undefined, () => {});
+        throw error;
+      }
       const entries = this.list().filter((e) => e.id !== entry.id);
       entries.unshift(entry);
       entries.sort((a, b) => b.updatedAt - a.updatedAt);
-      const dropped = entries.splice(MAX_HISTORY);
       await this.context.workspaceState.update(INDEX_KEY, entries);
       if (last) await this.context.workspaceState.update(LAST_KEY, entry.id);
-      for (const e of dropped) await this.delete(e.id);
     }).then(
       () => {
         if (this.unsaved.delete(entry.id)) this.changed?.();
