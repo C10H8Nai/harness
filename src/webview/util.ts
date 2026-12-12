@@ -87,3 +87,24 @@ export function runPieces(m: Pick<ChatMessage, 'parts' | 'splits'>): RunPiece[] 
   pieces.push({ before, parts: m.parts.slice(from) });
   return pieces;
 }
+
+/**
+ * Where a card's menu starts, from the left edge of the box it is positioned in (`originLeft`, the card's own unless
+ * given): under the card when it fits, else lined up with the card's right edge, and never past the view's left edge.
+ * A narrow side bar wraps the cards, so the last card may sit at the left and a fixed side would push the menu out of
+ * sight.
+ */
+export function menuLeft(card: { left: number; width: number }, menuWidth: number, viewWidth: number, margin = 4, originLeft = card.left): number {
+  const left = card.left + menuWidth > viewWidth - margin ? card.width - menuWidth : 0;
+  return card.left - originLeft + Math.max(left, margin - card.left);
+}
+
+/**
+ * The input after a draft is added: the user's text stays exactly as typed (trailing spaces, indentation, blank lines
+ * included), and the draft starts its own paragraph after it.
+ */
+export function appendDraft(text: string, draft: string): string {
+  if (!text) return draft;
+  const gap = text.endsWith('\n\n') ? '' : text.endsWith('\n') ? '\n' : '\n\n';
+  return text + gap + draft;
+}

@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { access, constants } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { delimiter, dirname, extname, isAbsolute, join } from 'node:path';
 import { t } from '../i18n';
 import { createInterface } from 'node:readline';
 
@@ -57,7 +57,9 @@ export function runJsonl(
   return new Promise((resolve) => {
     if (opts.signal.aborted) return resolve({ code: null, stderr: '', aborted: true });
 
-    const child = spawn(cmd, args, {
+    const start = launcher(cmd);
+    const child = spawn(start.file, [...start.args, ...args], {
+      windowsHide: true,
       cwd: opts.cwd,
       env: { ...process.env, ...opts.env },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -72,7 +74,7 @@ export function runJsonl(
       if (child.exitCode !== null || child.pid === undefined) return;
       try {
         if (process.platform !== 'win32') process.kill(-child.pid, sig);
-        else child.kill(sig);
+        else spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill(sig));
       } catch {
         /* already gone */
       }
@@ -152,7 +154,15 @@ export async function runText(cmd: string, args: string[], timeoutMs = 10_000): 
  * often miss shell PATH entries like ~/.local/bin, so common dirs are checked too.
  */
 export async function resolveBinary(nameOrPath: string): Promise<string | undefined> {
-  if (isAbsolute(nameOrPath)) return (await isExecutable(nameOrPath)) ? nameOrPath : undefined;
+  return (await resolveBinaries(nameOrPath, true))[0];
+}
+
+/** Every file `nameOrPath` resolves to, in the order `resolveBinary` tries them; `first` stops at the first. */
+export async function resolveBinaries(nameOrPath: string, first = false): Promise<string[]> {
+  if (isAbsolute(nameOrPath)) {
+    const found = await executableAt(nameOrPath);
+    return found ? [found] : [];
+  }
   const home = homedir();
   const dirs = [
     ...(process.env.PATH ?? '').split(delimiter),
@@ -161,18 +171,84 @@ export async function resolveBinary(nameOrPath: string): Promise<string | undefi
     join(home, '.npm-global', 'bin'),
     join(home, '.bun', 'bin'),
     join(home, '.cargo', 'bin'),
+    // Where Antigravity installs agy; its installer does not always add the folder to PATH.
+    join(home, '.gemini', 'bin'),
     '/usr/local/bin',
     '/opt/homebrew/bin',
     '/usr/bin',
   ];
   const nvmBin = process.env.NVM_BIN;
   if (nvmBin) dirs.push(nvmBin);
+  const found: string[] = [];
   for (const dir of dirs) {
     if (!dir) continue;
-    const candidate = join(dir, nameOrPath);
-    if (await isExecutable(candidate)) return candidate;
+    const match = await executableAt(join(dir, nameOrPath));
+    if (!match) continue;
+    found.push(match);
+    if (first) break;
   }
+  return found;
+}
+
+const WINDOWS = process.platform === 'win32';
+/** What a bare name can stand for on Windows, in the order tried. `launcher()` starts the script shims among them. */
+const WINDOWS_EXTS = ['.exe', '.com', '.cmd', '.bat'];
+
+/**
+ * The file to start for a path. On Windows "codex" means codex.exe or codex.cmd: the file of that exact name, when
+ * there is one, is the shell script npm puts next to codex.cmd, and Windows can't start it.
+ */
+export async function executableAt(path: string, windows = WINDOWS): Promise<string | undefined> {
+  const candidates = windows && !WINDOWS_EXTS.includes(extname(path).toLowerCase()) ? WINDOWS_EXTS.map((ext) => path + ext) : [path];
+  for (const candidate of candidates) if (await isExecutable(candidate)) return candidate;
   return undefined;
+}
+
+/**
+ * How to start `cmd` without a shell. Node refuses to spawn .cmd and .bat files directly, and a shell would get the
+ * prompt on its command line, where `&`, `%` and quotes mean something. The shims npm, pnpm and yarn write only run a
+ * script with node, so that is done here instead. Any other batch file is left as it is and fails to start.
+ */
+export function launcher(cmd: string, windows = WINDOWS): { file: string; args: string[] } {
+  const asIs = { file: cmd, args: [] };
+  if (!windows) return asIs;
+  // Yarn's global shims point at another shim: follow a few of them to the script or the program.
+  let file = cmd;
+  for (let hops = 0; hops < 4 && /\.(cmd|bat)$/i.test(file); hops++) {
+    const shim = readShim(file);
+    if (!shim) return asIs;
+    if (shim.node) {
+      const bundled = join(dirname(file), 'node.exe');
+      return { file: existsSync(bundled) ? bundled : 'node', args: [shim.target] };
+    }
+    file = shim.target;
+  }
+  return /\.(cmd|bat)$/i.test(file) ? asIs : { file, args: [] };
+}
+
+/** `"%_prog%"  "%dp0%\node_modules\pkg\cli.js" %*`, with node named in any of the ways the shim writers do. */
+const NODE_SHIM = /(?:"%_prog%"|"%(?:~dp0|dp0%)[\\/]node\.exe"|(?<![\w.\\/"%-])node(?:\.exe)?)\s+"([^"\r\n]+)"\s+%\*/i;
+/** `@"%~dp0\..\tool.cmd"   %*` as the whole file: a shim of a program or of another shim. */
+const DIRECT_SHIM = /^@?"([^"\r\n]+)"\s+%\*$/;
+
+/**
+ * What a shim written by npm, pnpm or yarn runs, and whether it runs it with node. A batch file that does anything
+ * else (sets variables first, runs several commands) is not one: skipping its other lines would change what it does.
+ */
+export function readShim(shim: string): { target: string; node: boolean } | undefined {
+  let text: string;
+  try {
+    text = readFileSync(shim, 'utf8');
+  } catch {
+    return undefined;
+  }
+  const viaNode = NODE_SHIM.exec(text);
+  const raw = viaNode?.[1] ?? DIRECT_SHIM.exec(text.trim())?.[1];
+  if (!raw) return undefined;
+  // The target is next to the shim ("%~dp0\…", "%dp0%\…") or, when pnpm's store is on another drive, absolute.
+  const relative = /^%(?:~dp0|dp0%)[\\/]?(.+)$/.exec(raw)?.[1];
+  const target = relative ? join(dirname(shim), ...relative.split(/[\\/]/)) : /^(?:[A-Za-z]:[\\/]|\\\\)/.test(raw) ? raw : undefined;
+  return target ? { target, node: !!viaNode } : undefined;
 }
 
 async function isExecutable(p: string): Promise<boolean> {

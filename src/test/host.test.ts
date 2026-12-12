@@ -1,14 +1,15 @@
 // Extension host end-to-end: activation → webview → chat flows, with `vscode` mocked and
 // fake CLIs replaying recorded streams (no quota spent).
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
 import type { ViewState } from '../core/types';
 import { CodexAdapter } from '../core/agents/codex';
 import { activate } from '../extension';
+import { BRIDGE_BRANDS } from '../host/cliBridges';
 import * as vscode from './vscode-mock';
 
 // Hermetic: no quota from this machine's own Codex sessions.
@@ -202,6 +203,265 @@ test('handoff: an agent that @mentions a colleague passes the turn; the relay st
   assert.equal(notice.role, 'system');
   assert.match(notice.parts.map((p: any) => p.text).join(''), /2 раз подряд.*Gemini \(зовёт Codex\)/);
   dispose();
+});
+
+test('custom members: the entry that got in runs; answers about a member removed or replaced meanwhile are dropped (P01S10C02)', async () => {
+  const ping = readFileSync(resolve(__dirname, '../src/test/fixtures/opencode-ping.jsonl'), 'utf8').trim().split(/\r?\n/);
+  // Each stand-in OpenCode lists its own model; once `slow` is in its folder, all but --version answer after a pause.
+  const cli = (model: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-oc-'));
+    const bin = join(dir, 'oc');
+    writeFileSync(
+      bin,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const wait = args[0] !== '--version' && fs.existsSync(${JSON.stringify(join(dir, 'slow'))}) ? 1500 : 0;
+process.stdin.resume();
+process.stdin.on('end', () => setTimeout(() => {
+  if (args[0] === '--version') console.log('2.4.5');
+  else if (args[0] === 'models') console.log(${JSON.stringify(model)});
+  else if (args[0] === 'debug') console.log(JSON.stringify([{ id: 'build', mode: 'primary', description: ${JSON.stringify(model)} }]));
+  else if (args[0] === 'session') console.log('{"messages":[]}');
+  else console.log(${JSON.stringify(ping.join('\n'))});
+}, wait));
+`,
+    );
+    chmodSync(bin, 0o755);
+    if (process.platform === 'win32') writeFileSync(`${bin}.cmd`, '@node "%~dp0oc" %*\r\n');
+    return { bin, slow: () => writeFileSync(join(dir, 'slow'), '') };
+  };
+  const first = cli('lmstudio/qwen');
+  const second = cli('lmstudio/other');
+  const { webview, last, dispose } = startHost({
+    'harness.extraAgents': [
+      // Named like Claude: left out. The member is the next entry with its id, with that entry's CLI and switch.
+      { id: 'qwen', type: 'opencode', label: 'Claude', path: join(tmpdir(), 'no-such-cli') },
+      { id: 'Qwen', type: 'opencode', label: 'Qwen', path: first.bin, enabled: true },
+    ],
+  });
+  try {
+    webview.send({ type: 'ready' });
+    const qwen = () => last()?.agents.find((a) => a.id === 'qwen');
+    await until(() => qwen()?.models?.length, 'qwen detected');
+    assert.deepEqual([qwen()!.installed, qwen()!.enabled, qwen()!.version, qwen()!.models], [true, true, '2.4.5', ['lmstudio/qwen']]);
+
+    // A permission picked on the card goes to that entry, not the one with the same id left out before it (P01S10C03).
+    const entries = () => vscode.mock.settings['harness.extraAgents'] as any[];
+    const left = JSON.stringify(entries()[0]);
+    webview.send({ type: 'setMemberAgent', agent: 'qwen', permission: 'readonly', cliAgent: 'build' });
+    await until(() => entries()[1].cliAgents?.readonly === 'build', 'saved to the member');
+    assert.equal(JSON.stringify(entries()[0]), left);
+
+    // Replaced by another entry with the same id while the old CLI still lists its models and agents: the old lists
+    // come back last and are dropped; the card gets the new CLI's agents (P01S10C03).
+    first.slow();
+    webview.send({ type: 'command', command: 'refresh' });
+    webview.send({ type: 'memberAgents', agent: 'qwen' });
+    await new Promise((r) => setTimeout(r, 300));
+    vscode.changeSetting('harness.extraAgents', [{ id: 'qwen', type: 'opencode', label: 'Qwen', path: second.bin, enabled: true }]);
+    await new Promise((r) => setTimeout(r, 2500));
+    assert.deepEqual(qwen()?.models, ['lmstudio/other']);
+    const lists = webview.posted.filter((p) => p.type === 'memberAgents');
+    assert.deepEqual(lists.map((p) => p.agents?.[0]?.description), ['lmstudio/other']);
+
+    // Removed mid-run: the run ends on its old adapter; reading the quota afterwards finds nobody to ask.
+    second.slow();
+    webview.send({ type: 'send', text: '@Qwen hi', prefs: { mode: 'auto', profile: 'balanced', autonomy: 'readonly' } });
+    await until(() => last()?.running, 'qwen running');
+    vscode.changeSetting('harness.extraAgents', []);
+    await until(() => (last()?.running === false ? true : undefined), 'run ended', 20_000);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.equal(last()!.agents.some((a) => a.id === 'qwen'), false);
+  } finally {
+    dispose();
+  }
+});
+
+test('add member: finds OpenCode and its agents, saves only what the user confirms, leaves the first message to them (P01S11C01)', async () => {
+  // A stand-in OpenCode on PATH: it answers --version, --help and its agent list (or fails it while `broken` is in its
+  // folder) and logs every call, so the test can tell nothing was run. A second copy further down PATH only says
+  // which it is.
+  const dir = mkdtempSync(join(tmpdir(), 'harness-oc-wizard-'));
+  const bin = join(dir, 'opencode');
+  const calls = join(dir, 'calls.log');
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(calls)}, args.join(' ') + '\\n');
+process.stdin.resume();
+process.stdin.on('end', () => {
+  if (args[0] === '--version') return console.log('2.4.5');
+  if (args[0] === '--help') return console.log('opencode <subcommand>');
+  if (args[0] === 'debug' && fs.existsSync(${JSON.stringify(join(dir, 'broken'))})) {
+    console.error('boom');
+    process.exit(1);
+  }
+  if (args[0] === 'debug') {
+    return console.log(JSON.stringify([
+      { id: 'build', mode: 'primary' },
+      { id: 'explore', mode: 'subagent' },
+      { id: 'maid', mode: 'primary', description: 'Tidies up' },
+      { id: 'plan', mode: 'primary' },
+      { id: 'title', mode: 'primary', hidden: true },
+    ]));
+  }
+  process.exit(2);
+});
+`,
+  );
+  chmodSync(bin, 0o755);
+  if (process.platform === 'win32') writeFileSync(`${bin}.cmd`, '@node "%~dp0opencode" %*\r\n');
+  const dir2 = join(dir, 'second');
+  mkdirSync(dir2);
+  writeFileSync(join(dir2, 'opencode'), `#!/usr/bin/env node\nconsole.log(process.argv[2] === '--version' ? '2.5.0' : 'opencode <subcommand>');\n`);
+  chmodSync(join(dir2, 'opencode'), 0o755);
+  if (process.platform === 'win32') writeFileSync(join(dir2, 'opencode.cmd'), '@node "%~dp0opencode" %*\r\n');
+  const env = { PATH: process.env.PATH, LOCALAPPDATA: process.env.LOCALAPPDATA };
+  process.env.PATH = `${dir}${delimiter}${dir2}${delimiter}${env.PATH}`;
+  // Hermetic: OpenCode Desktop on this machine is not one of the candidates.
+  process.env.LOCALAPPDATA = join(dir, 'no-desktop');
+  // Its id is the one a name that can't be an id would once have been checked with.
+  const old = { id: 'opencode-new', type: 'opencode', label: 'Old', path: join(dir, 'other'), future: 'kept' };
+  const { webview, last, dispose } = startHost({ 'harness.language': 'en', 'harness.extraAgents': [old] });
+  const m = vscode.mock;
+  const members = () => m.settings['harness.extraAgents'] as any[];
+  const mentions = () => webview.posted.filter((p) => p.type === 'mention').map((p) => p.name);
+  const wizard = async (answers: typeof m.quickInputs, open = () => webview.send({ type: 'command', command: 'addMember' })) => {
+    m.quickShown = [];
+    m.quickInputs = [...answers];
+    await open();
+    assert.deepEqual(m.quickInputs, [], 'every answer was asked for');
+    return m.quickShown;
+  };
+  const DEFAULT = "The CLI's default agent";
+  const FILES = ['OpenCode 2.4.5', 'OpenCode 2.5.0', 'Choose the CLI file…', 'How to install OpenCode'];
+  try {
+    webview.send({ type: 'ready' });
+    await until(() => last()?.agents.length, 'first state');
+
+    // Both copies on PATH are listed. The agent list fails: only the CLI's default (and another folder) to pick, with
+    // the reason. ← goes back to the files; one chosen that isn't OpenCode (node answers --version too) is refused
+    // there; closing writes nothing.
+    writeFileSync(join(dir, 'broken'), '');
+    m.openDialog = process.execPath;
+    let shown = await wizard(['OpenCode', 'OpenCode 2.4.5', '←', 'Choose the CLI file…', '✕']);
+    assert.ok(shown[0].items?.includes('OpenCode') && shown[0].items.includes('Qwen Code'));
+    assert.deepEqual(shown[1].items, FILES);
+    assert.match(shown[2].placeholder ?? '', /No agents to pick .*boom/);
+    assert.deepEqual(shown[2].items, [DEFAULT, 'Another config folder…']);
+    assert.match(shown[4].placeholder ?? '', /can't be used: its help doesn't say it is OpenCode/);
+    assert.deepEqual(shown[4].items, FILES);
+    assert.deepEqual(members(), [old]);
+    rmSync(join(dir, 'broken'));
+    m.openDialog = undefined;
+
+    // From the command palette, pick maid. A name already someone's is refused where it is typed; saved and on, the
+    // member joins and its @name goes into the chat view's input, after the others in the settings (kept as they were).
+    shown = await wizard(['OpenCode', 'OpenCode 2.4.5', 'maid', 'Claude', 'Maid', 'Save and enable'], () => m.commands.get('harness.addMember')!());
+    assert.equal(last()!.conversation.messages.length, 0, 'the first message is the user’s to send');
+    assert.ok(!readFileSync(calls, 'utf8').split('\n').some((l) => l.startsWith('run')), 'nothing ran');
+    // Sent at once, the first message goes to the new member, while the other CLIs may still be checked.
+    webview.send({ type: 'send', text: '@Maid hi', prefs: { mode: 'auto', profile: 'balanced', autonomy: 'readonly' } });
+    assert.deepEqual(shown[2].items, [DEFAULT, 'build', 'maid', 'plan', 'A different agent for each permission…', 'Another config folder…']);
+    assert.equal(shown[3].value, 'Maid', 'named after the agent');
+    assert.deepEqual(shown[3].refused, ['“Claude” is already someone\'s name']);
+    const maid = members()[1];
+    assert.deepEqual(members()[0], old);
+    assert.ok(maid.path.startsWith(dir), maid.path);
+    assert.deepEqual({ ...maid, path: undefined }, { id: 'maid', type: 'opencode', label: 'Maid', path: undefined, enabled: true, cliAgents: { readonly: 'maid', auto: 'maid', full: 'maid' } });
+    assert.deepEqual(mentions(), ['Maid']);
+    await until(() => readFileSync(calls, 'utf8').split('\n').some((l) => l.startsWith('run')), 'maid ran');
+    await until(() => last() && !last()!.running, 'run over');
+
+    // After joining (P01S10C03): the card knows from the start there is no quota to meter. Opening it asks the CLI for
+    // its agents once while the settings stay the same. Two permissions picked in a row both go into the member's own
+    // entry; back to the CLI default drops the key, and the field once none is left.
+    await until(() => last()?.agents.find((a) => a.id === 'maid')?.limits?.weekly === null, 'no quota windows');
+    const lists = () => webview.posted.filter((p) => p.type === 'memberAgents');
+    const asked = () => readFileSync(calls, 'utf8').split('\n').filter((l) => l.startsWith('debug')).length;
+    const before = asked();
+    webview.send({ type: 'memberAgents', agent: 'maid' });
+    webview.send({ type: 'memberAgents', agent: 'maid' });
+    await until(() => lists().length === 2, 'agent lists');
+    assert.deepEqual(lists()[1].agents.map((a: { id: string }) => a.id), ['build', 'maid', 'plan']);
+    assert.equal(asked(), before + 1, 'the CLI is asked once');
+    assert.deepEqual(last()!.agents.find((a) => a.id === 'maid')!.cliAgents, { readonly: 'maid', auto: 'maid', full: 'maid' });
+    webview.send({ type: 'setMemberAgent', agent: 'maid', permission: 'readonly', cliAgent: 'plan' });
+    webview.send({ type: 'setMemberAgent', agent: 'maid', permission: 'full', cliAgent: 'build' });
+    await until(() => members()[1].cliAgents?.full === 'build', 'both saved');
+    assert.deepEqual(members()[1], { ...maid, cliAgents: { readonly: 'plan', auto: 'maid', full: 'build' } });
+    assert.deepEqual(members()[0], old);
+    await until(() => last()?.agents.find((a) => a.id === 'maid')?.cliAgents?.readonly === 'plan', 'the card shows it');
+    for (const permission of ['readonly', 'auto', 'full'] as const) webview.send({ type: 'setMemberAgent', agent: 'maid', permission });
+    await until(() => !('cliAgents' in members()[1]), 'back to the default');
+
+    // One agent per permission, the others on the CLI's default; saved disabled: no @name. A name that can't be an id
+    // gets one on its own step. Another window saves a member named "Planner" before the user confirms id `planner`:
+    // ids and names are both @names, so it is said, and the name is asked again rather than saving a clash.
+    const other = { id: 'other', type: 'opencode', label: 'Planner' };
+    shown = await wizard([
+      'OpenCode',
+      'OpenCode 2.4.5',
+      'A different agent for each permission…',
+      'plan',
+      DEFAULT,
+      DEFAULT,
+      '計畫',
+      'planner',
+      () => {
+        m.settings['harness.extraAgents'] = [...members(), other];
+        return 'Save as disabled';
+      },
+      'Plans',
+      'Save as disabled',
+    ]);
+    assert.match(shown[7].prompt ?? '', /“計畫” can't be an id/);
+    assert.ok(m.warnings.includes("“planner” is already a member's name or id in your settings: pick another name"));
+    assert.deepEqual(members()[2], other);
+    assert.deepEqual(members()[3].cliAgents, { readonly: 'plan' });
+    assert.equal(members()[3].label, 'Plans');
+    assert.equal(members()[3].enabled, false);
+    assert.deepEqual(mentions(), ['Maid']);
+
+    // The write fails: said, and saving again works. A workspace that sets its own members wins: no @name either.
+    m.updateFails = 'disk full';
+    m.workspaceSettings['harness.extraAgents'] = [];
+    shown = await wizard([
+      'OpenCode',
+      'OpenCode 2.4.5',
+      DEFAULT,
+      'Helper',
+      'Save and enable',
+      () => {
+        m.updateFails = undefined;
+        return 'Save and enable';
+      },
+    ]);
+    assert.ok(m.warnings.includes("Couldn't save the member: disk full"));
+    assert.deepEqual({ ...members()[4], path: undefined }, { id: 'helper', type: 'opencode', label: 'Helper', path: undefined, enabled: true });
+    assert.ok(m.warnings.some((w) => w.includes("this workspace sets its own members")));
+    assert.deepEqual(mentions(), ['Maid']);
+
+    // A workspace list is the one in effect: a mapping changed there is written there, the user's list untouched.
+    const mine = JSON.stringify(members());
+    m.workspaceSettings['harness.extraAgents'] = [{ id: 'ws', type: 'opencode', label: 'Ws', path: bin, future: 'kept' }];
+    vscode.changeSetting('harness.extraAgents', members());
+    webview.send({ type: 'setMemberAgent', agent: 'ws', permission: 'full', cliAgent: 'build' });
+    await until(() => (m.workspaceSettings['harness.extraAgents'] as any[])[0].cliAgents, 'saved in the workspace');
+    assert.deepEqual(m.workspaceSettings['harness.extraAgents'], [{ id: 'ws', type: 'opencode', label: 'Ws', path: bin, future: 'kept', cliAgents: { full: 'build' } }]);
+    assert.equal(JSON.stringify(members()), mine);
+  } finally {
+    dispose();
+    process.env.PATH = env.PATH;
+    if (env.LOCALAPPDATA === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = env.LOCALAPPDATA;
+    m.workspaceSettings = {};
+    m.updateFails = undefined;
+    m.quickInputs = [];
+  }
 });
 
 test('restricted mode: the chat opens but agents do not run until the folder is trusted', async () => {
@@ -517,6 +777,93 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   }
 });
 
+test('CLI bridges: guides ship with the extension; drafts wait for the user; onboarding text stands alone (P01S11C03)', async () => {
+  const { root, webview, last, dispose } = startHost({ 'harness.language': 'en' });
+  const m = vscode.mock;
+  const pkg = resolve(__dirname, '..');
+  const guides = join(pkg, 'docs', 'cli-bridges');
+  try {
+    webview.send({ type: 'ready' });
+    await until(() => last(), 'first state');
+    // A colleague with only the VSIX gets every page: the folder is shipped and each known CLI has one.
+    assert.match(readFileSync(join(pkg, '.vscodeignore'), 'utf8'), /^!docs\/cli-bridges\/\*\*\r?$/m);
+    for (const b of BRIDGE_BRANDS) assert.ok(existsSync(join(guides, `${b.id}.md`)), b.id);
+
+    // Opening: a known CLI's page, or the shared guide when the user picks another CLI.
+    await m.commands.get('harness.openBridgeGuide')!('qwen-code');
+    assert.equal(m.opened.at(-1)?.path, join(guides, 'qwen-code.md'));
+    m.quickPick = '';
+    await m.commands.get('harness.openBridgeGuide')!();
+    assert.equal(m.opened.at(-1)?.path, join(guides, 'README.md'));
+
+    // Drafting only fills the input: the guide's path and the CLI, then the user's task. Nothing is sent or run.
+    const before = webview.posted.length;
+    await m.commands.get('harness.draftBridge')!('goose');
+    m.quickPick = '';
+    await m.commands.get('harness.draftBridge')!();
+    const drafts = webview.posted.slice(before).filter((p) => p.type === 'draft').map((p) => p.text as string);
+    assert.deepEqual(drafts, [
+      `Following \`${join(guides, 'goose.md')}\`, call Goose through the shell to: `,
+      `Following \`${join(guides, 'README.md')}\`, call <CLI> through the shell to: `,
+    ]);
+    assert.ok(webview.posted.slice(before).every((p) => p.type !== 'state' || !p.state.running), 'nothing ran');
+
+    // The draft stays in the chat the user was last in. The editor tab stays in front (active) while the user is in the
+    // side bar, so only the focus tells them apart; a tab just opened is the chat in front and in focus.
+    await webview.send({ type: 'ready' });
+    const moved = m.commands.get('harness.openInEditor')!();
+    await until(() => webview.posted.some((m) => m.type === 'takeDraft'), 'draft requested');
+    await webview.send({ type: 'sidebarDraft', draft: '' });
+    await moved;
+    const panel = m.panels.at(-1)!;
+    const tab = panel.webview;
+    try {
+      await tab.send({ type: 'ready' });
+      const drafted = (w: { posted: any[] }, from: number) => w.posted.slice(from).filter((p) => p.type === 'draft').length;
+      const draftFrom = async (focus: { send: (m: any) => unknown } | undefined) => {
+        if (focus) await focus.send({ type: 'focus' });
+        const [inTab, inSide] = [tab.posted.length, webview.posted.length];
+        await m.commands.get('harness.draftBridge')!('aider');
+        return [drafted(tab, inTab), drafted(webview, inSide)];
+      };
+      assert.deepEqual(await draftFrom(undefined), [1, 0], 'a tab just opened');
+      assert.deepEqual(await draftFrom(webview), [0, 1], 'from the side bar, the editor tab still in front');
+      assert.deepEqual(await draftFrom(tab), [1, 0], 'back in the editor tab');
+    } finally {
+      panel.dispose();
+    }
+
+    // The onboarding text carries everything an outside agent needs: this machine's folder, part 2 and the CLI's page.
+    await m.commands.get('harness.copyOnboarding')!('kimi-code');
+    const kimi = m.clipboard;
+    assert.ok(kimi.includes(join(root, 'global', 'cli-descriptors')), 'the real descriptor folder');
+    assert.match(kimi, /## Part 2 — Onboarding/);
+    assert.doesNotMatch(kimi, /## Part 1/);
+    assert.match(kimi, /^# Kimi Code CLI$/m);
+    for (const field of ['schemaVersion', 'id', 'label', 'command', 'args', 'agentDiscovery', 'envNames']) assert.ok(kimi.includes(`"${field}"`), field);
+    for (const check of ['Executable and version', 'ACP handshake and options', 'Read-only', 'Stop']) assert.ok(kimi.includes(`| ${check} |`), check);
+    m.quickPick = '';
+    await m.commands.get('harness.copyOnboarding')!();
+    assert.match(m.clipboard, /## Part 2 — Onboarding/);
+    // An unknown CLI's only route may be a bridge page: the text says what goes in one.
+    assert.match(m.clipboard, /### A bridge page/);
+    assert.doesNotMatch(m.clipboard, /^# Kimi Code CLI$/m);
+    // Closing the picker copies nothing.
+    m.quickPick = 'no such item';
+    m.clipboard = 'kept';
+    await m.commands.get('harness.copyOnboarding')!();
+    assert.equal(m.clipboard, 'kept');
+
+    // The descriptor folder is per user (global storage), made on first open.
+    await m.commands.get('harness.openDescriptorDir')!();
+    assert.ok(existsSync(join(root, 'global', 'cli-descriptors')));
+    assert.equal(m.external.at(-1), join(root, 'global', 'cli-descriptors'));
+  } finally {
+    m.quickPick = undefined;
+    dispose();
+  }
+});
+
 test('P01S15C02: Codex can ask on the read-only panel, never on the phone', async (ctx) => {
   const { webview, last, dispose, context } = startHost();
   const phone = context.subscriptions.find((d: any) => d.telegram?.host)?.telegram.host;
@@ -537,4 +884,69 @@ test('P01S15C02: Codex can ask on the read-only panel, never on the phone', asyn
   } finally {
     dispose();
   }
+});
+
+test('CLI detectors: tier-three onboarding comes from the installed guide and tier-two directory entries cannot register a member', async (ctx) => {
+  const bin = mkdtempSync(join(tmpdir(), 'harness-catalogue-'));
+  const oldPath = process.env.PATH;
+  const log = join(bin, 'calls');
+  writeFileSync(log, '');
+  for (const name of ['aider', 'qwen']) {
+    const file = join(bin, name);
+    writeFileSync(
+      file,
+      '#!/usr/bin/env node\n' +
+        'const args=process.argv.slice(2);require("fs").appendFileSync(' +
+        JSON.stringify(log) +
+        ',JSON.stringify(args)+"\\n");' +
+        'if(args.join(" ")==="--version") console.log("1.2.3"); else process.exitCode=78;',
+    );
+    chmodSync(file, 0o755);
+    if (process.platform === 'win32') writeFileSync(file + '.cmd', '@node "%~dp0' + name + '" %*\r\n');
+  }
+  process.env.PATH = bin + delimiter + oldPath;
+  const { webview, dispose } = startHost({ 'harness.language': 'en', 'harness.extraAgents': [] });
+  ctx.after(() => {
+    dispose();
+    process.env.PATH = oldPath;
+    rmSync(bin, { recursive: true, force: true });
+  });
+  const m = vscode.mock;
+  mkdirSync(join(m.workspaceDir, '.qwen', 'agents'), { recursive: true });
+  writeFileSync(join(m.workspaceDir, '.qwen', 'agents', 'worker.md'), '---\nname: Local Worker\ndescription: reads files\n---\nprivate prompt');
+  webview.send({ type: 'ready' });
+  m.quickInputs = ['Aider', 'Copy onboarding instructions'];
+  await m.commands.get('harness.addMember')!();
+  assert.deepEqual(m.quickInputs, []);
+  assert.match(m.clipboard, /Onboarding Aider to Harness/);
+  const trusted = m.trusted;
+  try {
+    m.trusted = false;
+    m.quickInputs = ['Qwen Code', shown => {
+      assert.ok(!shown.items?.includes('Local Worker'), 'restricted mode ignores project definitions');
+      return '✕';
+    }];
+    await m.commands.get('harness.addMember')!();
+    assert.deepEqual(m.quickInputs, []);
+  } finally {
+    m.trusted = trusted;
+  }
+  m.quickInputs = [
+    'Qwen Code',
+    (shown) => {
+      assert.ok(shown.items?.includes('Local Worker'));
+      assert.ok(!shown.items?.some((item) => /save/i.test(item)));
+      return 'Open the bridge guide';
+    },
+  ];
+  await m.commands.get('harness.addMember')!();
+  assert.deepEqual(m.quickInputs, []);
+  assert.equal(m.opened.at(-1)?.path, join(resolve(__dirname, '..'), 'docs', 'cli-bridges', 'qwen-code.md'));
+  assert.deepEqual(m.settings['harness.extraAgents'], []);
+  assert.ok(
+    readFileSync(log, 'utf8')
+      .trim()
+      .split('\n')
+      .every((args) => args === '["--version"]'),
+  );
 });

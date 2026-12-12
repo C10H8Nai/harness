@@ -4,6 +4,7 @@ import type { AgentView, LimitWindow, Prefs, TelegramView, ViewState } from '../
 import { formatReset, t } from '../../i18n';
 import { AGENT_SHORT, cx, limitLevel, limitsTooltip, liveWindow, relativeTime } from '../util';
 import { post } from '../vscode';
+import { CliAgentMapping, ModelList, noQuota, useMenuPlacement } from './MemberMenu';
 
 interface Props {
   state: ViewState;
@@ -29,6 +30,9 @@ export function Header({ state, prefs, onPrefs }: Props) {
         <TelegramButton view={state.telegram} />
         <button className="icon-button" title={s.newChat} onClick={() => post({ type: 'newChat' })}>
           <i className="codicon codicon-add" />
+        </button>
+        <button className="icon-button" title={s.header.addMember} onClick={() => post({ type: 'command', command: 'addMember' })}>
+          <i className="codicon codicon-person-add" />
         </button>
         <button className="icon-button" title={s.header.settings} onClick={() => post({ type: 'command', command: 'settings' })}>
           <i className="codicon codicon-settings-gear" />
@@ -103,7 +107,7 @@ function AgentPill({ agent, pinned, onPin }: { agent: AgentView; pinned?: string
           <span className="agent-card-name">{agent.label}</span>
           {pinned && <i className="codicon codicon-pinned agent-card-pin" />}
         </div>
-        {off ? (
+        {off || noQuota(agent.limits) ? (
           <div className="agent-card-status">{status}</div>
         ) : left && !agent.busy ? (
           <div className="agent-card-status">
@@ -130,6 +134,7 @@ function AgentPill({ agent, pinned, onPin }: { agent: AgentView; pinned?: string
 /** The agent card's menu: pin a model, re-read the quota, put an agent marked as out of quota back to work. */
 function AgentMenu({ agent, pinned, until, onPin, onClose }: { agent: AgentView; pinned?: string; until?: number; onPin: (model: string | undefined) => void; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
+  useMenuPlacement(ref);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
       if (!ref.current?.parentElement?.contains(e.target as Node)) onClose();
@@ -148,24 +153,17 @@ function AgentMenu({ agent, pinned, until, onPin, onClose }: { agent: AgentView;
     onPin(model);
     onClose();
   };
-  const models = pinned && !agent.models.includes(pinned) ? [pinned, ...agent.models] : agent.models;
   return (
     <div className="picker-menu agent-menu" ref={ref} role="menu">
       <div className="picker-title">{a.modelMenu}</div>
-      <button className="picker-option" role="menuitemradio" aria-checked={!pinned} onClick={() => choose(undefined)}>
-        <i className={cx('codicon', pinned ? 'codicon-blank' : 'codicon-check')} />
-        <span>
-          <span className="picker-option-label">{a.modelAuto}</span>
-          <span className="picker-option-desc">{a.modelAutoHint}</span>
-        </span>
-      </button>
-      {models.map((m) => (
-        <button key={m} className="picker-option" role="menuitemradio" aria-checked={pinned === m} onClick={() => choose(m)}>
-          <i className={cx('codicon', pinned === m ? 'codicon-check' : 'codicon-blank')} />
-          <span className="picker-option-label mono">{m}</span>
-        </button>
-      ))}
+      <ModelList agent={agent} pinned={pinned} onPick={choose} />
       <div className="picker-separator" />
+      {agent.cliAgents && (
+        <>
+          <CliAgentMapping agent={agent} />
+          <div className="picker-separator" />
+        </>
+      )}
       {until && (
         <button className="picker-option" role="menuitem" onClick={() => (post({ type: 'resetQuota', agent: agent.id }), onClose())}>
           <i className="codicon codicon-play" />
@@ -175,10 +173,12 @@ function AgentMenu({ agent, pinned, until, onPin, onClose }: { agent: AgentView;
           </span>
         </button>
       )}
-      <button className="picker-option" role="menuitem" onClick={() => (post({ type: 'command', command: 'limits' }), onClose())}>
-        <i className="codicon codicon-refresh" />
-        <span className="picker-option-label">{a.refreshLimits}</span>
-      </button>
+      {!noQuota(agent.limits) && (
+        <button className="picker-option" role="menuitem" onClick={() => (post({ type: 'command', command: 'limits' }), onClose())}>
+          <i className="codicon codicon-refresh" />
+          <span className="picker-option-label">{a.refreshLimits}</span>
+        </button>
+      )}
     </div>
   );
 }

@@ -50,7 +50,8 @@
       "restrictedConfigurations": [
         "harness.agents.claude.path",
         "harness.agents.codex.path",
-        "harness.agents.gemini.path"
+        "harness.agents.gemini.path",
+        "harness.extraAgents"
       ]
     }
   },
@@ -113,6 +114,32 @@
       {
         "command": "harness.telegram.disconnect",
         "title": "%command.telegramDisconnect%",
+        "category": "Harness"
+      },
+      {
+        "command": "harness.addMember",
+        "title": "%command.addMember%",
+        "category": "Harness",
+        "icon": "$(person-add)"
+      },
+      {
+        "command": "harness.openBridgeGuide",
+        "title": "%command.openBridgeGuide%",
+        "category": "Harness"
+      },
+      {
+        "command": "harness.draftBridge",
+        "title": "%command.draftBridge%",
+        "category": "Harness"
+      },
+      {
+        "command": "harness.copyOnboarding",
+        "title": "%command.copyOnboarding%",
+        "category": "Harness"
+      },
+      {
+        "command": "harness.openDescriptorDir",
+        "title": "%command.openDescriptorDir%",
         "category": "Harness"
       }
     ],
@@ -198,6 +225,82 @@
           "type": "string",
           "default": "agy",
           "description": "%config.agents.gemini.path%"
+        },
+        "harness.extraAgents": {
+          "type": "array",
+          "default": [],
+          "markdownDescription": "%config.extraAgents%",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^\\s*[A-Za-z0-9][A-Za-z0-9-]{0,19}\\s*$",
+                "description": "%config.extraAgents.id%"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "opencode"
+                ],
+                "description": "%config.extraAgents.type%"
+              },
+              "label": {
+                "type": "string",
+                "description": "%config.extraAgents.label%"
+              },
+              "path": {
+                "type": "string",
+                "description": "%config.extraAgents.path%"
+              },
+              "home": {
+                "type": "string",
+                "description": "%config.extraAgents.home%"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": false,
+                "description": "%config.extraAgents.enabled%"
+              },
+              "autoPick": {
+                "type": "boolean",
+                "default": false,
+                "description": "%config.extraAgents.autoPick%"
+              },
+              "cliAgents": {
+                "type": "object",
+                "description": "%config.extraAgents.cliAgents%",
+                "properties": {
+                  "readonly": {
+                    "type": "string"
+                  },
+                  "auto": {
+                    "type": "string"
+                  },
+                  "full": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "idleSeconds": {
+                "type": "number",
+                "default": 600,
+                "minimum": 1,
+                "description": "%config.extraAgents.idleSeconds%"
+              },
+              "maxSeconds": {
+                "type": "number",
+                "default": 3600,
+                "minimum": 1,
+                "description": "%config.extraAgents.maxSeconds%"
+              }
+            }
+          }
         },
         "harness.team.maxIterations": {
           "type": "number",

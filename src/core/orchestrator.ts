@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { formatReset, t } from '../i18n';
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
+import { customMention, isBuiltIn, manualMembers } from './roster';
 import { prompts } from './prompts';
 import { MemberQuestions } from './memberQuestions';
 import { acceptsQuestions, interruptQuestions, Questions } from './questions';
@@ -161,11 +162,17 @@ const MENTION_ALIASES: Record<string, AgentId | 'all'> = {
   команда: 'all',
 };
 
+/** Whether `word` already calls someone through a built-in @name: a member the user adds can't take it. */
+export function mentionTaken(word: string): boolean {
+  return Object.hasOwn(MENTION_ALIASES, word.toLowerCase());
+}
+
 export function parseMentions(text: string): { agents: AgentId[]; all: boolean } {
   const agents = new Set<AgentId>();
   let all = false;
   for (const m of text.matchAll(/(?<![\p{L}\p{N}])@([\p{L}\p{N}_-]+)/gu)) {
-    const target = MENTION_ALIASES[m[1].toLowerCase()];
+    const word = m[1].toLowerCase();
+    const target = Object.hasOwn(MENTION_ALIASES, word) ? MENTION_ALIASES[word] : customMention(word);
     if (target === 'all') all = true;
     else if (target) agents.add(target);
   }
@@ -344,10 +351,12 @@ export class Orchestrator {
     try {
       // A message sent ahead keeps to its recipients: left with one of them, it is that one's question.
       if ((prefs.mode === 'brainstorm' || mentions.all) && (!to || mentioned.length >= 2)) {
-        const team = mentioned.length >= 2 ? mentioned : this.healthy(available, user.id);
+        const manual = manualMembers(available);
+        const joining = mentions.all ? available : available.filter((a) => mentioned.includes(a) || !manual.includes(a));
+        const team = mentioned.length >= 2 ? mentioned : this.healthy(joining, user.id);
         await this.brainstorm(text, user, team, prefs, to && team);
       } else if (prefs.mode === 'team' && mentioned.length !== 1 && available.length >= 2) {
-        await this.teamwork(text, user, mentioned.length >= 2 ? mentioned : this.healthy(available, user.id), prefs, undefined, !!to);
+        await this.teamwork(text, user, mentioned.length >= 2 ? mentioned : this.healthy(available, user.id), prefs, undefined, !!to, false, mentioned.length >= 2 ? mentioned : undefined);
       } else if (mentioned.length) {
         const answers = await Promise.all(
           mentioned.map((agent) =>
@@ -780,10 +789,11 @@ export class Orchestrator {
       seenAfter: last,
       ephemeral: true,
       failover: { prefs, ...(scope && { exclude: AGENT_IDS.filter((a) => !scope.includes(a)) }) },
-      task: prompts().synthesis(
-        messageText(question),
-        ok.map((m) => `\n### ${AGENT_LABELS[m.agent!]}\n${truncate(messageText(m), 6000)}`).join('\n'),
-      ),
+      task:
+        prompts().synthesis(
+          messageText(question),
+          ok.map((m) => `\n### ${AGENT_LABELS[m.agent!]}\n${truncate(messageText(m), 6000)}`).join('\n'),
+        ) + this.customCheck(ok),
     });
   }
 
@@ -802,9 +812,12 @@ export class Orchestrator {
     scoped = false,
     /** Planning again after the CEO stopped the lead (P01S14): the lead is told so. */
     afterStop = false,
+    /** The agents the CEO's message named, when they make up the team. */
+    named?: AgentId[],
   ): Promise<void> {
     const userIdx = this.conversation.messages.indexOf(user);
-    const ctx = { ...this.routeContext(prefs, userIdx), available: team };
+    // A team the CEO named only of members that wait to be named may be led by one of them.
+    const ctx = { ...this.routeContext(prefs, userIdx), available: team, manual: manualMembers(team, named) };
     const lead = this.leadFor(ctx);
     if (!lead) return;
 
@@ -839,7 +852,7 @@ export class Orchestrator {
     const goal = this.find(report?.goal ?? '');
     if (!report || !goal) return;
     const team = this.healthy(this.deps.available(), report.id);
-    const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team };
+    const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team, manual: manualMembers(team) };
     const lead = this.leadFor(ctx, report.agent);
     if (!lead) return;
     const iteration = (report.iteration ?? 1) + 1;
@@ -921,10 +934,11 @@ export class Orchestrator {
         }
 
         const team = this.healthy(this.deps.available());
-        const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team };
+        const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team, manual: manualMembers(team) };
         const mayPlan = prefs.autopilot && iteration < max;
         const last = this.settledUntil();
-        const prompt = reportTask(messageText(goal), tasks, iteration, mayPlan ? this.deps.router.roster(ctx) : undefined);
+        const done = tasks.map((task) => task.status === 'done' && task.messageId && this.find(task.messageId)).filter((m): m is ChatMessage => !!m);
+        const prompt = reportTask(messageText(goal), tasks, iteration, mayPlan ? this.deps.router.roster(ctx) : undefined) + this.customCheck(done);
         const notices = t().notices;
         const checker = this.leadFor(ctx, lead) ?? lead;
         // A lead answering a side question meanwhile (P01S04) finishes that first: one run at a time.
@@ -1240,6 +1254,7 @@ export class Orchestrator {
           conv.sessions[route.agent] = { id: outcome.sessionId, seen: Math.max(session?.seen ?? -1, o.seenAfter) };
         }
         if (outcome.usage) msg.usage = outcome.usage;
+        if (outcome.notice) this.notice(outcome.notice, msg.id);
         if (!msg.parts.some((p) => p.type === 'text') && outcome.text) msg.parts.push({ type: 'text', text: outcome.text });
         if (ac.signal.aborted || outcome.stopped) msg.status = 'stopped';
         else if (outcome.ok) {
@@ -1508,7 +1523,7 @@ export class Orchestrator {
       const live = side && m.status === 'streaming';
       if (exclude.includes(m.id) || m.role === 'system' || (m.status !== 'done' && !live)) continue;
       // The agent's own replies already live in its native session (synthesis runs and side questions don't, so keep those).
-      if (m.agent === agent && m.kind !== 'synthesis' && !m.side && !side) continue;
+      if (m.agent === agent && m.kind !== 'synthesis' && !m.side && !side && seen >= 0) continue;
       // So does what it took in mid-turn (P01S04C03); a session started afresh (the old one gone) is shown it again.
       if (m.steered?.includes(agent) && !side && seen >= 0) continue;
       const entry = formatForContext(m, live);
@@ -1526,8 +1541,10 @@ export class Orchestrator {
       .filter((m) => m.status === 'done' && m.role !== 'system')
       .map((m) => `[${m.role === 'user' ? 'CEO' : AGENT_LABELS[m.agent!]}]: ${truncate(messageText(m).replace(/\s+/g, ' '), 300)}`)
       .join('\n');
+    const available = this.deps.available();
     return {
-      available: this.deps.available(),
+      available,
+      manual: manualMembers(available),
       limits: this.deps.limits(),
       busy: this.busyAgents(),
       profile: prefs.profile,
@@ -1556,6 +1573,18 @@ export class Orchestrator {
     this.conversation.updatedAt = Date.now();
     this.deps.onChange();
     return msg;
+  }
+
+  /**
+   * Members the user added may run models that get things wrong (P01S10 D10): whoever checks the work or sums up the
+   * answers is told who of them handed something in, on which model, and to check it.
+   */
+  private customCheck(done: ChatMessage[]): string {
+    const last = new Map(done.filter((m) => m.status === 'done' && m.agent && !isBuiltIn(m.agent)).map((m) => [m.agent!, m]));
+    if (!last.size) return '';
+    const p = prompts();
+    const lines = [...last.values()].map((m) => p.customLine(AGENT_LABELS[m.agent!], m.route?.resolvedModel ?? m.route?.model));
+    return `\n\n${p.customCheck(lines.join('\n'))}`;
   }
 
   private notice(text: string, replyTo?: string): void {

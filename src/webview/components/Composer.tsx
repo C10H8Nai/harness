@@ -3,7 +3,7 @@ import { usable } from '../../core/members';
 import { acceptDraft, appendDraft, chatMissingNote } from '../../core/restore';
 import type { AgentView, Autonomy, Mode, Prefs, Profile, QueuedView } from '../../core/types';
 import { t } from '../../i18n';
-import { AGENT_SHORT, cx } from '../util';
+import { AGENT_SHORT, appendDraft as appendBridgeDraft, cx } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
 import { MembersPicker } from './MembersPicker';
 import { QueueList } from './QueueList';
@@ -11,6 +11,10 @@ import { QueueList } from './QueueList';
 export interface ComposerHandle {
   takeDraft(): string;
   fill(text: string, mode?: Mode): void;
+  /** Puts `@name ` ahead of the draft, keeping the draft, and leaves the caret after it. */
+  mention(name: string): void;
+  /** Adds `text` after the draft as its own paragraph, and leaves the caret at the end for the user to finish it. */
+  append(text: string): void;
 }
 
 interface Props {
@@ -70,6 +74,22 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     fill(value, mode) {
       setText(value);
       if (mode && mode !== prefs.mode) onPrefs({ ...prefs, mode });
+      requestAnimationFrame(() => {
+        area.current?.focus();
+        area.current?.setSelectionRange(value.length, value.length);
+      });
+    },
+    mention(name) {
+      const tag = `@${name} `;
+      if (!text.startsWith(tag)) setText(tag + text);
+      requestAnimationFrame(() => {
+        area.current?.focus();
+        area.current?.setSelectionRange(tag.length, tag.length);
+      });
+    },
+    append(added) {
+      const value = appendBridgeDraft(text, added);
+      setText(value);
       requestAnimationFrame(() => {
         area.current?.focus();
         area.current?.setSelectionRange(value.length, value.length);

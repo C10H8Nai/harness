@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usable, withMembers } from '../core/members';
 import { exhaustedUntil } from '../core/quota';
+import { registerMembers } from '../core/roster';
 import { panelMemory } from '../core/restore';
 import { AGENT_LABELS, waitingForUser, sameStopWork, stopWork, type ChatMessage, type Mode, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
@@ -38,6 +39,20 @@ export function App() {
     () => setChoosing((c) => (!c ? c : !work.tasks.length ? null : sameStopWork(c, work) ? c : { runs: work.runs, tasks: work.tasks })),
     [workKey],
   );
+  // A new member's @name or a bridge draft, held until the input is there: it may come before the first state.
+  const [mention, setMention] = useState<string>();
+  const [draft, setDraft] = useState<string>();
+  useEffect(() => {
+    if (!composer.current) return;
+    // One at a time: each edit has to see the input the previous one left.
+    if (mention) {
+      composer.current.mention(mention);
+      setMention(undefined);
+    } else if (draft) {
+      composer.current.append(draft);
+      setDraft(undefined);
+    }
+  }, [mention, draft, state]);
 
   useEffect(() => {
     const onMessage = (e: MessageEvent<ToWebview>) => {
@@ -51,6 +66,8 @@ export function App() {
         saveUiState({ draft: '', chatMissingNote: false });
         post({ type: 'sidebarDraft', draft });
       }
+      if (e.data?.type === 'mention') setMention(e.data.name);
+      if (e.data?.type === 'draft') setDraft(e.data.text);
     };
     window.addEventListener('message', onMessage);
     const onFocus = () => post({ type: 'focus' });
@@ -122,6 +139,8 @@ export function App() {
 
   // Module-level strings read the locale at render time, so set it before anything renders.
   setLocale(state.locale);
+  // The host's roster: ids, labels and @names of the user's members.
+  registerMembers(state.extraMembers ?? []);
   const { messages } = state.conversation;
   // Those taken back only wait for the input to take their text.
   const followups = (state.conversation.followups ?? []).filter((f) => !f.back);

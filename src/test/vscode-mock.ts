@@ -40,6 +40,12 @@ export enum StatusBarAlignment {
   Left = 1,
   Right = 2,
 }
+export enum ConfigurationTarget {
+  Global = 1,
+  Workspace = 2,
+  WorkspaceFolder = 3,
+}
+export const QuickInputButtons = { Back: { iconPath: 'back' } };
 export enum ViewColumn {
   Active = -1,
   Beside = -2,
@@ -68,7 +74,99 @@ export const mock = {
   external: [] as string[],
   /** Called before each file read and write: a promise it returns holds that read or write until the test lets it go. */
   fsGate: undefined as ((op: 'read' | 'write', path: string) => Promise<void> | undefined) | undefined,
+  /** Who listens to settings changes; `changeSetting` tells them. */
+  configListeners: new Set<(e: { affectsConfiguration(section: string): boolean }) => void>(),
+  /** Settings a workspace sets, which win over the user's. */
+  workspaceSettings: {} as Record<string, unknown>,
+  /** The next settings write fails with this message. */
+  updateFails: undefined as string | undefined,
+  /**
+   * Answers for the quick inputs, in order: an item's label to pick, or the text to type (typed again while it is
+   * refused); `←` presses Back, `✕` closes it. A function answers from what the input shows.
+   */
+  quickInputs: [] as (string | ((shown: QuickShown) => string))[],
+  /** What each quick input showed when it was answered. */
+  quickShown: [] as QuickShown[],
+  /** The file or folder the next open dialog picks; undefined cancels it. */
+  openDialog: undefined as string | undefined,
 };
+
+export interface QuickShown {
+  step?: number;
+  placeholder?: string;
+  prompt?: string;
+  items?: string[];
+  value?: string;
+  /** What a typed answer was refused with. */
+  refused: string[];
+}
+
+/** A quick pick or input box that answers itself from `mock.quickInputs` once shown and done loading. */
+function quickInput(kind: 'pick' | 'input') {
+  const event = <T>() => {
+    const fns = new Set<(v: T) => void>();
+    return { on: (fn: (v: T) => void) => (fns.add(fn), new Disposable(() => fns.delete(fn))), fire: (v: T) => fns.forEach((f) => f(v)) };
+  };
+  const accept = event<void>();
+  const hide = event<void>();
+  const button = event<unknown>();
+  const change = event<string>();
+  let disposed = false;
+  const w: any = {
+    items: [],
+    activeItems: [],
+    selectedItems: [],
+    buttons: [],
+    busy: false,
+    value: '',
+    onDidAccept: accept.on,
+    onDidHide: hide.on,
+    onDidTriggerButton: button.on,
+    onDidChangeValue: change.on,
+    dispose() { disposed = true; },
+    show() {
+      void answer();
+    },
+  };
+  const answer = async () => {
+    for (let i = 0; i < 500 && !disposed && (w.busy || (kind === 'pick' && !w.items.length)); i++) await new Promise((r) => setTimeout(r, 20));
+    if (disposed) return;
+    const shown: QuickShown = {
+      step: w.step,
+      placeholder: w.placeholder,
+      prompt: w.prompt,
+      ...(kind === 'pick' ? { items: w.items.map((i: any) => i.label) } : { value: w.value }),
+      refused: [],
+    };
+    mock.quickShown.push(shown);
+    for (;;) {
+      const next = mock.quickInputs.shift();
+      const a = typeof next === 'function' ? next(shown) : next;
+      if (a === undefined || a === '✕') return hide.fire();
+      if (a === '←') return button.fire(QuickInputButtons.Back);
+      if (kind === 'pick') {
+        const item = w.items.find((i: any) => i.label === a);
+        if (!item) {
+          mock.warnings.push(`no item "${a}" in ${JSON.stringify(shown.items)}`);
+          return hide.fire();
+        }
+        w.selectedItems = [item];
+        return accept.fire();
+      }
+      w.value = a;
+      change.fire(a);
+      if (!w.validationMessage) return accept.fire();
+      shown.refused.push(w.validationMessage);
+    }
+  };
+  return w;
+}
+
+/** Changes a setting as the user would, and fires the settings-changed event. */
+export function changeSetting(key: string, value: unknown): void {
+  mock.settings[key] = value;
+  for (const fn of mock.configListeners) fn({ affectsConfiguration: (section) => key === section || key.startsWith(`${section}.`) });
+}
 
 const defaults: Record<string, unknown> = Object.fromEntries(
   Object.entries(pkg.contributes.configuration.properties as Record<string, { default: unknown }>).map(([k, v]) => [k, v.default]),
@@ -83,18 +181,30 @@ export const workspace = {
     return {
       get<T>(k: string, def?: T): T {
         const full = key(k);
-        return (full in mock.settings ? mock.settings[full] : full in defaults ? defaults[full] : def) as T;
+        const set = full in mock.workspaceSettings ? mock.workspaceSettings : mock.settings;
+        return (full in set ? set[full] : full in defaults ? defaults[full] : def) as T;
       },
       inspect<T>(k: string) {
         const full = key(k);
-        return { key: full, defaultValue: defaults[full] as T, globalValue: mock.settings[full] as T | undefined };
+        return { key: full, defaultValue: defaults[full] as T, globalValue: mock.settings[full] as T | undefined, workspaceValue: mock.workspaceSettings[full] as T | undefined };
+      },
+      async update(k: string, value: unknown, target?: ConfigurationTarget) {
+        if (mock.updateFails) throw new Error(mock.updateFails);
+        // VS Code writes the settings file before the value changes: two writes started together both read the old one.
+        await new Promise((r) => setTimeout(r, 5));
+        if (target !== ConfigurationTarget.Workspace) return changeSetting(key(k), value);
+        mock.workspaceSettings[key(k)] = value;
+        for (const fn of mock.configListeners) fn({ affectsConfiguration: (section) => key(k) === section || key(k).startsWith(`${section}.`) });
       },
     };
   },
   get isTrusted() {
     return mock.trusted;
   },
-  onDidChangeConfiguration: () => new Disposable(() => {}),
+  onDidChangeConfiguration: (fn: (e: { affectsConfiguration(section: string): boolean }) => void) => {
+    mock.configListeners.add(fn);
+    return new Disposable(() => mock.configListeners.delete(fn));
+  },
   onDidGrantWorkspaceTrust: () => new Disposable(() => {}),
   fs: {
     readFile: async (u: Uri) => {
@@ -146,6 +256,9 @@ export const window = {
     return buttons.find((b) => b === mock.infoButton);
   },
   showQuickPick: async (items: { label: string; id?: string }[]) => items.find((i) => i.id === mock.quickPick || i.label === mock.quickPick),
+  createQuickPick: () => quickInput('pick'),
+  createInputBox: () => quickInput('input'),
+  showOpenDialog: async () => (mock.openDialog ? [Uri.file(mock.openDialog)] : undefined),
   showInputBox: async () => mock.inputBox,
 };
 
@@ -248,3 +361,6 @@ export function fakePanel(viewColumn = 1) {
   };
   return panel;
 }
+export const extensions = { getExtension: (_id: string) => undefined };
+
+export const QuickPickItemKind = { Separator: -1 };

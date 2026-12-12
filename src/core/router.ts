@@ -2,6 +2,7 @@ import { t } from '../i18n';
 import { prompts } from './prompts';
 import { exhaustedUntil } from './quota';
 import {
+  AGENT_IDS,
   AGENT_LABELS,
   DOMAINS,
   TIERS,
@@ -36,6 +37,8 @@ export interface RouteContext {
   cwd: string;
   /** Models the CEO pinned per agent. */
   models?: Partial<Record<AgentId, string>>;
+  /** Members of `available` that only work when named or assigned (core/roster): the router never picks them itself. */
+  manual?: AgentId[];
 }
 
 export interface Assessment {
@@ -111,8 +114,8 @@ export class Router {
    * Lowest score wins: domain affinity, spent quota, current load. The classifier only describes the
    * task — it runs on one vendor's model and would favour its own vendor if it picked the agent.
    */
-  pickAgent(a: Pick<Assessment, 'domain'>, ctx: Pick<RouteContext, 'available' | 'limits' | 'busy'>, exclude: AgentId[] = []): AgentId | undefined {
-    const candidates = ctx.available.filter((id) => !exclude.includes(id));
+  pickAgent(a: Pick<Assessment, 'domain'>, ctx: Pick<RouteContext, 'available' | 'limits' | 'busy' | 'manual'>, exclude: AgentId[] = []): AgentId | undefined {
+    const candidates = ctx.available.filter((id) => !exclude.includes(id) && !ctx.manual?.includes(id));
     if (!candidates.length) return undefined;
     const order = this.config().affinity[a.domain] ?? this.config().affinity.other ?? [];
     const score = (id: AgentId) => {
@@ -163,10 +166,13 @@ export class Router {
   }
 
   /** Team roster for the lead's planning prompt: strengths, models and spent quota. */
-  roster(ctx: Pick<RouteContext, 'available' | 'limits' | 'models'>): string {
+  roster(ctx: Pick<RouteContext, 'available' | 'limits' | 'models' | 'manual'>): string {
     const strengths = this.strengths();
     return ctx.available
-      .map((id) => prompts().rosterLine(AGENT_LABELS[id], id, strengths[id], Math.round(effectiveUsage(ctx.limits[id])), this.modelsLine(id, ctx.models?.[id])))
+      .map((id) => {
+        const strength = ctx.manual?.includes(id) ? `${strengths[id]} ${prompts().namedOnly}` : strengths[id];
+        return prompts().rosterLine(AGENT_LABELS[id], id, strength, Math.round(effectiveUsage(ctx.limits[id])), this.modelsLine(id, ctx.models?.[id]));
+      })
       .join('\n');
   }
 
@@ -178,7 +184,9 @@ export class Router {
 
   /** `harness.strengths` over the built-in descriptions in the UI language. */
   private strengths(): Record<AgentId, string> {
-    return { ...prompts().strengths, ...this.config().strengths };
+    // The user's members get a neutral line until `harness.strengths` says more.
+    const custom = Object.fromEntries(AGENT_IDS.map((id) => [id, prompts().customStrength]));
+    return { ...custom, ...prompts().strengths, ...this.config().strengths } as Record<AgentId, string>;
   }
 
   /** The cheapest healthy agent runs the classifier. */

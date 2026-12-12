@@ -1,13 +1,32 @@
 import type { Locale } from '../i18n';
 
-export const AGENT_IDS = ['claude', 'codex', 'gemini'] as const;
-export type AgentId = (typeof AGENT_IDS)[number];
+/** The agents Harness ships with: always registered, in this order, under these labels. */
+export const BUILTIN_AGENT_IDS = ['claude', 'codex', 'gemini'] as const;
+/** A member's id: a built-in one, or a lower-case one the user registered (core/roster). */
+export type AgentId = string;
 
-export const AGENT_LABELS: Record<AgentId, string> = {
-  claude: 'Claude',
-  codex: 'Codex',
-  gemini: 'Gemini',
-};
+/**
+ * Every registered member: the built-in three, then the user's own in settings order, enabled or not.
+ * `registerMembers` (core/roster) rewrites it in place, so code that iterates it sees the current roster.
+ */
+export const AGENT_IDS: AgentId[] = [...BUILTIN_AGENT_IDS];
+
+/**
+ * Each registered member's label, kept in step with `AGENT_IDS`. A member removed from the roster since reads as its
+ * id, so the messages it left still say who wrote them.
+ */
+export const AGENT_LABELS: Record<AgentId, string> = new Proxy<Record<AgentId, string>>(
+  { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' },
+  { get: (labels, id) => (typeof id !== 'string' ? undefined : Object.hasOwn(labels, id) ? labels[id] : id) },
+);
+
+/** A member the user added, as the roster knows it. */
+export interface ExtraMember {
+  id: AgentId;
+  label: string;
+  /** The router and unnamed brainstorms may call it without anyone naming it; off by default. */
+  autoPick?: boolean;
+}
 
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export const TIERS = ['trivial', 'standard', 'hard', 'critical'] as const;
@@ -197,6 +216,8 @@ export interface RunOutcome {
   structured?: unknown;
   error?: string;
   usage?: Usage;
+  /** Something the CEO should know about the run besides its answer (a member's config changed during it). */
+  notice?: string;
   /**
    * The native session to resume is gone (true) or not (false). Undefined: the orchestrator guesses from the error,
    * which a CLI's other "not found" errors (a plugin, a model) can fool.
@@ -224,6 +245,8 @@ export interface AgentAdapter {
   listModels?(): Promise<string[]>;
   /** Ends any process the adapter keeps between runs (the extension is going away). */
   dispose?(): void;
+  /** The CLI's own agents (personas) a permission can be mapped to. */
+  listAgents?(): Promise<string[]>;
 }
 
 // ---- Conversation model (shared with the webview) ----
@@ -445,6 +468,8 @@ export interface AgentView {
   background?: number;
   /** Models to pin, for the agent card's menu. */
   models: string[];
+  /** A member whose CLI has agents of its own: the one each permission runs as (none: the CLI's default). */
+  cliAgents?: Partial<Record<Autonomy, string>>;
 }
 
 export interface TelegramView {
@@ -481,6 +506,8 @@ export interface ViewState {
   incomingDraft?: string;
   /** Text taken back from the chat (P01S04 D7 b) for the input, oldest first; the view says which ones it took. */
   returned?: { id: string; text: string }[];
+  /** The user's own members, so the view knows the same roster as the host. */
+  extraMembers?: ExtraMember[];
 }
 
 export function messageText(m: ChatMessage): string {

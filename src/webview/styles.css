@@ -201,11 +201,14 @@ textarea:focus-visible {
   margin: 0 auto;
 }
 
+/*
+ * As many cards in a row as the width takes: members the user adds make more than three. A card is about 180px wide
+ * when there is room, and in a narrow side bar three still share a row.
+ */
 .team-strip {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(clamp(72px, 30%, 180px), 1fr));
   gap: 6px;
-  max-width: 600px;
   margin-top: 8px;
 }
 
@@ -1774,6 +1777,63 @@ kbd {
   min-width: 210px;
   max-height: 60vh;
   overflow-y: auto;
+}
+
+/* A member's CLI may list dozens of models: the search box stays put while the list scrolls. */
+.model-search {
+  display: block;
+  width: calc(100% - 8px);
+  margin: 2px 4px 4px;
+  padding: 3px 6px;
+  border-radius: 2px;
+  border: 1px solid var(--vscode-input-border, var(--border));
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  font: inherit;
+}
+
+.model-search:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+.model-list {
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.picker-empty {
+  padding: 4px 8px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.picker-empty.error {
+  color: var(--vscode-errorForeground);
+  white-space: normal;
+}
+
+.cli-agent-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 8px;
+}
+
+.cli-agent-permission {
+  flex: 0 0 auto;
+  min-width: 72px;
+}
+
+.cli-agent-row select {
+  flex: 1;
+  min-width: 0;
+  padding: 2px 4px;
+  border-radius: 2px;
+  border: 1px solid var(--vscode-dropdown-border, var(--border));
+  background: var(--vscode-dropdown-background);
+  color: var(--vscode-dropdown-foreground);
+  font: inherit;
 }
 
 .team-strip .agent-card:last-child .agent-menu {
