@@ -64,6 +64,8 @@ export interface OrchestratorDeps {
   maxIterations: () => number;
   /** The CEO queued a message: autopilot yields to it at the next iteration boundary. */
   hasQueued: () => boolean;
+  enqueueHandoff?: (label: string, run: (current: Prefs) => Promise<void>) => void;
+  fromPhone?: () => boolean;
   /** How many rounds in a row agents may hand the turn to each other by @mention (0 — never). */
   maxHandoffs: () => number;
   /**
@@ -185,6 +187,7 @@ export class Orchestrator {
   conversation: Conversation = newConversation();
   private controllers = new Map<AbortController, string | undefined>();
   /** Side questions being answered (P01S04), by agent: a handoff to one of them waits for the answer. */
+  private halting = false;
   private sideRuns = new Map<AgentId, Promise<ChatMessage>>();
   /** Runs whose follow-ups were being read when Stop came (P01S04 D6): what would follow them doesn't start. */
   private halted = new WeakSet<ChatMessage>();
@@ -234,6 +237,12 @@ export class Orchestrator {
     // Nothing runs in a chat just loaded: what was sent ahead and never read (a reload, a crash) goes back to the input.
     this.takeBack(conv);
     this.deps.onChange();
+  }
+
+  /** A desktop stop also prevents completed replies from starting new work. */
+  halt(): void {
+    if (this.running) this.halting = true;
+    this.stop();
   }
 
   /**
@@ -724,7 +733,7 @@ export class Orchestrator {
   private async synthesize(round: string, question: ChatMessage, answers: ChatMessage[], prefs: Prefs, scope?: AgentId[]): Promise<void> {
     if (answers.some((m) => this.halted.has(m))) return;
     const ok = answers.filter((m) => m.status === 'done' && messageText(m));
-    if (ok.length < 2) return;
+    if (ok.length < 2 || this.halting) return;
     const ctx = this.routeContext(prefs, this.conversation.messages.length);
     const pool = scope ? ctx.available.filter((a) => scope.includes(a)) : ctx.available;
     const moderator = this.deps.router.pickAgent({ domain: 'planning' }, { ...ctx, available: pool, busy: new Set() });
@@ -1018,26 +1027,47 @@ export class Orchestrator {
 
   /**
    * An agent that addresses a colleague with @name hands them the turn: the colleague gets the message and
-   * answers next, and may hand the turn on. Stops when nobody is addressed, at the CEO's limit, on Stop,
-   * or when the CEO has queued a message.
+   * answers next, and may hand the turn on. A wait in the desktop queue preserves the remaining rounds.
    */
-  private async relay(replies: ChatMessage[], prefs: Prefs): Promise<void> {
+  private async relay(replies: ChatMessage[], prefs: Prefs, startRound = 0): Promise<void> {
     const max = this.deps.maxHandoffs();
     // Stopped while the follow-ups sent ahead to one of them were read (P01S04 D6): nobody takes the turn.
-    if (max <= 0 || replies.some((m) => this.halted.has(m))) return;
+    if (this.halting || max <= 0 || replies.some((m) => this.halted.has(m))) return;
     const ac = this.track(); // keeps the chat "running" between rounds and lets Stop end the relay
     try {
-      for (let round = 0; ; round++) {
+      for (let round = startRound; ; round++) {
         const asks = this.handoffs(this.andReadReplies(replies));
         if (!asks.size || ac.signal.aborted) return;
         const notices = t().notices;
         const waiting = [...asks].map(([agent, from]) => notices.calledBy(AGENT_LABELS[agent], senders(from))).join(', ');
         const anchor = replies[replies.length - 1].id;
         if (round >= max) return this.notice(notices.handoffLimit(max, waiting), anchor);
-        // Called while answering a side question: the turn passes to them once that answer is done.
-        await Promise.all([...asks.keys()].map((agent) => this.sideRuns.get(agent)));
-        if (ac.signal.aborted) return;
-        if (this.deps.hasQueued()) return this.notice(notices.handoffDeferred(waiting), anchor);
+        // Keep the original replies and round budget. A queued handoff is never sent as a user prompt.
+        const enqueue = this.deps.enqueueHandoff;
+        if (enqueue && !this.deps.fromPhone?.() && (this.deps.hasQueued() || this.holding || [...asks.keys()].some((id) => this.sideRuns.has(id)))) {
+          for (const [agent, from] of asks) {
+            const label = notices.calledBy(AGENT_LABELS[agent], senders(from));
+            enqueue(label, async (current) => {
+              try {
+                if (!this.deps.available().includes(agent) || this.exhausted(agent)) return this.notice(notices.noHandoff(label), anchor);
+                // Neither a later permission change nor an earlier full-access task can escalate the queued request.
+                const levels = ['readonly', 'auto', 'full'];
+                const safe = levels.indexOf(current.autonomy) < levels.indexOf(prefs.autonomy) ? { ...prefs, autonomy: current.autonomy } : prefs;
+                const reply = await this.handoff(agent, from, safe);
+                await this.relay([reply], safe, round + 1);
+              } finally {
+                this.settle();
+              }
+            });
+          }
+          return;
+        }
+        // Telegram keeps its existing wait and deferral rules.
+        if (!enqueue || this.deps.fromPhone?.()) {
+          await Promise.all([...asks.keys()].map((agent) => this.sideRuns.get(agent)));
+          if (ac.signal.aborted) return;
+          if (this.deps.hasQueued()) return this.notice(notices.handoffDeferred(waiting), anchor);
+        }
         replies = await Promise.all([...asks].map(([agent, from]) => this.handoff(agent, from, prefs)));
       }
     } finally {
@@ -1539,6 +1569,7 @@ export class Orchestrator {
   }
 
   private settle(): void {
+    if (!this.running) this.halting = false;
     this.deps.onChange();
     this.deps.onSettled(this.conversation);
   }

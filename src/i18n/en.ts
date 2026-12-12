@@ -108,6 +108,7 @@ export const en = {
     } as Record<Autonomy, Labeled>,
     mentionAll: 'All',
     mentionAllHint: 'brainstorm with the whole team',
+    cancelHandoff: 'Cancel handoff',
     unqueue: 'Take it back to the input',
     chatMissing: 'The chat this draft was written in no longer exists. Sending it posts it in the chat shown here.',
     placeholders: {

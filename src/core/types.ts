@@ -402,6 +402,7 @@ export interface TelegramView {
 
 /** A message waiting for its chat to be free. Those sent ahead never wait here (P01S04 D6). */
 export interface QueuedView {
+  handoff?: boolean;
   /** Given when it was queued: the view acts on this message even if the queue moved meanwhile. */
   id: string;
   text: string;

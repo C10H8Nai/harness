@@ -16,13 +16,15 @@ export function QueueList({ queue, onPromote, onRemove }: Props) {
   return (
     <div className="queue">
       {queue.map((item) => (
-        <div key={item.id} className="queue-item" title={item.text}>
+        <div key={item.id} className={item.handoff ? 'queue-item handoff' : 'queue-item'} title={item.text}>
           <i className="codicon codicon-clock" />
           <span>{item.text}</span>
-          <button className="icon-button subtle" title={c.queuedAhead} onClick={() => onPromote(item.id)}>
-            <i className="codicon codicon-arrow-up" />
-          </button>
-          <button className="icon-button subtle" title={c.unqueue} onClick={() => onRemove(item.id)}>
+          {!item.handoff && (
+            <button className="icon-button subtle" title={c.queuedAhead} onClick={() => onPromote(item.id)}>
+              <i className="codicon codicon-arrow-up" />
+            </button>
+          )}
+          <button className="icon-button subtle" title={item.handoff ? c.cancelHandoff : c.unqueue} onClick={() => onRemove(item.id)}>
             <i className="codicon codicon-close" />
           </button>
         </div>

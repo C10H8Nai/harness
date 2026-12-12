@@ -406,7 +406,7 @@ export class Controller implements vscode.Disposable {
         session.chatMissing = false;
         return this.scheduleEmit(session);
       case 'send': case 'stop': case 'review': case 'fix': case 'rerun': case 'debate': case 'continueTeam': case 'unqueue': case 'sendQueued': case 'retract':
-        return session.run(m);
+        return session.run(m, phone);
       case 'prefs': return session.setPrefs(m.prefs);
       case 'newChat':
         if (phone) return session.load();
@@ -456,10 +456,10 @@ export class Controller implements vscode.Disposable {
   }
 
   private emit(session: ChatSession): void {
-    if (session.webview) void session.webview.postMessage({ type: 'state', state: this.viewState(session) } satisfies ToWebview);
+    if (session.webview) void session.webview.postMessage({ type: 'state', state: this.viewState(session, true) } satisfies ToWebview);
   }
 
-  private viewState(session: ChatSession): ViewState {
+  private viewState(session: ChatSession, desktop = false): ViewState {
     const busy = session.orch.busyAgents();
     const background = session.orch.backgroundRunning();
     const returned = session.orch.returned;
@@ -483,7 +483,7 @@ export class Controller implements vscode.Disposable {
         models: this.modelChoices(id),
       })),
       running: session.orch.running,
-      queue: session.queue.map((q) => ({ id: q.id, text: q.text })),
+      queue: session.queue.filter((q) => desktop || !q.handoff).map((q) => ({ id: q.id, text: q.text, ...(q.handoff && { handoff: true }) })),
       prefs: session.prefs,
       workspace: vscode.workspace.workspaceFolders?.[0]?.name,
       trusted: vscode.workspace.isTrusted,
