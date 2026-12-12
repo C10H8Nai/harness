@@ -183,6 +183,7 @@ export const zhTW: Strings = {
     },
     mentionAll: '全部',
     mentionAllHint: '和整個團隊腦力激盪',
+    cancelHandoff: '取消交棒',
     unqueue: '收回到輸入框',
     detach: '移除附件',
     autoPlaceholder: (mentions) => `交給團隊的任務。用 ${mentions.join('、')} 直接指定某個 agent`,
