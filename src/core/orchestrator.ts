@@ -1482,7 +1482,7 @@ export class Orchestrator {
             sessionId: session?.id,
             systemPrompt: o.ephemeral ? prompts().suggestionHint : teamBrief(route.agent, this.deps.cwd()),
             ephemeral: o.ephemeral,
-            askUser: route.agent === 'claude' && inbox && acceptsQuestions(o) && !this.deps.fromPhone?.()
+            askUser: (route.agent === 'claude' || route.agent === 'codex') && inbox && acceptsQuestions(o) && !this.deps.fromPhone?.()
               ? this.questions.forRun(msg, ac.signal) : undefined,
             inbox,
             native: o.native,

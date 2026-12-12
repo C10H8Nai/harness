@@ -1,3 +1,4 @@
+import { CodexAdapter } from '../core/agents/codex';
 // Extension host end-to-end: activation → webview → chat flows, with `vscode` mocked and
 // fake CLIs replaying recorded streams (no quota spent).
 import assert from 'node:assert/strict';
@@ -1579,6 +1580,28 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     assert.equal(runs()[3], 'plain');
     await until(() => !last()?.running && last()?.conversation.messages.at(-1)?.status === 'done', 'mobile completed');
     assert.equal(card(), undefined);
+  } finally {
+    dispose();
+  }
+});
+
+test('P01S15C02: Codex can ask on the read-only panel, never on the phone', async (ctx) => {
+  const { webview, last, dispose, context } = startHost();
+  const phone = context.subscriptions.find((d: any) => d.telegram?.host)?.telegram.host;
+  const runs: string[] = [];
+  ctx.mock.method(CodexAdapter.prototype, 'run', async (req: Parameters<CodexAdapter['run']>[0]) => {
+    runs.push(req.autonomy + (req.askUser ? ':card' : ':plain'));
+    return { ok: true, text: 'Ready.' };
+  });
+  try {
+    await webview.send({ type: 'ready' });
+    await until(() => last()?.agents.every((a) => a.installed), 'agents');
+    const message = { type: 'send', text: '@codex hello', prefs: { ...last()!.prefs, autonomy: 'readonly' } };
+    await webview.send(message);
+    await until(() => runs.length === 1 && !last()?.running, 'desktop');
+    await phone.post(message);
+    await until(() => runs.length === 2 && !last()?.running, 'phone');
+    assert.deepEqual(runs, ['readonly:card', 'readonly:plain']);
   } finally {
     dispose();
   }
