@@ -836,6 +836,10 @@ export class Controller implements vscode.Disposable {
 
   private async handle(session: ChatSession, m: ToHost, phone = false): Promise<void> {
     if (!vscode.workspace.isTrusted && RUNS_AGENTS.has(m.type)) return this.emit(session);
+    if (m.type === 'answerQuestion') {
+      if (!phone && vscode.workspace.isTrusted) session.orch.questions.answer(m.cardId, m.reply);
+      return;
+    }
     switch (m.type) {
       case 'ready':
         if (session.webview) this.readyViews.add(session.webview);

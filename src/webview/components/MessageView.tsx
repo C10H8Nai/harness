@@ -24,6 +24,7 @@ import { post } from '../vscode';
 import { hideStreamingSuggestion } from '../suggestion';
 import { AvatarFace } from './Looks';
 import { Markdown } from './Markdown';
+import { QuestionForm } from './QuestionForm';
 import { ReviewButton, type ReviewChoice } from './ReviewPicker';
 
 const TEAM_STATUS_ICONS: Record<TeamStatus['status'], string> = {
@@ -131,6 +132,7 @@ function MessageTime({ ts }: { ts: number }) {
 function AgentMessage({ message: m, handOver, piece }: Props) {
   const agent = m.agent;
   const live = m.status === 'streaming' || m.status === 'routing';
+  const asking = m.questions?.some((q) => q.status === 'waiting' || q.status === 'sending');
   const head = piece?.first ?? true;
   const tail = piece?.last ?? true;
   const whole = head && tail;
@@ -173,9 +175,10 @@ function AgentMessage({ message: m, handOver, piece }: Props) {
 
         <div className={cx('msg-content', collapsible && !expanded && 'collapsed')}>
           {/* The turn over and only background tasks left (P01S14): its tools show as done, none is still going. */}
-          <Parts parts={live && tail ? hideStreamingSuggestion(parts) : parts} live={live && tail && !m.turnEnded} />
+          <Parts parts={live && tail ? hideStreamingSuggestion(parts) : parts} live={live && tail && !asking && !m.turnEnded} />
         </div>
-        {tail && isPlan && live && raw.includes('```team-') && (
+        {tail && m.questions?.map((card) => <QuestionForm key={card.id} card={card} />)}
+        {tail && isPlan && live && !asking && raw.includes('```team-') && (
           <div className="thinking">
             {raw.includes('```team-plan') ? s.assigning : s.summing}
             <span className="dots" />
@@ -200,7 +203,7 @@ function AgentMessage({ message: m, handOver, piece }: Props) {
         {tail && awaitingBackground && (
           <div className="bg-waiting">{m.turnStopped ? s.turnStopped(backgroundRunning) : s.backgroundRunning(backgroundRunning)}</div>
         )}
-        {tail && !m.reconnectNotice && waiting && !awaitingBackground && (
+        {tail && !asking && !m.reconnectNotice && waiting && !awaitingBackground && (
           <div className="thinking">
             {s.thinking}<span className="dots" />
           </div>

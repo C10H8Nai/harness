@@ -1,3 +1,7 @@
+import { ClaudeQuestions } from '../core/agents/claudeQuestions';
+import { acceptsQuestions, interruptQuestions, Questions } from '../core/questions';
+import { waitingForUser, type QuestionReply } from '../core/types';
+
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -3075,4 +3079,216 @@ test('acp: a cut-off answer is not a finished one; a broken model reply resumes 
   const prompts4 = fake.log().filter((m) => m.method === 'session/prompt').slice(-2);
   assert.equal(prompts4[1].params.sessionId, 'S-new', 'the same conversation');
   assert.equal(prompts4[1].params.prompt[0].text, prompts().glitchGemini);
+});
+
+test('P01S15: scope equal CLI ids to a run, validate all fields, acknowledge exactly once', () => {
+  const open = () => {
+    const owner: ChatMessage = { id: 'm', role: 'agent', status: 'streaming', createdAt: 1, parts: [] };
+    const registry = new Questions(() => {});
+    const lines: any[] = [];
+    const stop = new AbortController();
+    const cli = new ClaudeQuestions(registry.forRun(owner, stop.signal));
+    cli.open({ write: (line) => !!lines.push(JSON.parse(line).response) });
+    const ask = (id: string, name = 'AskUserQuestion') => cli.handle({
+      type: 'control_request', request_id: id, request: {
+        subtype: 'can_use_tool', tool_name: name, tool_use_id: 'tool-' + id,
+        input: { questions: [
+          { question: 'Which?', options: [{ label: 'Unit', description: 'Fast' }, { label: 'Full' }], multiSelect: false },
+          { question: 'Suites?', options: [{ label: 'A' }, { label: 'B' }], multiSelect: true },
+        ] },
+      },
+    });
+    const ack = (id: string, denial?: string) => cli.handle({ type: 'user', message: { content: [
+      { type: 'tool_result', tool_use_id: 'tool-' + id, is_error: !!denial, content: denial },
+    ] } });
+    const waiting = () => waitingForUser({ messages: [owner, { ...owner, id: 'other', questions: undefined }] });
+    ask('1');
+    return { registry, owner, cli, lines, stop, ask, ack, waiting, card: owner.questions![0] };
+  };
+  const a = open(), b = open();
+  assert.equal(a.waiting(), true);
+  assert.notEqual(a.card.id, b.card.id);
+  assert.equal(a.card.questions[0].options[0].description, 'Fast');
+  const other = open();
+  assert.equal(other.card.questions[0].allowOther, true);
+  other.registry.answer(other.card.id, { answers: { 0: { options: [], text: 'GREEN-77' }, 1: { options: ['1'] } } });
+  assert.equal(other.lines[0].response.updatedInput.answers['Which?'], 'GREEN-77');
+  other.ack('1');
+  assert.equal(other.card.status, 'answered');
+  const valid = { answers: { 0: { options: ['0'] }, 1: { options: ['0', '1'], text: 'C' } } };
+  b.registry.answer(a.card.id, valid);
+  assert.equal(b.lines.length, 0);
+  a.ask('1');
+  a.ask('2');
+  a.ask('write', 'Write');
+  assert.equal(a.owner.questions!.length, 2);
+  assert.equal(a.lines.shift().response.behavior, 'deny');
+  for (const bad of [{ options: ['0', '1'] }, { options: ['0'], text: 'Full' }, { options: ['x'] }, { options: [] }]) {
+    a.registry.answer(a.card.id, { answers: { ...valid.answers, 0: bad } });
+    assert.equal(a.card.invalid, '0');
+  }
+  a.registry.answer(a.card.id, { answers: { ...valid.answers, 1: { options: ['0', '0'] } } });
+  assert.equal(a.card.invalid, '1');
+  a.registry.answer(a.card.id, { answers: { ...valid.answers, 2: { options: [] } } });
+  assert.equal(a.lines.length, 0);
+  a.registry.answer(a.card.id, valid);
+  a.registry.answer(a.card.id, valid);
+  a.registry.answer(a.card.id, { cancel: true });
+  assert.equal(a.lines.length, 1);
+  const r = a.lines[0];
+  assert.equal(r.request_id, '1');
+  assert.equal(r.response.toolUseID, 'tool-1');
+  assert.deepEqual(r.response.updatedInput.answers, { 'Which?': 'Unit', 'Suites?': 'A, B, C' });
+  assert.equal(a.card.status, 'sending');
+  assert.equal(a.card.answers, undefined);
+  a.ack('unrelated');
+  assert.equal(a.card.status, 'sending');
+  a.ack('1');
+  assert.equal(a.card.status, 'answered');
+  assert.equal(a.waiting(), true);
+  const second = a.owner.questions![1];
+  a.registry.answer(second.id, { cancel: true });
+  a.registry.answer(second.id, valid);
+  assert.equal(a.lines.length, 2);
+  assert.equal(a.lines[1].response.behavior, 'deny');
+  assert.equal(a.lines[1].response.updatedInput, undefined);
+  a.ack('2', a.lines[1].response.message);
+  assert.equal(second.status, 'cancelled');
+  assert.equal(a.waiting(), false);
+  assert.equal(b.waiting(), true);
+  b.ask('other-use', 'Bash');
+  const blocked = b.lines.shift().response;
+  assert.equal(blocked.behavior, 'deny');
+  assert.match(blocked.message, /permission.*Bash.*not been granted/i);
+  b.stop.abort();
+  assert.equal(b.waiting(), false);
+  b.registry.answer(b.card.id, valid);
+  assert.equal(b.lines.length, 0);
+  assert.equal(b.card.status, 'interrupted');
+  a.ask('3');
+  a.registry.answer(a.owner.questions![2].id, valid);
+  a.ask('4');
+  const history: ChatMessage = JSON.parse(JSON.stringify(a.owner));
+  a.cli.close();
+  a.ack('3');
+  assert.equal(a.owner.questions![2].status, 'interrupted');
+  interruptQuestions(history);
+  interruptQuestions(history);
+  interruptQuestions({ ...history, questions: undefined });
+  assert.deepEqual(history.questions!.map((q) => q.status), ['answered', 'cancelled', 'interrupted', 'interrupted']);
+  assert.deepEqual(history.questions![0].answers, valid.answers);
+});
+
+test('P01S15: SDK text, exact server and ids, cancellation and failed transport', () => {
+  const owner: ChatMessage = { id: 'm', role: 'agent', status: 'streaming', createdAt: 1, parts: [] };
+  const registry = new Questions(() => {});
+  const cli = new ClaudeQuestions(registry.forRun(owner, new AbortController().signal));
+  const args: string[] = [];
+  cli.configure(args, true);
+  const server = Object.keys(JSON.parse(args[args.indexOf('--mcp-config') + 1]).mcpServers)[0];
+  assert.ok(args.includes('mcp__' + server + '__ask_user'));
+  assert.equal(args[args.indexOf('--disallowedTools') + 1], 'AskUserQuestion');
+  const lines: any[] = [];
+  cli.open({ write: (line) => !!lines.push(JSON.parse(line).response) });
+  const ask = (id: string, name: string, fields = {}) => cli.handle({
+    type: 'control_request', request_id: id, request: { subtype: 'mcp_message', server_name: name,
+      message: { id: 7, method: 'tools/call', params: {
+        name: 'ask_user', arguments: { questions: [{ question: 'Which?', ...fields }] }, _meta: { 'claudecode/toolUseId': 'u' + id },
+      } },
+    },
+  });
+  cli.handle({ type: 'assistant', message: { content: [{ type: 'text', text: 'Which?' }] } });
+  ask('x', 'other');
+  assert.equal(owner.questions, undefined);
+  assert.equal(lines.pop().subtype, 'error');
+  ask('a', server);
+  const cards = (owner as ChatMessage).questions!;
+  registry.answer(cards[0].id, { answers: { 0: { options: [], text: 'green' } } });
+  const r = lines.pop();
+  assert.equal(r.request_id, 'a');
+  assert.equal(r.response.mcp_response.id, 7);
+  assert.deepEqual(JSON.parse(r.response.mcp_response.result.content[0].text).answers, [{ question: 'Which?', values: ['green'] }]);
+  cli.handle({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'ua' }] } });
+  assert.equal(cards[0].status, 'answered');
+  ask('b', server);
+  cli.handle({ type: 'control_cancel_request', request_id: 'b' });
+  assert.equal(cards[1].status, 'interrupted');
+  ask('expired', server);
+  cli.handle({ type: 'result', subtype: 'success' });
+  assert.equal(cards[2].status, 'interrupted');
+  const options = [{ label: 'Unit' }, { label: 'Full' }];
+  ask('free', server, { options });
+  assert.equal(cards[3].questions[0].allowOther, true);
+  registry.answer(cards[3].id, { answers: { 0: { options: [], text: 'other' } } });
+  assert.equal(lines.pop().request_id, 'free');
+  ask('limited', server, { options, allowOther: false });
+  assert.equal(cards[4].questions[0].allowOther, false);
+  registry.answer(cards[4].id, { answers: { 0: { options: [], text: 'other' } } });
+  assert.equal(cards[4].invalid, '0');
+  assert.equal(lines.length, 0);
+  registry.answer(cards[4].id, { answers: { 0: { options: ['0'] } } });
+  assert.equal(lines.pop().request_id, 'limited');
+  ask('c', server);
+  cli.open({ write: () => false });
+  registry.answer(cards[5].id, { cancel: true });
+  assert.equal(cards[5].status, 'interrupted');
+});
+
+test('P01S15: confidential input goes only to the original callback, never a view or stored answer', () => {
+  const owner: ChatMessage = { id: 'm', role: 'agent', status: 'streaming', createdAt: 1, parts: [] };
+  const snapshots: string[] = [];
+  const registry = new Questions(() => snapshots.push(JSON.stringify(owner)));
+  const sent: QuestionReply[] = [];
+  const finish = registry.forRun(owner, new AbortController().signal)([
+    { id: 'private', prompt: 'Value?', secret: true, options: [], multiple: false, allowOther: true },
+  ], (r) => !!sent.push(r));
+  const reply = { answers: { private: { options: [], text: 'S15-SENTINEL' } } };
+  registry.answer(owner.questions![0].id, reply);
+  finish(true);
+  finish(false);
+  assert.deepEqual(sent, [reply]);
+  assert.equal(owner.questions![0].status, 'answered');
+  assert.equal(snapshots.length, 3);
+  assert.doesNotMatch(snapshots.join('') + JSON.stringify(owner), /S15-SENTINEL/);
+});
+
+test('P01S15: question eligibility follows purpose, independently of permissions', () => {
+  for (const autonomy of ['readonly', 'auto', 'full']) {
+    const ordinary = { autonomy, ephemeral: false };
+    assert.equal(acceptsQuestions(ordinary), true);
+    for (const flags of [{ side: true }, { ephemeral: true }, { noTools: true }, { jsonSchema: {} }, { native: {} }]) {
+      assert.equal(acceptsQuestions({ ...ordinary, ...flags }), false, JSON.stringify(flags));
+    }
+  }
+});
+
+test('P01S15: isolated calls keep their tool restrictions and an unsupported CLI never retries automatically', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'harness-ask-legacy-'));
+  const bin = join(cwd, 'cli');
+  writeFileSync(bin, `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const interactive = args.includes('--permission-prompt-tool');
+require('node:fs').appendFileSync('calls', JSON.stringify({ interactive, mode: args[args.indexOf('--permission-mode')+1] }) + '\\n');
+if (interactive) {
+  console.error("error: unknown option '--permission-prompt-tool'");
+  process.exit(1);
+}
+console.log(JSON.stringify({type:'result',subtype:'success',result:'Ready?'}));
+`, { mode: 0o755 });
+  if (process.platform === 'win32') writeFileSync(bin + '.cmd', '@node "%~dp0cli" %*\r\n');
+  const adapter = new ClaudeAdapter(() => bin);
+  const run = (flags: object) => adapter.run({
+    cwd, inbox: {}, autonomy: 'readonly', prompt: 'Test', askUser: () => assert.fail('unexpected card'), ...flags,
+  }, () => {}, new AbortController().signal);
+  for (const flags of [{ ephemeral: true }, { jsonSchema: {} }, { noTools: true }, { side: true }]) {
+    assert.equal((await run(flags)).text, 'Ready?');
+  }
+  const unsupported = await run({});
+  assert.equal(unsupported.ok, false);
+  assert.equal(unsupported.error, t().question.unsupported);
+  assert.equal((await run({})).text, 'Ready?');
+  const calls = readFileSync(join(cwd, 'calls'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(calls.map((c) => c.interactive), [false, false, false, false, true, false]);
+  assert.equal(calls[4].mode, 'dontAsk');
+  assert.equal(calls[5].mode, 'dontAsk');
 });

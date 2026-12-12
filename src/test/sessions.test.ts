@@ -534,3 +534,77 @@ test('sidebar: new chat and history switch leave the live chat, queued sends and
   assert.equal((await snapshot(sidebar)).conversation.messages.filter((m) => m.role === 'agent').length, 2);
   assert.equal(readFileSync(calls, 'utf8').trim().split('\n').length, 2);
 });
+
+test('P01S15: per-page replies with overlapping requests, background work and steering', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-questions-'));
+  const bin = join(dir, 'cli');
+  writeFileSync(bin, `#!/usr/bin/env node
+if (process.argv.includes('--version')) { console.log('2.1.345'); process.exit(); }
+if (!process.argv.includes('--permission-prompt-tool')) process.exit();
+const out = m => console.log(JSON.stringify(m));
+let first = true;
+const ask = id => out({ type: 'control_request', request_id: id, request: {
+  subtype: 'can_use_tool', tool_name: 'AskUserQuestion', tool_use_id: id,
+  input: { questions: [{ question: 'Tests?', options: [{ label: 'Unit' }, { label: 'Full' }] }] }
+} });
+require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+  const ev = JSON.parse(line);
+  if (ev.type === 'user') {
+    if (!first) return out({ ...ev, isReplay: true });
+    first = false;
+    out({ type: 'system', subtype: 'init', session_id: 'test-' + process.pid });
+    out({ type: 'system', subtype: 'task_started', task_id: 'x', description: 'bg', is_backgrounded: true });
+    ask('same1'); ask('same2');
+  } else if (ev.type === 'control_response') {
+    const { response: r, request_id: id } = ev.response;
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: !!r.message, content: r.message || 'ok' }] } });
+    if (id === 'same2') {
+      setTimeout(() => {
+        out({type:'result',subtype:'success',result:'waiting'});
+        setTimeout(() => {
+          out({type:'system',subtype:'task_notification',task_id:'x',status:'completed'});
+          out({type:'system',subtype:'init'});
+          out({type:'assistant',message:{content:[{type:'text',text:'BG-END'}]}});
+          out({type:'result',subtype:'success',result:'BG-END'});
+        },50);
+      },500);
+    }
+  }
+});
+`, { mode: 0o755 });
+  if (process.platform === 'win32') writeFileSync(bin + '.cmd', '@node "%~dp0cli" %*\r\n');
+  const { sidebar, dispose } = startHost({ settings: { 'harness.agents.claude.path': bin } });
+  t.after(dispose);
+  await snapshot(sidebar);
+  await until(() => latest(sidebar)?.agents.every((a) => a.installed) || undefined, 'agents');
+  const a = await moveSidebar(sidebar);
+  await a.webview.send({ type: 'newChat' });
+  const b = mock.panels.at(-1)!;
+  const cards = (w: Web) => latest(w)?.conversation.messages.flatMap((m) => m.questions ?? []) || [];
+  const state = strings().host.tabStatus;
+  const start = (w: Web, text: string) => w.send({ type: 'send', text: '@claude ' + text, prefs: { ...PREFS, autonomy: 'full' } });
+  const ra = start(a.webview, 'Alpha'), rb = start(b.webview, 'Beta');
+  await until(() => cards(a.webview).length === 2 && cards(b.webview).length === 2 || undefined, 'cards');
+  for (const panel of [a,b]) assert.ok(panel.title?.endsWith(state.waiting), panel.title);
+  const [first, second] = cards(a.webview);
+  const answer = { type:'answerQuestion',cardId:first.id,reply:{answers:{0:{options:['0']}}} };
+  await b.webview.send(answer);
+  await a.webview.send({ type: 'send', text: '@claude Also note this', priority: true, prefs: PREFS });
+  await until(() => latest(a.webview).conversation.messages.some((m) => m.steered?.length) || undefined, 'steer');
+  assert.equal(cards(a.webview)[0].status, 'waiting');
+  await a.webview.send(answer);
+  await until(() => cards(a.webview)[0].status === 'answered' || undefined, 'answer');
+  assert.ok(a.title?.endsWith(state.waiting));
+  await a.webview.send({type:'answerQuestion',cardId:second.id,reply:{cancel:true}});
+  await until(() => a.title?.endsWith(state.running) || undefined, 'not waiting');
+  assert.ok(b.title?.endsWith(state.waiting));
+  assert.deepEqual(cards(b.webview).map((c)=>c.status),['waiting','waiting']);
+  await ra;
+  const result = (await snapshot(a.webview)).conversation.messages.find((m)=>m.questions)!;
+  assert.equal(result.questions![1].status, 'cancelled');
+  assert.equal(result.background![0].status, 'completed');
+  assert.match(messageText(result), /BG-END/);
+  await b.webview.send({type:'stop', work: undefined, chat: latest(b.webview).conversation.id});
+  b.dispose();
+  await rb;
+});

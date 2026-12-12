@@ -1,3 +1,4 @@
+import { acceptsQuestions, interruptQuestions, Questions } from './questions';
 import { geminiVariant } from './geminiModels';
 import { randomUUID } from 'node:crypto';
 import MarkdownIt from 'markdown-it';
@@ -271,6 +272,8 @@ export class Orchestrator {
   /** The tab was closed (P01S01C03): nothing new starts until the run in progress has ended. */
   private halting = false;
 
+  readonly questions = new Questions(() => { this.deps.onChange(); this.checkpoint(); });
+
   constructor(private readonly deps: OrchestratorDeps) {}
 
   get running(): boolean {
@@ -299,6 +302,7 @@ export class Orchestrator {
     // Runs cut off by a crash or a reload can't be resumed: they keep what they wrote, marked interrupted (P01S13);
     // the agent's session was kept when it started, so the next prompt carries on from there.
     for (const m of conv.messages) {
+      interruptQuestions(m);
       if (m.status === 'streaming' || m.status === 'routing') {
         m.status = 'stopped';
         finishRunSuggestion(m);
@@ -323,6 +327,7 @@ export class Orchestrator {
    * interrupted, saved as such and shown that way when the chat is opened again (P01S13).
    */
   stop(closing = false): void {
+    this.questions.close();
     if (!closing) this.takeBack(this.conversation);
     if (closing) for (const m of this.conversation.messages) if (m.status === 'streaming' || m.status === 'routing') m.interrupted = true;
     for (const ac of this.controllers.keys()) ac.abort();
@@ -1477,6 +1482,8 @@ export class Orchestrator {
             sessionId: session?.id,
             systemPrompt: o.ephemeral ? prompts().suggestionHint : teamBrief(route.agent, this.deps.cwd()),
             ephemeral: o.ephemeral,
+            askUser: route.agent === 'claude' && inbox && acceptsQuestions(o) && !this.deps.fromPhone?.()
+              ? this.questions.forRun(msg, ac.signal) : undefined,
             inbox,
             native: o.native,
           },
@@ -1497,7 +1504,7 @@ export class Orchestrator {
         // A stale native session (deleted, other machine): start fresh once.
         // A CLI command belongs to this session: it doesn't move to a new one (P01S16C01).
         const lost = outcome.sessionLost ?? /session|conversation|thread|not found|no such/i.test(outcome.error ?? '');
-        if (!outcome.ok && !outcome.stopped && session && !o.native && !ac.signal.aborted && !msg.parts.length && lost) {
+        if (!outcome.ok && !outcome.stopped && session && !o.native && !ac.signal.aborted && !msg.parts.length && !msg.questions?.length && lost) {
           this.deps.log.info(`${route.agent}: session ${session.id} unusable (${outcome.error}); starting a new one`);
           if (!o.side) delete conv.sessions[route.agent];
           session = undefined;
@@ -1536,6 +1543,7 @@ export class Orchestrator {
       finishRunSuggestion(msg);
       this.controllers.delete(ac);
       delete msg.reconnectNotice;
+      this.questions.close(msg);
       this.inboxes.delete(msg.id);
       for (const p of msg.parts) if (p.type === 'tool' && p.status === 'running') p.status = toolEnd(msg.status);
       // Stopping ends the process and its background tasks with it; a process gone without a word leaves them unknown.

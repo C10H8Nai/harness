@@ -4,7 +4,7 @@ import { exhaustedUntil, spentUntil } from '../core/quota';
 import { agentName, setLooks } from '../core/appearance';
 import { panelMemory } from '../core/restore';
 import { registerMembers } from '../core/roster';
-import { sameStopWork, stopWork, type AgentId, type ChatMessage, type Mode, type Prefs, type ViewState } from '../core/types';
+import { waitingForUser, sameStopWork, stopWork, type AgentId, type ChatMessage, type Mode, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
 import { ViewReceiver } from '../viewSync';
@@ -280,6 +280,9 @@ export function App() {
         <button className="scroll-down" onClick={scrollDown} title={t().scrollDown}>
           <i className="codicon codicon-arrow-down" />
         </button>
+      )}
+      {state.queue.some((item) => !item.handoff) && waitingForUser(state.conversation) && (
+        <div className="question-queued" role="status">{t().question.queued}</div>
       )}
       {state.trusted ? (
         <Composer

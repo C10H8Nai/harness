@@ -1,9 +1,10 @@
 import type { LookChange, LookOwner } from './core/appearance';
-import type { AgentId, Autonomy, ComposerDraft, NativeCommand, Prefs, TurnStop } from './core/types';
+import type { AgentId, Autonomy, QuestionReply, ComposerDraft, NativeCommand, Prefs, TurnStop } from './core/types';
 import type { StateFrame } from './viewSync';
 
 /** Webview → extension host. */
 export type ToHost =
+  | { type: 'answerQuestion'; cardId: string; reply: QuestionReply }
   | { type: 'ready' }
   | { type: 'syncState'; revision: number }
   | { type: 'focus' }

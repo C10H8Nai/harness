@@ -1,0 +1,106 @@
+import { randomUUID } from 'node:crypto';
+import type { AskUser, ChatMessage, Question, QuestionCard, QuestionReply, Selection } from './types';
+
+// Interactive runs opt in. A tool restriction, one-shot purpose or command always wins.
+export function acceptsQuestions(run: { ephemeral?: boolean; jsonSchema?: object; noTools?: boolean; native?: object; side?: boolean }): boolean {
+  return !run.ephemeral && !run.jsonSchema && !run.noTools && !run.native && !run.side;
+}
+
+/** Check against the host's original form, including keys the webview did not render. */
+function invalid(questions: Question[], reply: QuestionReply): string | undefined {
+  if (reply && typeof reply === 'object' && Object.keys(reply).length === 1) {
+    if ('cancel' in reply && reply.cancel === true) return;
+    if ('answers' in reply && reply.answers && !Array.isArray(reply.answers) && typeof reply.answers === 'object' &&
+        Object.keys(reply.answers).length === questions.length) {
+      for (const q of questions) {
+        const a = Object.hasOwn(reply.answers, q.id) && reply.answers[q.id];
+        if (!a || !Array.isArray(a.options) || (a.text !== undefined && typeof a.text !== 'string')) return q.id;
+        const choices = new Set(a.options);
+        if (choices.size !== a.options.length || a.options.some((id) => !q.options.some((o) => o.id === id))) return q.id;
+        const custom = !!a.text?.trim();
+        if (a.text !== undefined && (!custom || (q.options.length && !q.allowOther))) return q.id;
+        const count = choices.size + Number(custom);
+        if (!count || (!q.multiple && count !== 1)) return q.id;
+      }
+      return;
+    }
+  }
+  return questions[0].id;
+}
+
+export function interruptQuestions(message: ChatMessage): void {
+  for (const card of message.questions ?? []) {
+    if (card.status === 'waiting' || card.status === 'sending') {
+      card.status = 'interrupted';
+      delete card.invalid;
+    }
+  }
+}
+
+interface Pending {
+  owner: ChatMessage;
+  submit(reply: QuestionReply): void;
+  finish(accepted: boolean): void;
+}
+
+/** One registry per conversation owner. No transport identifiers or in-flight replies are serialized. */
+export class Questions {
+  private readonly pending = new Map<string, Pending>();
+
+  constructor(private readonly changed: () => void) {}
+
+  forRun(owner: ChatMessage, signal: AbortSignal): AskUser {
+    signal.addEventListener('abort', () => this.close(owner), { once: true });
+    return (questions, send) => {
+      if (signal.aborted || !questions.length) return () => {};
+      const card: QuestionCard = { id: randomUUID(), questions, status: 'waiting' };
+      (owner.questions ??= []).push(card);
+      let display: Record<string, Selection> | undefined;
+      const finish = (accepted: boolean) => {
+        if (!this.pending.delete(card.id)) return;
+        delete card.invalid;
+        if (!accepted || card.status !== 'sending') card.status = 'interrupted';
+        else if (!display) card.status = 'cancelled';
+        else {
+          card.status = 'answered';
+          card.answers = display;
+        }
+        display = undefined;
+        this.changed();
+      };
+      const submit = (reply: QuestionReply) => {
+        if (signal.aborted || card.status !== 'waiting') return;
+        const bad = invalid(questions, reply);
+        if (bad !== undefined) {
+          card.invalid = bad;
+          return this.changed();
+        }
+        delete card.invalid;
+        card.status = 'sending';
+        if ('answers' in reply) {
+          display = Object.fromEntries(questions.filter((q) => !q.secret).map((q) => {
+            const { options, text } = reply.answers[q.id];
+            return [q.id, { options, text }];
+          }));
+        }
+        this.changed();
+        try {
+          if (!send(reply)) finish(false);
+        } catch {
+          finish(false);
+        }
+      };
+      this.pending.set(card.id, { owner, submit, finish });
+      this.changed();
+      return finish;
+    };
+  }
+
+  answer(id: string, reply: QuestionReply): void {
+    this.pending.get(id)?.submit(reply);
+  }
+
+  close(owner?: ChatMessage): void {
+    for (const entry of this.pending.values()) if (!owner || entry.owner === owner) entry.finish(false);
+  }
+}
