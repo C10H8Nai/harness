@@ -7,6 +7,7 @@ import { agentName, lookOf } from '../../core/appearance';
 import {
   type BackgroundTask,
   type ChatMessage,
+  type QuestionCard,
   type MessageKind,
   type Part,
   type PlanTask,
@@ -24,7 +25,7 @@ import { post } from '../vscode';
 import { hideStreamingSuggestion } from '../suggestion';
 import { AvatarFace } from './Looks';
 import { Markdown } from './Markdown';
-import { QuestionForm } from './QuestionForm';
+import { IncomingQuestion, QuestionForm } from './QuestionForm';
 import { ReviewButton, type ReviewChoice } from './ReviewPicker';
 
 const TEAM_STATUS_ICONS: Record<TeamStatus['status'], string> = {
@@ -55,6 +56,7 @@ export interface Piece {
 export const MessageActions = createContext<{ busy: boolean; review: ReviewChoice } | null>(null);
 
 interface Props {
+  incoming?: (QuestionCard | undefined)[];
   message: ChatMessage;
   handOver: boolean;
   piece?: Piece;
@@ -63,7 +65,7 @@ interface Props {
 // The receiver keeps unchanged messages by reference. Include the inputs to module-level display helpers too.
 type Display = Pick<ViewState, 'locale' | 'looks' | 'extraMembers'> & { day: string };
 
-export const MessageView = memo(function MessageView({ message, handOver, piece }: Props & Display) {
+export const MessageView = memo(function MessageView({ message, incoming, handOver, piece }: Props & Display) {
   if (message.role === 'user') return <UserMessage message={message} />;
   if (message.role === 'system') {
     return (
@@ -72,7 +74,7 @@ export const MessageView = memo(function MessageView({ message, handOver, piece 
       </div>
     );
   }
-  return <AgentMessage message={message} handOver={handOver} piece={piece} />;
+  return <AgentMessage message={message} incoming={incoming} handOver={handOver} piece={piece} />;
 });
 
 function UserMessage({ message }: { message: ChatMessage }) {
@@ -129,7 +131,7 @@ function MessageTime({ ts }: { ts: number }) {
   );
 }
 
-function AgentMessage({ message: m, handOver, piece }: Props) {
+function AgentMessage({ message: m, incoming, handOver, piece }: Props) {
   const agent = m.agent;
   const live = m.status === 'streaming' || m.status === 'routing';
   const asking = m.questions?.some((q) => q.status === 'waiting' || q.status === 'sending');
@@ -177,6 +179,10 @@ function AgentMessage({ message: m, handOver, piece }: Props) {
           {/* The turn over and only background tasks left (P01S14): its tools show as done, none is still going. */}
           <Parts parts={live && tail ? hideStreamingSuggestion(parts) : parts} live={live && tail && !asking && !m.turnEnded} />
         </div>
+        {tail && m.incoming?.map((ref, i) => {
+          const card = incoming?.[i];
+          return card && <IncomingQuestion key={ref.id} card={card} from={ref.from} />;
+        })}
         {tail && m.questions?.map((card) => <QuestionForm key={card.id} card={card} />)}
         {tail && isPlan && live && !asking && raw.includes('```team-') && (
           <div className="thinking">
@@ -396,13 +402,13 @@ function Footer({ m, text, handOver }: { m: ChatMessage; text: string; handOver:
   const work = m.kind !== 'synthesis' && m.kind !== 'review' && m.kind !== 'plan' && !m.command;
   const redoable = work && m.kind !== 'task' && m.kind !== 'report';
 
-  if ((m.status === 'error' || m.status === 'stopped') && !m.command) {
+  if ((m.status === 'error' || m.status === 'stopped') && !m.command && !m.answering) {
     // Mirrors the host: discussions and picked agents (a reviewer, a role) stay with their author, other work goes to a colleague with quota left.
     const elsewhere = handOver && !m.picked && m.kind !== 'brainstorm' && m.kind !== 'debate' && m.kind !== 'fix';
     const retry = elsewhere ? a.retryElsewhere(agentName(m.agent!)) : a.retry;
     actions.push({ icon: elsewhere ? 'arrow-swap' : 'refresh', ...retry, run: () => post({ type: 'rerun', id: m.id, stronger: false }), primary: true });
   }
-  if (m.status === 'done') {
+  if (!m.answering && m.status === 'done') {
     if (m.kind === 'review') {
       actions.push({ icon: 'tools', ...a.fix, run: () => post({ type: 'fix', id: m.id }), primary: true });
     }

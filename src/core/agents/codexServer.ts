@@ -8,6 +8,7 @@ import { type Logger, launcher, nullLogger, truncate, tryParseJson } from '../pr
 import { shortPath } from './claude';
 import { acceptsQuestions } from '../questions';
 import { CodexQuestions } from './codexQuestions';
+import { memberInstructions, memberName } from './memberTools';
 
 /** An error reply from the app server, or (code `GONE`) no reply: the server went away, was closed or kept silent. */
 export class CodexRpcError extends Error {
@@ -394,7 +395,9 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
   if (signal.aborted) return { ok: false, text: '', sessionId: req.sessionId, error: t().cli.stopped, sessionLost: false };
   const inbox = req.inbox && !req.ephemeral ? new CodexInbox(server, req.inbox, signal, onEvent) : undefined;
   const ask = acceptsQuestions(req) ? req.askUser : undefined;
-  const turn = new CodexTurn(req.cwd, inbox ? (event) => inbox.output(event) : onEvent, inbox, ask);
+  const turn = new CodexTurn(req.cwd, inbox ? (event) => inbox.output(event) : onEvent, inbox, ask, req.memberTool);
+  let ready: ((ok: boolean) => void) | undefined;
+  if (req.memberTool && req.inbox) req.inbox.memberReady = new Promise<boolean>((resolve) => { ready = resolve; });
   let threadId = req.sessionId;
   let unlisten = () => {};
   let interrupted = false;
@@ -419,6 +422,7 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
   try {
     await server.acquire();
   } catch (e) {
+    ready?.(false);
     signal.removeEventListener('abort', onAbort);
     turn.over = true;
     await inbox?.finish();
@@ -431,13 +435,17 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
     if (ask) {
       const cards = server.questions();
       try {
-        config = await cards.config();
+        config = await cards.config(!!req.memberTool);
         turn.cards = cards;
       } catch {
+        if (req.answering) throw new Error(t().question.codexUnavailable);
         onEvent({ kind: 'text', delta: t().question.codexUnavailable, newBlock: true });
       }
       if (signal.aborted) return turn.outcome(threadId);
     }
+    ready?.(!!turn.cards);
+    if (ready && turn.cards && req.inbox) delete req.inbox.memberReady;
+    ready = undefined;
     const thread = { model: req.model ?? null, cwd: req.cwd, approvalPolicy: 'never', sandbox: sandbox.mode, config };
     if (threadId) {
       // Listen first: a resumed thread reports its running token count, which this turn's usage counts from.
@@ -457,9 +465,10 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
       onEvent({ kind: 'session', id: threadId });
     }
     if (signal.aborted) return turn.outcome(threadId);
+    const extra = req.memberTool ? ' ' + memberInstructions : '';
     const reply = await server.request('turn/start', {
       threadId,
-      input: [{ type: 'text', text: turn.cards ? prompt + '\n\n[Harness] ' + turn.cards.instructions : prompt, text_elements: [] }],
+      input: [{ type: 'text', text: turn.cards ? prompt + '\n\n[Harness] ' + turn.cards.instructions + extra : prompt, text_elements: [] }],
       cwd: req.cwd,
       approvalPolicy: 'never',
       sandboxPolicy: sandbox.policy,
@@ -477,6 +486,7 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
   } finally {
     signal.removeEventListener('abort', onAbort);
     turn.over = true;
+    ready?.(false);
     unlisten();
     turn.closeForms();
     await inbox?.finish();
@@ -519,6 +529,7 @@ class CodexTurn implements ThreadListener {
     private readonly emit: (e: AgentEvent) => void,
     private readonly inbox?: CodexInbox,
     private readonly ask?: RunRequest['askUser'],
+    private readonly member?: RunRequest['memberTool'],
   ) {
     this.ended = new Promise((resolve) => (this.end = resolve));
   }
@@ -543,10 +554,11 @@ class CodexTurn implements ThreadListener {
       case 'item/started':
       case 'item/completed': {
         const item = p.item;
-        if (item?.type === 'mcpToolCall' && this.cards && item.server === this.cards.name && item.tool === 'ask_user') {
+        if (item?.type === 'mcpToolCall' && this.cards && item.server === this.cards.name &&
+            (item.tool === 'ask_user' || (this.member && memberName(item.tool)))) {
           if (this.stopping || this.status || !this.ask || typeof item.id !== 'string' || !item.id) return;
           if (method === 'item/started' && !this.forms.has(item.id)) {
-            const close = this.cards.start(p.threadId, this.turnId, item, this.ask, (delta) => this.emit({ kind: 'text', delta, newBlock: true }));
+            const close = this.cards.start(p.threadId, this.turnId, item, this.ask, (delta) => this.emit({ kind: 'text', delta, newBlock: true }), this.member);
             this.forms.set(item.id, close);
           } else if (method === 'item/completed') {
             if (!this.cards.completed(p.threadId, this.turnId, item)) {

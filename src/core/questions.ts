@@ -7,7 +7,7 @@ export function acceptsQuestions(run: { ephemeral?: boolean; jsonSchema?: object
 }
 
 /** Check against the host's original form, including keys the webview did not render. */
-function invalid(questions: Question[], reply: QuestionReply): string | undefined {
+export function invalid(questions: Question[], reply: QuestionReply): string | undefined {
   if (reply && typeof reply === 'object' && Object.keys(reply).length === 1) {
     if ('cancel' in reply && reply.cancel === true) return;
     if ('answers' in reply && reply.answers && !Array.isArray(reply.answers) && typeof reply.answers === 'object' &&

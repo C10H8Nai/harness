@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isDeepStrictEqual } from 'node:util';
 import { t } from '../../i18n';
-import type { AskUser, Question, QuestionReply } from '../types';
+import { memberName, memberTools } from './memberTools';
+import type { MemberTool, AskUser, Question, QuestionReply } from '../types';
 
 const instructions = 'When you need the user to answer, use the Harness ask_user tool, not request_user_input_async. ' +
   'If the script is still running, keep calling wait on the same cell until the tool returns. Do not end the turn or ask again while waiting.';
@@ -85,6 +86,8 @@ function form(input: any) {
 }
 
 type Call = {
+  name: string;
+  member?: MemberTool;
   args: unknown;
   form?: ReturnType<typeof form>;
   ask: AskUser;
@@ -114,7 +117,14 @@ export class CodexQuestions {
   private host = '';
   private closed = false;
 
-  config(): Promise<Record<string, object>> {
+  async config(members = false): Promise<Record<string, object>> {
+    const config = await this.listen();
+    if (!members) return config;
+    const key = 'mcp_servers.' + this.name;
+    return { [key]: { ...config[key], enabled_tools: [tool.name, ...memberTools.map((t) => t.name)] } };
+  }
+
+  private listen(): Promise<Record<string, object>> {
     return this.opening ??= new Promise((resolve, reject) => {
       this.http.once('error', reject);
       this.http.listen(0, '127.0.0.1', () => {
@@ -133,11 +143,11 @@ export class CodexQuestions {
   }
 
   // Track the item on the app-server connection before accepting its MCP call.
-  start(thread: string, turn: string, item: any, ask: AskUser, warn: (s: string) => void): () => void {
+  start(thread: string, turn: string, item: any, ask: AskUser, warn: (s: string) => void, member?: MemberTool): () => void {
     const k = key(thread, turn, item.id);
-    const call: Call = { args: item.arguments, form: form(item.arguments), ask };
+    const call: Call = { name: item.tool, member, args: item.arguments, form: item.tool === tool.name ? form(item.arguments) : undefined, ask };
     this.active.set(k, call);
-    if (!call.form) warn(confidential(call.args) ? t().question.codexConfidential : t().question.codexInvalid);
+    if (item.tool === tool.name && !call.form) warn(confidential(call.args) ? t().question.codexConfidential : t().question.codexInvalid);
     this.early.get(k)?.();
     return () => this.finish(k);
   }
@@ -147,7 +157,7 @@ export class CodexQuestions {
     const k = key(thread, turn, item.id);
     const call = this.active.get(k);
     this.finish(k, item);
-    return !call?.form || !!call.response;
+    return !call || (!call.form && !memberName(call.name)) || !!call.response;
   }
 
   private finish(k: string, item?: any): void {
@@ -195,9 +205,9 @@ export class CodexQuestions {
     const p = m.params;
     if (m.method === 'initialize') {
       send({ result: { protocolVersion: p?.protocolVersion, capabilities: { tools: {} }, instructions, serverInfo: { name: this.name, version: '1' } } });
-    } else if (m.method === 'tools/list') send({ result: { tools: [tool] } });
+    } else if (m.method === 'tools/list') send({ result: { tools: [tool, ...memberTools] } });
     else if (m.method === 'ping') send({ result: {} });
-    else if (m.method === 'tools/call' && p?.name === tool.name) {
+    else if (m.method === 'tools/call' && (p?.name === tool.name || memberName(p?.name))) {
       const reject = (reason = 'Question unavailable. Do not retry automatically.') =>
         send({ result: { isError: true, content: [{ type: 'text', text: reason }] } });
       const meta = p._meta;
@@ -214,17 +224,19 @@ export class CodexQuestions {
       }
       const call = this.active.get(k);
       const parsed = call?.form;
-      if (!call || call.response || res.destroyed || !isDeepStrictEqual(call.args, p.arguments)) return void reject();
-      if (!parsed) return void reject(confidential(call.args)
+      if (!call || call.name !== p.name || call.response || res.destroyed || !isDeepStrictEqual(call.args, p.arguments)) return void reject();
+      if (!parsed && !(memberName(p.name) && call.member)) return void reject(confidential(call.args)
         ? 'Confidential questions are not supported. Never request secrets or retry this form.'
         : 'Invalid form. Check the schema, unique question IDs and distinct option labels and values. Correct the form before retrying.');
       call.response = res;
       res.on('close', () => { if (!res.writableEnded) this.finish(k); });
-      call.finish = call.ask(parsed.questions, (reply) => {
-        const value = JSON.stringify(parsed.answer(reply));
+      const publish = (data: object) => {
+        const value = JSON.stringify(data);
         call.sent = value;
         return send({ result: { content: [{ type: 'text', text: value }] } });
-      });
+      };
+      if (parsed) call.finish = call.ask(parsed.questions, (reply) => publish(parsed.answer(reply)));
+      else if (memberName(p.name) && call.member) call.finish = call.member(p.name, p.arguments, publish);
     } else send({ error: { code: -32601, message: 'Unsupported method' } });
   }
 }

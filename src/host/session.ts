@@ -53,6 +53,7 @@ export class ChatSession {
       onSettled: (conv) => this.settled(conv),
       // Mid-run saves (P01S13): a chat left for another tab's history is saved without becoming the last one opened.
       onCheckpoint: (conv) => void store.save(conv, this.kind === 'sidebar' && conv === this.orch.conversation),
+      currentPrefs: () => this.prefs,
       hasQueued: () => this.queue.some((item) => !item.handoff),
       enqueueHandoff: (text, handoff) => {
         this.queue.push({ type: 'send', id: randomUUID(), text, prefs: this.prefs, handoff });

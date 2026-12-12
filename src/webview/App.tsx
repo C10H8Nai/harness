@@ -4,7 +4,7 @@ import { exhaustedUntil, spentUntil } from '../core/quota';
 import { agentName, setLooks } from '../core/appearance';
 import { panelMemory } from '../core/restore';
 import { registerMembers } from '../core/roster';
-import { waitingForUser, sameStopWork, stopWork, type AgentId, type ChatMessage, type Mode, type Prefs, type ViewState } from '../core/types';
+import { waitingForUser, sameStopWork, stopWork, type QuestionCard, type AgentId, type ChatMessage, type Mode, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
 import { ViewReceiver } from '../viewSync';
@@ -25,6 +25,17 @@ import { loadUiState, post, saveUiState } from './vscode';
 // the first cut so a tool list stays open when a steering message is inserted below it.
 type Stretch = { before: string[]; piece?: Piece };
 const uncut: Stretch[] = [{ before: [] }];
+// Keep the memoized responder stable unless a linked source card changes.
+const incomingCards = new WeakMap<ChatMessage, (QuestionCard | undefined)[]>();
+function linkedCards(m: ChatMessage, byId: ReadonlyMap<string, ChatMessage>) {
+  if (!m.incoming?.length) return;
+  const cards = m.incoming.map((ref) => byId.get(ref.source)?.questions?.find((card) => card.id === ref.id));
+  const old = incomingCards.get(m);
+  if (old && old.length === cards.length && cards.every((card, i) => card === old[i])) return old;
+  incomingCards.set(m, cards);
+  return cards;
+}
+
 const stretches = new WeakMap<ChatMessage, Stretch[]>();
 
 function messageStretches(m: ChatMessage): Stretch[] {
@@ -217,6 +228,7 @@ export function App() {
   const view = (m: ChatMessage, piece?: Piece) => (
     <MessageView
       message={m}
+      incoming={linkedCards(m, byId)}
       handOver={handOver(m)}
       piece={piece}
       locale={state.locale}

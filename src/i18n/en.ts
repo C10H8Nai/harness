@@ -248,6 +248,17 @@ export const en = {
   },
 
   question: {
+    incoming: (name: string) => 'Question from ' + name,
+    waitingOn: (name: string) => 'Waiting for ' + name,
+    answeredBy: (name: string) => 'Answered by ' + name,
+    viewWork: (name: string) => 'View response from ' + name,
+    original: 'Original question', proxy: 'You answered', answerInstead: 'Answer instead',
+    failures: {
+      unsupported: 'Member questions are not supported.', unavailable: 'Member unavailable on this page.',
+      quota: 'Member out of quota.', busy: 'This run cannot accept questions.', missed: 'Question missed the turn.',
+      unconfirmed: 'Delivery unconfirmed.', unanswered: 'Finished without answering.', failed: 'Could not complete the request.',
+      stopped: 'Question interrupted.',
+    },
     codexUnavailable: 'Codex questions are unavailable for this run.',
     codexInvalid: 'Invalid Codex question form. Check question IDs and option labels and values.',
     codexConfidential: 'Codex cannot accept this form. Confidential answers are not supported because tool results enter the conversation history.',

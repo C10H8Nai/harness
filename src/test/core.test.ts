@@ -15,6 +15,7 @@ import { GeminiAdapter, acpConfig, agyError, outsideDirs, parseAgyModels } from 
 import { insideWorkspace, realPath, refuseAll } from '../core/acp/permission';
 import { runAcpTurn } from '../core/acp/run';
 import { OpenCodeAdapter, type OpenCodeMember } from '../core/agents/opencode';
+import { CodexQuestions } from '../core/agents/codexQuestions';
 import { resolveLocale, setLocale, t } from '../i18n';
 import { Orchestrator, discussionTier, handoffMentions, mentionTaken, mergeBackground, newConversation, parseMentions, sessionContext, teamBrief } from '../core/orchestrator';
 import { nullLogger, resolveBinary } from '../core/proc';
@@ -26,6 +27,7 @@ import { manualMembers, registerMembers } from '../core/roster';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
 import { appendDraft, contextText, menuLeft } from '../webview/util';
 import { AGENT_IDS, AGENT_LABELS, messageText, parseNativeCommand, stopWork, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type AgentSession, type Autonomy, type ChatMessage, type Conversation, type NativeCommand, type Prefs, type RunInbox, type RunRequest, type ToolPart } from '../core/types';
+import { MemberQuestions } from '../core/memberQuestions';
 
 const pkg = require('../../package.json');
 const props = pkg.contributes.configuration.properties;
@@ -870,7 +872,7 @@ test('codex adapter: replays a recorded stream', async () => {
 });
 
 type CodexStep =
-  | { ask: object; bad?: 'thread' | 'turn' | 'call' | 'args' | 'tool' | 'ack'; duplicate?: boolean; early?: boolean; disconnect?: boolean }
+  | { ask: object; member?: 'ask_member' | 'reply_member'; bad?: 'thread' | 'turn' | 'call' | 'args' | 'tool' | 'ack' | 'swap'; duplicate?: boolean; early?: boolean; disconnect?: boolean }
   | { collide: true }
   | { say: string }
   | { tool: string; exit?: number; steer?: boolean }
@@ -925,12 +927,12 @@ async function ask(threadId, turnId, id, s, send) {
       log({ advertised: result.instructions ?? result.tools[0].description });
     }
   }
-  const item = { type: 'mcpToolCall', server, tool: 'ask_user', arguments: s.ask, id };
+  const item = { type: 'mcpToolCall', server, tool: s.member || 'ask_user', arguments: s.ask, id };
   const thread = s.bad === 'thread' ? 'other' : threadId;
   const meta = { threadId: thread, callId: s.bad === 'call' ? 'unknown' : id,
     'x-codex-turn-metadata': { thread_id: thread, turn_id: s.bad === 'turn' ? 'other' : turnId } };
   const call = async () => {
-    const params = { name: s.bad === 'tool' ? 'edit' : 'ask_user', _meta: meta, arguments: s.bad === 'args' ? {} : s.ask };
+    const params = { name: s.bad === 'tool' ? 'edit' : s.bad === 'swap' ? 'reply_member' : item.tool, _meta: meta, arguments: s.bad === 'args' ? {} : s.ask };
     const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', method: 'tools/call', id: 2, params }) });
     return r.json();
@@ -998,6 +1000,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   const p = m.params || {};
   const registration = (id) => {
     const entry = Object.entries(p.config || {}).find(([k]) => k.startsWith('mcp_servers.harness_'));
+    if (entry) log({ allowed: entry[1].enabled_tools });
     if (entry) tools.set(id, [entry[0].split('.')[1], entry[1].url]);
     return id;
   };
@@ -3342,6 +3345,9 @@ console.log(JSON.stringify({type:'result',subtype:'success',result:'Ready?'}));
   const unsupported = await run({});
   assert.equal(unsupported.ok, false);
   assert.equal(unsupported.error, t().question.unsupported);
+  const wake = await run({ memberTool: () => assert.fail('missing channel'), answering: true, sessionId: 'old' });
+  assert.equal(wake.error, t().question.unsupported);
+  assert.equal(wake.sessionId, 'old');
   assert.equal((await run({})).text, 'Ready?');
   const calls = readFileSync(join(cwd, 'calls'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.deepEqual(calls.map((c) => c.interactive), [false, false, false, false, true, false]);
@@ -3524,4 +3530,579 @@ test('P01S15C02: reject secret and misdirected requests, keep plain text and one
   assert.ok(replies.every((m) => m.reply.result?.isError || m.reply.error?.code === -32601));
   assert.ok(!JSON.stringify([records, owner, log]).includes(canary));
   assert.equal(log.filter((m) => m.method === 'turn/start').length, 9);
+});
+
+// Synthetic extra IDs exercise the graph before other transports are added.
+function memberPage(names = ['a', 'b', 'c', 'd', 'e']) {
+  const registry = new MemberQuestions({ changed() {}, unavailable: () => undefined, wake: () => assert.fail('unexpected wake') });
+  function open(name: string) {
+    const agent = name as AgentId;
+    const owner: ChatMessage = { id: name, role: 'agent', agent, parts: [], status: 'streaming', createdAt: 0 };
+    const inputs: string[] = [];
+    const inbox: RunInbox = { write: async (text) => { inputs.push(text); return 'adopted'; } };
+    const run = registry.open(agent, owner, inbox);
+    const call = (name: 'ask_member' | 'reply_member', args: object) => {
+      const log: any[] = [];
+      const ack = run.tool(name, args, (value) => { log.push(value); return true; });
+      return { log, ack };
+    };
+    return {
+      owner, inbox, inputs, close: run.close, call,
+      ask(member: string, extra = {}) {
+        const r = call('ask_member', { member, question: 'Which suite?', ...extra });
+        const card = owner.questions!.at(-1)!;
+        return { ...r, card, id: card.id };
+      },
+      reply(question_id: string, ...answer: string[]) {
+        return call('reply_member', { question_id, answer });
+      },
+    };
+  }
+  return { registry, open, runs: names.map(open) };
+}
+
+test('P01S15C03: rotate the last waiter, return an early answer once via the right tool', () => {
+  for (const size of [2, 3, 4]) for (let n = 0; n < size; n++) {
+    const { runs } = memberPage();
+    const circle = runs.slice(n, size).concat(runs.slice(0, n));
+    const last = circle[size - 1];
+    const next = (i: number) => circle[(i + 1) % size];
+    const outside = runs[4].ask(last.owner.id);
+    const qs = circle.map((run, i) => run.ask(next(i).owner.id));
+    assert.deepEqual(qs.map((q) => q.log.length), circle.map((r) => Number(r === last)));
+    assert.deepEqual(qs.at(-1)!.log, [{ status: 'pending', question_id: qs.at(-1)!.id }]);
+    qs.at(-1)!.ack(true);
+    assert.equal(waitingForUser({ messages: runs.map((r) => r.owner) }), false);
+    for (let i = 0; i < size; i++) {
+      assert.equal(next(i).owner.incoming!.at(-1)!.id, qs[i].id);
+      assert.equal(qs[i].card.member!.work, next(i).owner.id);
+      assert.equal(next(i).inputs.length, next(i) === last ? 2 : 1);
+      assert.ok(next(i).inputs.at(-1)!.includes(qs[i].id));
+    }
+    const early = circle[0].reply(qs.at(-1)!.id, 'early');
+    assert.deepEqual(early.log, [{ accepted: qs.at(-1)!.id }]);
+    assert.equal(qs.at(-1)!.card.status, 'sending');
+    const received = last.reply(qs[size - 2].id, 'ok');
+    assert.deepEqual(received.log, [{ accepted: qs[size - 2].id, result: {
+      status: 'answered', question_id: qs.at(-1)!.id, answer: ['early'], by: circle[0].owner.id,
+    } }]);
+    received.ack(true);
+    for (let i = size - 3; i >= 0; i--) next(i).reply(qs[i].id, 'ok');
+    for (const q of qs.slice(0, -1)) {
+      assert.equal(q.log[0].question_id, q.id);
+      assert.deepEqual(q.log[0].answer, ['ok']);
+      q.ack(true);
+    }
+    assert.deepEqual(qs.map((q) => [q.card.status, q.log.length]), qs.map(() => ['answered', 1]));
+    assert.equal(outside.log.length, 0);
+    assert.deepEqual(last.reply(outside.id, 'ok').log, [{ accepted: outside.id }]);
+  }
+});
+
+test('P01S15C03: follow-up closes a cycle through a held reply, old edges do not count', () => {
+  const { runs: [a, b, c] } = memberPage();
+  const x = a.ask('b'), y = b.ask('a');
+  const held = b.reply(x.id, 'First');
+  assert.equal(held.log.length, 0);
+  const z = a.ask('b');
+  assert.deepEqual(z.log, [{ status: 'pending', question_id: z.id }]);
+  const collect = a.reply(y.id, 'Second');
+  assert.equal(held.log[0].accepted, x.id);
+  assert.equal(held.log[0].result.question_id, y.id);
+  assert.equal(collect.log.length, 0);
+  const end = b.reply(z.id, 'Third');
+  assert.deepEqual(collect.log[0].result.answer, ['Third']);
+  assert.equal(collect.log[0].result.question_id, z.id);
+  assert.deepEqual(end.log, [{ accepted: z.id }]);
+  assert.deepEqual([x, y, z, held, collect].map((r) => r.log.length), [1, 1, 1, 1, 1]);
+  const clean = a.ask('b'), another = a.ask('c'), also = c.ask('b');
+  assert.deepEqual([clean, another, also].map((r) => r.log.length), [0, 0, 0]);
+});
+
+test('P01S15C03: waiting after giving a reply can itself close a cycle', () => {
+  const { runs: [a, b, c] } = memberPage();
+  const first = a.ask('b');
+  const own = b.ask('a');
+  const extra = c.ask('b');
+  const receipt = b.reply(extra.id, 'Outside');
+  assert.deepEqual(receipt.log, [{ accepted: extra.id, result: { status: 'pending', question_id: own.id } }]);
+  assert.equal(extra.log[0].answer[0], 'Outside');
+  const held = b.reply(first.id, 'First');
+  assert.equal(held.log.length, 0);
+  a.reply(own.id, 'Second');
+  assert.equal(held.log[0].result.answer[0], 'Second');
+  assert.equal(receipt.log.length, 1);
+});
+
+test('P01S15C03: only explicit, current reverse clarification releases the original', () => {
+  const { runs: [a, b, c] } = memberPage();
+  const page2 = memberPage();
+  const original = a.ask('b');
+  const bad = (m: typeof a, member: string, id: string) =>
+    assert.ok(m.call('ask_member', { member, question: 'Scope?', clarifies: id }).log[0].error);
+  bad(b, 'c', original.id);
+  bad(c, 'a', original.id);
+  bad(page2.runs[1], 'a', original.id);
+  assert.equal(original.log.length, 0);
+  const clarify = b.ask('a', { clarifies: original.id });
+  assert.equal(clarify.card.member!.clarifies, original.id);
+  assert.equal(clarify.log.length, 0);
+  assert.equal(original.log[0].status, 'pending');
+  const held = a.reply(clarify.id, 'Integration');
+  assert.deepEqual(clarify.log[0].answer, ['Integration']);
+  assert.equal(held.log.length, 0);
+  const repeat = b.ask('a', { clarifies: original.id });
+  assert.equal(held.log[0].result.status, 'pending');
+  const now = a.reply(repeat.id, 'CI');
+  b.reply(original.id, 'failed-test');
+  assert.equal(now.log[0].result.question_id, original.id);
+  assert.deepEqual(now.log[0].result.answer, ['failed-test']);
+  assert.equal(original.log.length, 1);
+  bad(b, 'a', original.id);
+  const other = a.ask('b');
+  const unmarked = b.ask('a');
+  const marked = b.ask('a', { clarifies: other.id });
+  assert.equal(unmarked.log[0].status, 'pending');
+  const again = a.ask('b', { clarifies: unmarked.id });
+  assert.equal(unmarked.log.length, 1);
+  assert.equal(marked.log.length, 0);
+  assert.equal(again.log[0].status, 'pending');
+});
+
+test('P01S15C03: only the designated live work can answer and invalid choices remain correctable', () => {
+  const { registry, runs: [a, b, c], open } = memberPage();
+  const x = a.ask('b', { options: ['A', 'B'] });
+  const foreign = memberPage().runs[1];
+  for (const wrong of [c, foreign, a]) assert.ok(wrong.reply(x.id, 'A').log[0].error);
+  for (const invalid of [[], ['Z'], ['A', 'B'], ['A', 'A']]) assert.ok(b.reply(x.id, ...invalid).log[0].error);
+  assert.ok(b.reply('ask_user-id', 'A').log[0].error);
+  for (const bad of [{ secret: true }, { authorize: true }, { options: ['a', 'a'] }]) {
+    assert.ok(a.call('ask_member', { member: 'b', question: 'Test', ...bad }).log[0].error);
+  }
+  registry.answer(x.id, { answers: { 0: { options: [], text: 'Z' } } });
+  assert.equal(x.card.status, 'waiting');
+  assert.equal(x.card.invalid, '0');
+  assert.equal(x.log.length, 0);
+  b.reply(x.id, 'B');
+  assert.equal(x.card.status, 'sending');
+  registry.answer(x.id, { cancel: true });
+  x.ack(true);
+  assert.equal(x.card.status, 'answered');
+  assert.deepEqual(x.log[0].answer, ['B']);
+  assert.equal(x.log.length, 1);
+  const multi = a.ask('b', { options: ['A', 'B'], multiSelect: true, allowOther: true });
+  b.reply(multi.id, 'A', 'extra');
+  assert.deepEqual(multi.log[0].answer, ['A', 'extra']);
+  multi.ack(false);
+  assert.equal(multi.card.member?.failure, 'unconfirmed');
+  b.close();
+  const fresh = open('b');
+  const y = a.ask('b');
+  assert.ok(b.reply(y.id, 'stale').log[0].error);
+  fresh.reply(y.id, 'Current');
+  assert.equal(y.log[0].answer[0], 'Current');
+});
+
+test('P01S15C03: proxy or cancel either card; only an orphaned result uses directed input', async () => {
+  for (const clarify of [true, false]) for (const cancel of [true, false]) for (const answerFirst of [true, false]) {
+    const { registry, runs: [a, b] } = memberPage();
+    const x = a.ask('b');
+    const y = b.ask('a', clarify ? { clarifies: x.id } : {});
+    const [pending, held, sender, responder] = clarify ? [x, y, a, b] : [y, x, b, a];
+    const intervene = (id: string) => {
+      assert.ok(registry.answer(id, cancel ? { cancel: true } : { answers: { 0: { options: [], text: 'Proxy' } } }));
+      registry.answer(id, cancel ? { answers: { 0: { options: [], text: 'late' } } } : { cancel: true });
+    };
+    if (answerFirst) intervene(pending.id);
+    intervene(held.id);
+    if (!answerFirst) intervene(pending.id);
+    await Promise.resolve();
+    assert.equal(held.log.length, 1);
+    assert.equal(held.log[0].status, cancel ? 'cancelled' : 'answered');
+    assert.equal(pending.log.length, 1);
+    assert.equal(pending.log[0].status, 'pending');
+    assert.equal(sender.inputs.length, 2);
+    assert.equal(responder.inputs.length, 1);
+    assert.ok(sender.inputs[1].includes(pending.id));
+    assert.ok(sender.inputs[1].includes(cancel ? 'cancelled' : 'Proxy'));
+    held.ack(true);
+    assert.equal(held.card.status, cancel ? 'cancelled' : 'answered');
+    assert.equal(pending.card.status, held.card.status);
+    assert.ok(sender.reply(held.id, 'late').log[0].error);
+    assert.ok(responder.reply(pending.id, 'late').log[0].error);
+  }
+  const { registry, runs: [a, b] } = memberPage();
+  const original = a.ask('b'), clarify = b.ask('a', { clarifies: original.id });
+  registry.answer(clarify.id, { cancel: true });
+  assert.equal(original.card.status, 'waiting');
+  assert.ok(a.reply(clarify.id, 'late').log[0].error);
+  b.reply(original.id, 'default');
+  await Promise.resolve();
+  assert.equal(original.card.status, 'answered');
+  assert.deepEqual(original.card.answers?.[0].text, 'default');
+});
+
+test('P01S15C03: two released requests can both be ready when only one reply is needed', async () => {
+  const { runs: [a, b] } = memberPage();
+  const x = a.ask('b');
+  const y = b.ask('a'), z = b.ask('a');
+  y.ack(true);
+  z.ack(true);
+  a.reply(y.id, 'one');
+  a.reply(z.id, 'two');
+  const result = b.reply(x.id, 'ok');
+  assert.equal(result.log[0].result.question_id, y.id);
+  result.ack(true);
+  x.ack(true);
+  await Promise.resolve();
+  assert.equal(b.inputs.length, 2);
+  assert.ok(b.inputs[1].includes(z.id));
+  assert.equal(y.card.status, 'answered');
+  assert.equal(z.card.status, 'answered');
+});
+
+test('P01S15C03: a definite miss permits a new question only after exit; late is already read', async () => {
+  const { runs: [a, b] } = memberPage();
+  b.inbox.write = async () => 'missed';
+  b.owner.background = [{ id: 'bg', status: 'running', startedAt: 1 }];
+  const busy = a.ask('b');
+  await Promise.resolve();
+  assert.equal(busy.log[0].reason, 'busy');
+  assert.equal(busy.log[0].retry, undefined);
+  busy.ack(true);
+  b.inbox.write = async () => 'late';
+  const read = a.ask('b');
+  await Promise.resolve();
+  assert.equal(read.log.length, 0);
+  b.reply(read.id, 'read once');
+  assert.deepEqual(read.log[0].answer, ['read once']);
+  read.ack(true);
+  b.owner.background = [];
+  b.inbox.write = async () => 'unconfirmed';
+  const unknown = a.ask('b');
+  await Promise.resolve();
+  assert.equal(unknown.log[0].reason, 'unconfirmed');
+  assert.equal(unknown.log[0].retry, undefined);
+  unknown.ack(true);
+  b.inbox.write = async () => 'missed';
+  const missed = a.ask('b');
+  await Promise.resolve();
+  assert.equal(missed.log.length, 0);
+  b.owner.status = 'done';
+  b.close();
+  assert.equal(missed.log.length, 1);
+  assert.equal(missed.log[0].reason, 'missed');
+  assert.match(missed.log[0].retry, /ask again once/i);
+  assert.equal(a.owner.questions!.length, 4);
+});
+
+test('P01S15C03: accept a single string, explain invalid replies and allow correction', () => {
+  const { runs: [a, b, c] } = memberPage();
+  const x = a.ask('b', { options: ['A', 'B'] });
+  assert.match(c.reply(x.id, 'A').log[0].error, /respondent/i);
+  assert.match(b.call('reply_member', { question_id: x.id, answer: 'C' }).log[0].error, /option/i);
+  assert.match(b.call('reply_member', { question_id: x.id, answer: 3 }).log[0].error, /string/i);
+  assert.equal(x.log.length, 0);
+  b.call('reply_member', { question_id: x.id, answer: 'B' });
+  assert.deepEqual(x.log[0].answer, ['B']);
+  assert.match(b.reply(x.id, 'A').log[0].error, /closed/i);
+  x.ack(true);
+  const y = a.ask('b');
+  b.call('reply_member', { question_id: y.id, answer: '貓。' });
+  assert.deepEqual(y.log[0].answer, ['貓。']);
+});
+
+test('P01S15C03: loss, missed input, failed receipts, reload and stop never replay a pending request', async () => {
+  for (const why of ['unsupported', 'missed', 'unconfirmed', 'busy', 'failed', 'quota', 'unanswered', 'stopped'] as const) {
+    const { runs: [a, b] } = memberPage();
+    if (why === 'busy') delete b.inbox.write;
+    if (why === 'unsupported') b.inbox.memberReady = Promise.resolve(false);
+    if (why === 'missed' || why === 'unconfirmed') b.inbox.write = async () => why;
+    const x = a.ask('b');
+    await Promise.resolve();
+    if (why === 'unsupported') assert.deepEqual(b.inputs, []);
+    b.owner.status = why === 'unanswered' ? 'done' : why === 'stopped' ? 'stopped' : 'error';
+    b.owner.outOfQuota = why === 'quota';
+    b.close();
+    assert.equal(x.log.length, 1);
+    assert.equal(x.log[0].reason, why);
+    x.ack(true);
+    assert.equal(x.card.member?.failure, why);
+    assert.equal(x.card.status, 'interrupted');
+  }
+  const { registry, runs: [a, b, c, d] } = memberPage();
+  const x = a.ask('b'), y = b.ask('a'), z = c.ask('d');
+  y.ack(true);
+  const saved = structuredClone([a.owner, b.owner]);
+  saved.forEach(interruptQuestions);
+  assert.ok(saved.every((m) => m.questions![0].status === 'interrupted'));
+  b.close();
+  assert.equal(x.log.length, 1);
+  assert.equal(z.log.length, 0);
+  d.reply(z.id, 'done');
+  z.ack(true);
+  const open = c.ask('d'), pending = d.ask('c');
+  registry.stop();
+  assert.equal(open.card.status, 'interrupted');
+  assert.equal(pending.card.status, 'interrupted');
+  assert.equal(registry.answer(open.id, { cancel: true }), false);
+  assert.equal(registry.answer(pending.id, { cancel: true }), false);
+  assert.equal(open.log.length, 0);
+  assert.equal(pending.log.length, 1);
+  assert.equal(z.card.status, 'answered');
+  assert.equal(y.card.status, 'interrupted');
+  assert.ok(b.reply(x.id, 'late').log[0].error);
+  assert.equal(registry.answer(y.id, { cancel: true }), false);
+  assert.equal(y.log.length, 1);
+});
+
+function memberSession(autonomy: Autonomy = 'readonly') {
+  const calls: { agent: AgentId; req: RunRequest; finish(text?: string, error?: string): void; inputs: string[] }[] = [];
+  const limits: Partial<Record<AgentId, AgentLimits>> = {};
+  let concurrent = 0, peak = 0;
+  const adapter = (agent: AgentId): AgentAdapter => ({
+    id: agent, detect: async () => ({ id: agent, installed: true }),
+    run(req, _event, signal) {
+      if (agent === 'codex') peak = Math.max(peak, ++concurrent);
+      const inputs: string[] = [];
+      if (req.inbox) req.inbox.write = async (text, taken) => { inputs.push(text); taken?.(false); return 'adopted'; };
+      return new Promise((resolve) => {
+        const finish = (text = 'ok', error?: string) => {
+          if (agent === 'codex') concurrent--;
+          resolve({ ok: !error, text, error, sessionId: req.sessionId ?? agent + '-session' });
+        };
+        calls.push({ agent, req, finish, inputs });
+        signal.addEventListener('abort', () => finish('', 'stopped'), { once: true });
+      });
+    },
+  });
+  const adapters = { claude: adapter('claude'), codex: adapter('codex'), gemini: adapter('gemini') };
+  const session = new ChatSession('panel', { mode: 'auto', profile: 'balanced', autonomy, autopilot: false }, {
+    adapters, router: new Router(() => config, adapters, () => tmpdir()),
+    log: { info() {}, error() {} }, cwd: () => tmpdir(), available: () => ['claude', 'codex', 'gemini'], limits: () => limits,
+    onLimits() {}, onExhausted() {}, onRunEnd() {}, maxIterations: () => 1, maxHandoffs: () => 2,
+  }, { save: async () => {}, setLast: async () => {} } as any, () => {}, () => {}, () => {});
+  const send = (text: string, priority = false) => session.run({ type: 'send', text, prefs: session.prefs, priority });
+  const ask = (i: number, member = 'codex') => {
+    const log: any[] = [];
+    const ack = calls[i].req.memberTool!('ask_member', { member, question: 'Which?' }, (v) => !!log.push(v));
+    return { log, ack };
+  };
+  return { calls, limits, session, send, ask, peak: () => peak, conv: session.orch.conversation };
+}
+
+test('P01S15C03: idle work uses current page permissions and session, no relay or fallback on failure', async () => {
+  for (const autonomy of ['readonly', 'auto', 'full'] as const) {
+    const { session, calls, conv, send, ask, limits } = memberSession();
+    conv.sessions.codex = { id: 'old-page-A', seen: 0 };
+    const run = send('@claude work');
+    session.setPrefs({ ...session.prefs, autonomy });
+    const notReady = ask(0, 'gemini');
+    assert.equal(notReady.log[0].reason, 'unsupported');
+    limits.codex = { updatedAt: 0, exhausted: { until: Date.now() / 1000 + 1200, message: 'quota' } };
+    assert.equal(ask(0).log[0].reason, 'quota');
+    delete limits.codex;
+    const q = ask(0);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].req.autonomy, autonomy);
+    assert.equal(calls[1].req.sessionId, 'old-page-A');
+    assert.equal(calls[0].req.autonomy, 'readonly');
+    assert.ok(!calls[1].req.ephemeral);
+    const fail = autonomy === 'full';
+    calls[1].finish('@claude plain text', fail ? 'session not found' : undefined);
+    await eventually(() => q.log.length > 0, 'wake completed');
+    assert.equal(q.log[0].reason, fail ? 'failed' : 'unanswered');
+    assert.equal(conv.messages.at(-1)!.incoming![0].id, q.log[0].question_id);
+    calls[0].finish();
+    await run;
+    assert.equal(conv.sessions.codex!.id, 'old-page-A');
+    assert.equal(calls.length, 2);
+    assert.equal(session.queue.length, 0);
+  }
+});
+
+test('P01S15C03: an explicit handoff waits for the woken work to exit', async () => {
+  const { session, calls, conv, send, ask, peak } = memberSession();
+  const run = send('@claude test');
+  const q = ask(0);
+  const answer = { question_id: conv.messages[1].questions![0].id, answer: ['ok'] };
+  calls[1].req.memberTool!('reply_member', answer, () => true)(true);
+  q.ack(true);
+  calls[0].finish('@codex please check the patch');
+  await run;
+  assert.equal(calls.length, 2);
+  assert.ok(session.queue[0]?.handoff);
+  calls[1].finish();
+  await eventually(() => calls.length === 3, 'handoff after the answer');
+  assert.equal(calls[2].agent, 'codex');
+  assert.equal(peak(), 1);
+  calls[2].finish();
+  await eventually(() => !session.orch.running, 'handoff finished');
+  assert.equal(calls.length, 3);
+});
+
+test('P01S15C03: active receipt stays on the correct page and coexists with steer, queue, side and review', async () => {
+  const { calls, conv, send, ask, session } = memberSession();
+  const other = memberSession();
+  const elsewhere = other.send('@codex B');
+  const job = send('@claude @codex A');
+  assert.deepEqual(calls.map((r) => r.agent), ['claude', 'codex']);
+  session.setPrefs({ ...session.prefs, autonomy: 'full' });
+  const question = ask(0);
+  await send('@codex correction', true);
+  await send('@claude next');
+  await eventually(() => calls[1].inputs.length === 2, 'question and steer');
+  assert.equal(calls[1].req.autonomy, 'readonly');
+  assert.ok(calls[1].inputs[1].includes('correction'));
+  assert.equal(session.queue.length, 1);
+  assert.equal(question.log.length, 0);
+  const id = conv.messages[1].questions![0].id;
+  const answer = { question_id: id, answer: ['A'] };
+  const wrong: any[] = [];
+  other.calls[0].req.memberTool!('reply_member', answer, (r) => !!wrong.push(r));
+  assert.ok(wrong[0].error);
+  assert.equal(other.calls[0].inputs.length, 0);
+  assert.equal(question.log.length, 0);
+  calls[1].req.memberTool!('reply_member', answer, () => true)(true);
+  assert.equal(question.log[0].answer[0], 'A');
+  question.ack(true);
+  calls[0].finish();
+  calls[1].finish();
+  other.calls[0].finish();
+  await Promise.all([job, elsewhere]);
+  await eventually(() => calls.length === 3, 'user queue');
+  assert.ok(calls[2].req.prompt.includes('next'));
+  const side = send('@codex aside', true);
+  await eventually(() => calls.length === 4, 'side');
+  assert.equal(calls[3].req.memberTool, undefined);
+  assert.equal(calls[3].req.autonomy, 'readonly');
+  calls[3].finish();
+  await side;
+  calls[2].finish();
+  await eventually(() => !session.orch.running, 'idle');
+  const review = session.orch.review(conv.messages[1].id, session.prefs);
+  const reviewer = calls.at(-1)!;
+  assert.equal(reviewer.req.autonomy, 'readonly');
+  assert.equal(reviewer.req.memberTool, undefined);
+  reviewer.finish();
+  await review;
+});
+
+test('P01S15C03: a woken member reserves the only ready task until exit, failure or stop', async () => {
+  for (const mode of ['exit', 'failure', 'stop', 'task-first']) {
+    const { session, calls, conv, ask, peak } = memberSession();
+    const tasks = [{ id: 'A', agent: 'claude', task: 'first' }, {
+      id: 'B', agent: 'codex', task: 'second', dependsOn: mode === 'task-first' ? [] : ['A'],
+    }];
+    const plan = parsePlan('```team-plan\n' + JSON.stringify({ tasks }) + '\n```', (_, id) => id as AgentId)!;
+    conv.messages.push({ id: 'goal', role: 'user', parts: [], status: 'done', createdAt: 1 },
+      { id: 'plan', goal: 'goal', role: 'agent', agent: 'claude', parts: [], plan, status: 'done', createdAt: 2 });
+    const run = session.orch.continueTeam('plan', session.prefs);
+    const q = ask(0);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].inputs.length, mode === 'task-first' ? 1 : 0);
+    if (mode === 'failure') calls[1].finish('', 'failed');
+    else {
+      calls[1].req.memberTool!('reply_member', { question_id: conv.messages[2].questions![0].id, answer: ['ok'] }, () => true)(true);
+    }
+    await eventually(() => q.log.length === 1, 'result');
+    q.ack(true);
+    calls[0].finish();
+    await new Promise((r) => setImmediate(r));
+    if (mode !== 'failure') {
+      assert.equal(calls.length, 2);
+      assert.equal(plan[1].status, mode === 'task-first' ? 'running' : 'pending');
+      if (mode === 'stop') {
+        await session.run({ type: 'stop' });
+        await run;
+        assert.equal(calls.length, 2);
+        assert.equal(plan[1].status, 'stopped');
+        continue;
+      }
+      calls[1].finish();
+    }
+    if (mode !== 'task-first') {
+      await eventually(() => calls.length === 3, 'queued task resumed');
+      assert.equal(calls[2].agent, 'codex');
+      calls[2].finish();
+    }
+    const count = mode === 'task-first' ? 3 : 4;
+    await eventually(() => calls.length === count, 'report');
+    calls.at(-1)!.finish();
+    await run;
+    assert.equal(peak(), 1);
+    assert.equal(plan[1].status, 'done');
+    assert.equal(calls.length, count);
+  }
+});
+
+test('P01S15C03: Claude binds both tools to its private SDK server and checks the tool receipt', () => {
+  const results: boolean[] = [], called: string[] = [], lines: any[] = [];
+  const cli = new ClaudeQuestions(() => assert.fail('wrong channel'), (name, _args, send) => {
+    called.push(name);
+    send({ status: 'test' });
+    return (ok) => results.push(ok);
+  });
+  const args: string[] = [];
+  cli.configure(args, true);
+  const server = Object.keys(JSON.parse(args[args.indexOf('--mcp-config') + 1]).mcpServers)[0];
+  cli.open({ write: (line) => !!lines.push(JSON.parse(line).response) });
+  for (const name of ['ask_member', 'reply_member']) {
+    const full = 'mcp__' + server + '__' + name;
+    assert.ok(cli.isQuestionTool(full) && args.includes(full));
+    const call = (id: string, s: string) => cli.handle({ type: 'control_request', request_id: id, request: {
+      subtype: 'mcp_message', server_name: s, message: { id: 1, method: 'tools/call', params: {
+        name, arguments: {}, _meta: { 'claudecode/toolUseId': name },
+      } },
+    } });
+    call(name + '-wrong', 'another');
+    assert.equal(lines.pop().subtype, 'error');
+    call(name, server);
+    assert.equal(lines.pop().request_id, name);
+    call(name + '-repeat', server);
+    assert.ok(lines.pop().response.mcp_response.result.isError);
+    const receipt = (id: string) => cli.handle({ type: 'user', message: { content: [
+      { type: 'tool_result', tool_use_id: id, is_error: name === 'ask_member' },
+    ] } });
+    receipt('wrong');
+    assert.equal(results.length, called.length - 1);
+    receipt(name);
+  }
+  assert.deepEqual(called, ['ask_member', 'reply_member']);
+  assert.deepEqual(results, [false, true]);
+});
+
+test('P01S15C03: Codex checks the MCP method, arguments and receipt on the resumed thread', async (ctx) => {
+  const ask = { member: 'claude', question: 'Which?' };
+  const fake = fakeCodex({ threads: { OLD: [0, 0, 0] }, scripts: {
+    pair: [{ ask, member: 'ask_member', early: true }, { ask, member: 'reply_member', bad: 'ack' },
+      { ask, member: 'ask_member', bad: 'swap' }, { ask, member: 'ask_member', bad: 'args' }, { say: 'ok' }, { done: true }],
+    solo: [{ say: 'ok' }, { done: true }],
+  } });
+  const codex = new CodexAdapter(() => fake.bin);
+  ctx.after(() => codex.dispose());
+  const invoked: string[] = [], received: boolean[] = [];
+  const common: RunRequest = { cwd: fake.dir, prompt: 'pair', sessionId: 'OLD', autonomy: 'readonly', inbox: {},
+    askUser: () => assert.fail('wrong tool') };
+  const run = (req: RunRequest) => codex.run(req, () => {}, new AbortController().signal);
+  await run({ ...common, memberTool(name, _args, send) {
+    invoked.push(name);
+    send({ status: 'answered' });
+    return (ok) => received.push(ok);
+  } });
+  await run({ ...common, prompt: 'solo', inbox: {} });
+  const log = fake.log();
+  assert.deepEqual(invoked, ['ask_member', 'reply_member']);
+  assert.deepEqual(received, [true, false]);
+  assert.deepEqual(log.filter((m) => m.allowed).map((m) => m.allowed), [['ask_user', 'ask_member', 'reply_member'], ['ask_user']]);
+  assert.deepEqual(log.filter((m) => m.turn).map((m) => m.text.includes('reply_member')), [true, false]);
+  assert.deepEqual(log.filter((m) => m.received).map((m) => !!m.reply.result.isError), [false, false, true, true]);
+  ctx.mock.method(CodexQuestions.prototype, 'config', async () => { throw new Error('unavailable'); });
+  const inbox: RunInbox = {};
+  const wake = await run({ ...common, inbox, answering: true, memberTool: () => assert.fail('no channel') });
+  assert.equal(wake.ok, false);
+  assert.equal(wake.sessionId, 'OLD');
+  assert.equal(await inbox.memberReady, false);
+  assert.equal(fake.log().filter((m) => m.turn).length, 2);
+
 });

@@ -1,7 +1,43 @@
 import { useEffect, useRef, useState } from 'react';
-import type { QuestionCard, QuestionReply, Selection } from '../../core/types';
+import { AGENT_LABELS, type AgentId, type QuestionCard, type QuestionReply, type Selection } from '../../core/types';
 import { t } from '../../i18n';
 import { post } from '../vscode';
+
+function jump(id: string) {
+  const el = document.getElementById(id);
+  el?.focus({ preventScroll: true });
+  el?.scrollIntoView({ block: 'center' });
+}
+
+function Answer({ card, index }: { card: QuestionCard; index: number }) {
+  const q = card.questions[index];
+  const answer = card.answers?.[q.id];
+  return <div className="question-answer">{q.secret ? t().question.hidden : [
+    ...q.options.filter((o) => answer?.options.includes(o.id)).map((o) => o.label), answer?.text,
+  ].filter(Boolean).join(', ')}</div>;
+}
+
+function label(card: QuestionCard) {
+  const s = t().question;
+  const peer = card.member;
+  if (!peer) return s[card.status];
+  if (peer.failure) return s.failures[peer.failure];
+  const name = AGENT_LABELS[peer.target];
+  if (card.status === 'waiting') return s.waitingOn(name);
+  if (card.status === 'answered') return peer.proxy ? s.proxy : s.answeredBy(name);
+  return s[card.status];
+}
+
+export function IncomingQuestion({ card, from }: { card: QuestionCard; from: AgentId }) {
+  return <section className="member-incoming" id={'incoming-' + card.id} tabIndex={-1}>
+    <button type="button" className="link-button" onClick={() => jump('question-' + card.id)}>
+      {t().question.incoming(AGENT_LABELS[from])}
+    </button>
+    <div>{card.questions[0].prompt}</div>
+    <small>{label(card)}</small>
+    {card.status === 'answered' && <Answer card={card} index={0} />}
+  </section>;
+}
 
 export function QuestionForm({ card }: { card: QuestionCard }) {
   const s = t().question;
@@ -34,7 +70,7 @@ export function QuestionForm({ card }: { card: QuestionCard }) {
   };
 
   return (
-    <form className="question-card" data-status={card.status} onSubmit={(event) => {
+    <form id={'question-' + card.id} tabIndex={-1} className="question-card" data-status={card.status} onSubmit={(event) => {
       event.preventDefault();
       if (!waiting) return;
       for (const q of card.questions) {
@@ -47,9 +83,14 @@ export function QuestionForm({ card }: { card: QuestionCard }) {
       }
       send({ answers: draft });
     }}>
-      <div className="question-status" ref={status} role="status" tabIndex={-1}>{s[card.status]}</div>
-      {card.questions.map((q) => {
-        const answer = card.answers?.[q.id];
+      <div className="question-status" ref={status} role="status" tabIndex={-1}>{label(card)}</div>
+      {card.member?.work && <button className="link-button" type="button" onClick={() => jump('incoming-' + card.id)}>
+        {s.viewWork(AGENT_LABELS[card.member.target])}
+      </button>}
+      {card.member?.clarifies && <button className="link-button" type="button" onClick={() => jump('question-' + card.member!.clarifies)}>
+        {s.original}
+      </button>}
+      {card.questions.map((q, index) => {
         const value = draft[q.id] ?? { options: [] };
         const invalidHere = waiting && invalid === q.id;
         return (
@@ -78,16 +119,12 @@ export function QuestionForm({ card }: { card: QuestionCard }) {
               )}
               {invalidHere && <div className="question-error" role="alert">{s.invalid}</div>}
             </>}
-            {card.status === 'answered' && (
-              <div className="question-answer">{q.secret ? s.hidden : [
-                ...q.options.filter((o) => answer?.options.includes(o.id)).map((o) => o.label), answer?.text,
-              ].filter(Boolean).join(', ')}</div>
-            )}
+            {card.status === 'answered' && <Answer card={card} index={index} />}
           </fieldset>
         );
       })}
       {waiting && <div className="question-actions">
-        <button type="submit">{s.submit}</button>
+        <button type="submit">{card.member ? s.answerInstead : s.submit}</button>
         <button type="button" onClick={() => send({ cancel: true })}>{s.cancel}</button>
       </div>}
     </form>
