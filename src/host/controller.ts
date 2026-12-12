@@ -21,7 +21,8 @@ import {
   type ViewState,
 } from '../core/types';
 import { locale, resolveLocale, setLocale, t } from '../i18n';
-import type { ToHost, ToWebview } from '../protocol';
+import type { ToHost } from '../protocol';
+import { ViewChannel } from './viewChannel';
 import { ConversationStore } from './store';
 import { renderHtml } from './html';
 import { TelegramService } from './telegram/service';
@@ -180,7 +181,18 @@ export class Controller implements vscode.Disposable {
     webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist')] };
     webview.html = renderHtml(webview, this.context.extensionUri, locale());
     this.webviews.add(webview);
-    const sub = webview.onDidReceiveMessage((m: ToHost) => this.handle(m).catch((e) => this.log.error(`handler: ${String(e)}`)));
+    const sub = webview.onDidReceiveMessage((m: ToHost) => {
+      if (m.type === 'ready') this.channel(webview).reset();
+      if (m.type === 'syncState') {
+        const channel = this.channel(webview);
+        if (!channel.matches(m.revision)) {
+          channel.reset();
+          this.postState(webview, this.viewState());
+        }
+        return;
+      }
+      return this.handle(m).catch((e) => this.log.error(`handler: ${String(e)}`));
+    });
     return new vscode.Disposable(() => {
       sub.dispose();
       this.webviews.delete(webview);
@@ -282,9 +294,25 @@ export class Controller implements vscode.Disposable {
     }, 50);
   }
 
+  private readonly channels = new WeakMap<vscode.Webview, ViewChannel>();
+
+  private channel(webview: vscode.Webview): ViewChannel {
+    let channel = this.channels.get(webview);
+    if (!channel) this.channels.set(webview, (channel = new ViewChannel()));
+    return channel;
+  }
+
+  private postState(webview: vscode.Webview, state: ViewState): void {
+    const channel = this.channel(webview);
+    const frame = channel.frame(state);
+    if (!frame) return;
+    // Hidden views can refuse a post. The next update or visibility check will send a fresh snapshot.
+    void webview.postMessage(frame).then((sent) => { if (!sent) channel.reset(); }, () => channel.reset());
+  }
+
   private emit(): void {
-    const msg: ToWebview = { type: 'state', state: this.viewState() };
-    for (const w of this.webviews) void w.postMessage(msg);
+    const state = this.viewState();
+    for (const w of this.webviews) this.postState(w, state);
     this.telegram.notify();
   }
 

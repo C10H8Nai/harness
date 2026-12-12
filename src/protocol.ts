@@ -1,8 +1,10 @@
-import type { AgentId, Prefs, ViewState } from './core/types';
+import type { AgentId, Prefs } from './core/types';
+import type { StateFrame } from './viewSync';
 
 /** Webview → extension host. */
 export type ToHost =
   | { type: 'ready' }
+  | { type: 'syncState'; revision: number }
   | { type: 'send'; text: string; prefs: Prefs }
   | { type: 'stop' }
   | { type: 'prefs'; prefs: Prefs }
@@ -23,4 +25,4 @@ export type ToHost =
   | { type: 'command'; command: 'settings' | 'refresh' | 'limits' | 'log' | 'trust' | 'telegram' };
 
 /** Extension host → webview. */
-export type ToWebview = { type: 'state'; state: ViewState };
+export type ToWebview = StateFrame;

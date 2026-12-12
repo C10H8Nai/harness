@@ -1,4 +1,5 @@
 // Minimal stand-in for the `vscode` module: enough of the API for the extension host code to run in Node tests.
+import { ViewReceiver } from '../viewSync';
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
@@ -174,6 +175,7 @@ export function memento() {
 
 /** A fake webview that records what the extension posts and lets the test send messages in. */
 export function fakeWebview() {
+  const receiver = new ViewReceiver();
   let handler: (m: any) => unknown = () => {};
   const posted: any[] = [];
   return {
@@ -183,7 +185,12 @@ export function fakeWebview() {
     asWebviewUri: (u: Uri) => u,
     // Real webviews serialise on post; keeping live references would let later mutations leak into old snapshots.
     postMessage: async (m: any) => {
-      posted.push(JSON.parse(JSON.stringify(m)));
+      const frame = JSON.parse(JSON.stringify(m));
+      if (frame.type === 'state' || frame.type === 'stateDelta') {
+        const state = receiver.receive(frame);
+        if (!state) throw new Error('Missing state frame in webview mock');
+        posted.push({ type: 'state', state });
+      } else posted.push(frame);
       return true;
     },
     onDidReceiveMessage: (fn: (m: any) => unknown) => {

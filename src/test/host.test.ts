@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
-import type { ViewState } from '../core/types';
+import { ViewChannel } from '../host/viewChannel';
+import { ViewReceiver } from '../viewSync';
+import type { ChatMessage, ViewState } from '../core/types';
 import { activate } from '../extension';
 import * as vscode from './vscode-mock';
 
@@ -57,6 +59,117 @@ function startHost(settings: Record<string, unknown> = {}) {
   };
   return { root, webview, last, dispose, context };
 }
+
+test('view sync: incremental updates match full snapshots without repeating history or earlier output', () => {
+  const channel = new ViewChannel();
+  const view = new ViewReceiver();
+  const messages: ChatMessage[] = Array.from({ length: 1000 }, (_, i) => ({
+    id: String(i), role: 'agent', parts: [{ type: 'text', text: 'a'.repeat(2048) }], status: 'done', createdAt: i,
+  }));
+  const a = messages[500];
+  const b = messages[999];
+  a.status = b.status = 'streaming';
+  const state = {
+    conversation: { id: 'A', messages, title: 'test', sessions: {}, createdAt: 1, updatedAt: 1 },
+    history: [{ id: 'A', title: 'old title', updatedAt: 1 }], workspace: 'test',
+    agents: [], running: true, queue: [], prefs: { mode: 'auto', profile: 'balanced', autonomy: 'auto', autopilot: false },
+    trusted: true, locale: 'en', telegram: { state: 'off' },
+  } as ViewState;
+  const deliver = () => {
+    const wire = JSON.stringify(channel.frame(state));
+    assert.ok(wire);
+    const got = view.receive(JSON.parse(wire));
+    assert.deepEqual(got, JSON.parse(JSON.stringify(state)));
+    return { got: got!, wire };
+  };
+  const initial = deliver().got;
+  assert.equal(channel.frame(state), undefined, 'no changes to publish');
+  const text = a.parts[0];
+  assert.ok(text.type === 'text');
+  text.text += '三';
+  b.parts.push({ type: 'tool', id: '1', name: 'Read', status: 'running' });
+  const { got, wire } = deliver();
+  assert.ok(wire.length < 500 && !wire.includes('old title') && !wire.includes('aaaa'), 'only new text and the new tool');
+  assert.equal(got.conversation.messages[0], initial.conversation.messages[0]);
+  assert.notEqual(got.conversation.messages[500], initial.conversation.messages[500]);
+  assert.equal(initial.conversation.messages[999].parts.length, 1);
+  const tool = b.parts[1];
+  assert.ok(tool.type === 'tool');
+  tool.status = 'ok';
+  text.text = 'replacement';
+  a.status = 'error';
+  a.error = 'error';
+  state.conversation.sessions.codex = { id: 'thread', seen: 3 };
+  state.history[0].title = 'new title';
+  delete state.workspace;
+  deliver();
+  delete a.error;
+  a.parts.length = 0;
+  b.status = 'done';
+  state.running = false;
+  messages.push({ ...a, id: 'new' });
+  deliver();
+  messages.splice(998, 2);
+  deliver();
+});
+
+test('view sync: a missed frame, a switched chat and a second view cannot mix or duplicate text', () => {
+  const sender = new ViewChannel();
+  const receiver = new ViewReceiver();
+  const part = { type: 'text', text: 'A' };
+  const state = { conversation: { id: 'A', messages: [{ id: 'a', parts: [part] }] } } as ViewState;
+  const send = () => JSON.parse(JSON.stringify(sender.frame(state)));
+  receiver.receive(send());
+  part.text += '1';
+  const missed = send();
+  part.text += '2';
+  const gap = send();
+  assert.equal(receiver.receive(gap), undefined);
+  assert.equal(new ViewReceiver().receive(missed), undefined);
+  assert.equal(sender.matches(receiver.revision), false);
+  sender.reset();
+  const snapshot = send();
+  assert.equal(snapshot.type, 'state');
+  assert.deepEqual(receiver.receive(snapshot), state);
+  assert.equal(receiver.receive(gap), undefined);
+  state.conversation.id = 'B';
+  part.text = 'B';
+  const switched = send();
+  assert.equal(switched.type, 'state');
+  assert.deepEqual(receiver.receive(switched), state);
+  assert.equal(receiver.receive({ ...gap, revision: switched.revision + 1 }), undefined);
+  part.text += '!';
+  const final = send();
+  assert.deepEqual(receiver.receive(final), state);
+  assert.equal(receiver.receive(final), undefined);
+  assert.equal(new ViewChannel().frame(state)?.type, 'state');
+});
+
+test('view sync: send a small patch for preferences and a snapshot on reconnect or a missed update', async () => {
+  const { webview, last, dispose } = startHost();
+  const frames: any[] = [];
+  const post = webview.postMessage;
+  webview.postMessage = (m) => {
+    if (m.type === 'state' || m.type === 'stateDelta') frames.push(JSON.parse(JSON.stringify(m)));
+    return post(m);
+  };
+  try {
+    await webview.send({ type: 'ready' });
+    const initial = await until(last, 'first state');
+    assert.equal(frames[0].type, 'state');
+    await webview.send({ type: 'prefs', prefs: { ...initial.prefs, mode: 'team' } });
+    await until(() => last()?.prefs.mode === 'team', 'updated preferences');
+    assert.equal(frames.at(-1).type, 'stateDelta');
+    assert.ok(!JSON.stringify(frames.at(-1)).includes('"messages"'));
+    await webview.send({ type: 'syncState', revision: -1 });
+    assert.equal(frames.at(-1).type, 'state');
+    assert.equal(frames.at(-1).state.prefs.mode, 'team');
+    await webview.send({ type: 'ready' });
+    assert.equal(frames.at(-1).type, 'state');
+  } finally {
+    dispose();
+  }
+});
 
 test('extension host: chat, mentions, brainstorm, review, persistence', async () => {
   const { root, webview, last, dispose } = startHost();
