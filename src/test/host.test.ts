@@ -175,6 +175,65 @@ test('view sync: send a small patch for preferences and a snapshot on reconnect 
   }
 });
 
+test('saving: an interrupted write leaves the last complete file readable; retry replaces it without backups', async () => {
+  const storageUri = vscode.Uri.file(mkdtempSync(join(tmpdir(), 'harness-replace-')));
+  const context: any = { storageUri, workspaceState: vscode.memento() };
+  const store = new ConversationStore(context);
+  const chat = { ...newConversation(), title: 'original' };
+  chat.messages.push({ id: 'x', role: 'user', status: 'done', createdAt: 1, parts: [] });
+  await store.save(chat);
+  const write = vscode.workspace.fs.writeFile;
+  vscode.workspace.fs.writeFile = async (uri, data) => {
+    await write(uri, data.slice(0, 12));
+    throw new Error('ENOSPC');
+  };
+  try {
+    chat.title = 'replacement';
+    await store.save(chat);
+  } finally {
+    vscode.workspace.fs.writeFile = write;
+  }
+  assert.equal(store.saveStatus(chat.id), 'failed');
+  const fresh = new ConversationStore(context);
+  assert.equal((await fresh.load(chat.id))?.title, 'original');
+  assert.deepEqual(readdirSync(join(storageUri.fsPath, 'conversations')), [chat.id + '.json']);
+  await store.retry(chat);
+  assert.equal((await fresh.load(chat.id))?.title, 'replacement');
+  assert.deepEqual(readdirSync(join(storageUri.fsPath, 'conversations')), [chat.id + '.json']);
+});
+
+test('history: saving chat 101 keeps the oldest on disk; more reveals it and only explicit deletion removes it', async () => {
+  const { webview, last, dispose, context } = startHost();
+  try {
+    const store = new ConversationStore(context);
+    const oldest = newConversation();
+    for (let i = 0; i <= 100; i++) {
+      const chat = i ? newConversation() : oldest;
+      chat.updatedAt = i + 1;
+      chat.title = 'chat ' + i;
+      chat.messages.push({ id: 'x', role: 'user', status: 'done', createdAt: i + 1, parts: [] });
+      await store.save(chat, false);
+    }
+    assert.equal(store.list().length, 101);
+    assert.equal((await new ConversationStore(context).load(oldest.id))?.title, 'chat 0');
+    await webview.send({ type: 'ready' });
+    await until(() => last()?.moreHistory, 'first page');
+    assert.equal(last()!.history.length, 100);
+    assert.equal(last()!.history[0].title, 'chat 100');
+    await webview.send({ type: 'moreHistory' });
+    await until(() => last()?.history.length === 101, 'next page');
+    assert.ok(!last()!.moreHistory);
+    assert.equal(last()!.history.at(-1)!.id, oldest.id);
+    await webview.send({ type: 'openChat', id: oldest.id });
+    await until(() => last()?.conversation.id === oldest.id, 'open oldest');
+    await webview.send({ type: 'deleteChat', id: oldest.id });
+    await until(() => last()?.history.length === 100, 'deleted');
+    assert.equal(await store.load(oldest.id), undefined);
+  } finally {
+    dispose();
+  }
+});
+
 test('saving: retain the latest text, retry once and isolate unsaved chats from the disk index', async () => {
   const storageUri = vscode.Uri.file(mkdtempSync(join(tmpdir(), 'harness-save-')));
   const context: any = { storageUri, workspaceState: vscode.memento() };
@@ -187,7 +246,7 @@ test('saving: retain the latest text, retry once and isolate unsaved chats from 
   let failed = true;
   let attempts = 0;
   vscode.workspace.fs.writeFile = async (uri, data) => {
-    if (uri.fsPath.endsWith(a.id + '.json')) {
+    if (uri.fsPath.endsWith(a.id + '.json.tmp')) {
       attempts++;
       if (failed) throw new Error('ENOSPC');
     }
@@ -257,7 +316,7 @@ test('saving: retry targets the chat on screen and never resends the prompt', as
   const write = vscode.workspace.fs.writeFile;
   let blocked = true;
   vscode.workspace.fs.writeFile = async (uri, data) => {
-    if (blocked && uri.fsPath.startsWith(context.storageUri.fsPath) && uri.fsPath.endsWith('.json')) throw new Error('ENOSPC');
+    if (blocked && uri.fsPath.startsWith(context.storageUri.fsPath) && uri.fsPath.endsWith('.json.tmp')) throw new Error('ENOSPC');
     return write(uri, data);
   };
   try {

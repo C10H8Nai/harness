@@ -96,6 +96,7 @@ export function Header({ state, prefs, onPrefs }: Props) {
       {historyOpen && (
         <HistoryMenu
           items={history}
+          more={state.moreHistory}
           currentId={conversation.id}
           onClose={() => setHistoryOpen(false)}
         />
@@ -336,7 +337,7 @@ function Meter({ label, w }: { label: string; w?: LimitWindow | null }) {
   );
 }
 
-function HistoryMenu({ items, currentId, onClose }: { items: ViewState['history']; currentId: string; onClose: () => void }) {
+function HistoryMenu({ items, more, currentId, onClose }: { items: ViewState['history']; more?: boolean; currentId: string; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -381,6 +382,11 @@ function HistoryMenu({ items, currentId, onClose }: { items: ViewState['history'
           </button>
         </div>
       ))}
+      {more && (
+        <button className="history-item new history-more" onClick={() => post({ type: 'moreHistory' })}>
+          {s.header.moreHistory}
+        </button>
+      )}
     </div>
   );
 }

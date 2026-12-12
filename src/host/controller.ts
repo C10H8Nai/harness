@@ -873,6 +873,9 @@ export class Controller implements vscode.Disposable {
         return session.orch.nativeCommand(m.text, m.agent, m.name, m.args, lookup, m.prefs);
       }
       case 'prefs': return session.setPrefs(m.prefs);
+      case 'moreHistory':
+        session.historyPages++;
+        return this.scheduleEmit();
       case 'retrySave':
         if (m.id === session.orch.conversation.id) return this.store.retry(session.orch.conversation, session.kind === 'sidebar');
         return;
@@ -1084,6 +1087,9 @@ export class Controller implements vscode.Disposable {
   }
 
   private viewState(session: ChatSession, desktop = false): ViewState {
+    const entries = desktop ? this.store.history() : this.store.list();
+    const limit = 100 * (desktop ? session.historyPages : 1);
+    const history = entries.slice(0, limit);
     const busy = session.orch.busyAgents();
     const background = session.orch.backgroundRunning();
     const returned = session.orch.returned;
@@ -1093,7 +1099,8 @@ export class Controller implements vscode.Disposable {
       ...(returned.length && { returned }),
       conversation: session.orch.conversation,
       saveStatus: desktop ? this.store.saveStatus(session.orch.conversation.id) : undefined,
-      history: desktop ? this.store.history().map((e) => this.owner(e.id)?.orch.running ? { ...e, running: true } : e) : this.store.list(),
+      ...(desktop && entries.length > limit && { moreHistory: true }),
+      history: desktop ? history.map((e) => this.owner(e.id)?.orch.running ? { ...e, running: true } : e) : history,
       agents: AGENT_IDS.map((id) => ({
         id,
         label: agentName(id),

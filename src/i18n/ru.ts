@@ -91,6 +91,7 @@ export const ru: Strings = {
     history: 'История чатов',
     settings: 'Облик команды и настройки',
     addMember: 'Добавить участника',
+    moreHistory: 'Показать ещё',
     historyEmpty: 'Здесь появятся прошлые обсуждения',
     delete: 'Удалить',
   },

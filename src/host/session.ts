@@ -17,6 +17,7 @@ type Queued = SendRequest & { id: string; handoff?: (current: Prefs) => Promise<
 export class ChatSession {
   readonly orch: Orchestrator;
   readonly queue: Queued[] = [];
+  historyPages = 1;
   panel?: vscode.WebviewPanel;
   webview?: vscode.Webview;
   chatMissing = false;

@@ -93,6 +93,7 @@ export const en = {
     history: 'Chat history',
     settings: 'Team look and settings',
     addMember: 'Add a member',
+    moreHistory: 'Show more',
     historyEmpty: 'Past discussions will appear here',
     delete: 'Delete',
   },

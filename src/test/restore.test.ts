@@ -345,7 +345,7 @@ test('saving: a chat left while its write waits does not come back as the last c
   const write = gate();
   let writing = false;
   vscode.mock.fsGate = (op, p) => {
-    if (op !== 'write' || !p.endsWith(`${c.id}.json`)) return undefined;
+    if (op !== 'write' || !p.endsWith(`${c.id}.json.tmp`)) return undefined;
     writing = true;
     return write.held;
   };
@@ -374,7 +374,7 @@ test('closing: deactivate() waits for the write; disposing afterwards writes not
   const write = gate();
   let writes = 0;
   vscode.mock.fsGate = (op, p) => {
-    if (op !== 'write' || !p.endsWith(`${x.id}.json`)) return undefined;
+    if (op !== 'write' || !p.endsWith(`${x.id}.json.tmp`)) return undefined;
     writes++;
     return write.held;
   };
