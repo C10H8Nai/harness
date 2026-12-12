@@ -14,6 +14,7 @@ import { CodexAdapter, parseCodexModels, parseCodexRateLimits, parseCodexSkills,
 import { GeminiAdapter, acpConfig, agyError, outsideDirs, parseAgyModels } from '../core/agents/gemini';
 import { insideWorkspace, realPath, refuseAll } from '../core/acp/permission';
 import { runAcpTurn } from '../core/acp/run';
+import { OpenCodeTimers, openCodeForm, OpenCodeMembers } from '../core/agents/opencodeQuestions';
 import { OpenCodeAdapter, type OpenCodeMember } from '../core/agents/opencode';
 import { CodexQuestions } from '../core/agents/codexQuestions';
 import { resolveLocale, setLocale, t } from '../i18n';
@@ -2297,6 +2298,309 @@ test('CLI detectors: inventory, EOF, definitions and list commands for every bra
   assert.deepEqual(await pending, { error: t().addMember.cancel });
 });
 
+test('P01S15C04: only waiting for the user pauses both budgets; replies never give back the first 22s', (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const tick = (ms: number) => ctx.mock.timers.tick(ms);
+  for (const last of ['answer', 'cancel', 'stop', 'disconnect', 'idle']) {
+    const timeouts: string[] = [];
+    const clocks = new OpenCodeTimers(10, 30, (reason) => timeouts.push(reason), () => Date.now());
+    clocks.event();
+    tick(8000); clocks.event();
+    tick(8000); clocks.event();
+    tick(6000);
+    if (last !== 'idle') clocks.event();
+    clocks.hold('q0');
+    clocks.hold('q1');
+    const other = new OpenCodeTimers(10, 30, (why) => timeouts.push('peer ' + why), () => Date.now());
+    other.event();
+    tick(10000);
+    other.close();
+    clocks.hold('q0');
+    clocks.release('q0');
+    tick(50000);
+    assert.deepEqual(timeouts, ['peer idle']);
+    if (last === 'stop' || last === 'disconnect') {
+      clocks.close();
+      clocks.release('q1'); clocks.event(); tick(60000);
+      assert.equal(timeouts.length, 1);
+      continue;
+    }
+    clocks.release('q1');
+    tick(last === 'idle' ? 3999 : 7999);
+    assert.equal(timeouts.length, 1);
+    tick(1);
+    clocks.close();
+    assert.deepEqual(timeouts, ['peer idle', last === 'idle' ? 'idle' : 'max']);
+  }
+});
+
+test('P01S15C04: native form binds the active message, tool and session, preserving single and multi values', () => {
+  const options = [{ label: 'Ruby', value: 'R' }, { label: 'Blue', value: 'B' }];
+  const form = { sessionID: 'A', id: 'frm_1', metadata: { kind: 'question', tool: { messageID: 'm', id: 'c' } },
+    fields: [{ key: 'q0', type: 'string', title: 'Color', options, custom: false },
+      { key: 'q1', type: 'multiselect', title: 'All', options, custom: true }] };
+  const msg = { id: 'm', content: [{ id: 'c', type: 'tool', name: 'question', state: { status: 'running' } }] };
+  assert.equal(openCodeForm(form, 'B', msg), undefined);
+  assert.equal(openCodeForm(form, 'A', { ...msg, id: 'other' }), undefined);
+  assert.equal(openCodeForm(form, 'A', { ...msg, content: [{ ...msg.content[0], name: 'plugin_question' }] }), undefined);
+  assert.equal(openCodeForm({ ...form, fields: [{ ...form.fields[0], format: 'password' }] }, 'A', msg), undefined);
+  const { questions, answer } = openCodeForm(form, 'A', msg)!;
+  assert.equal(questions[0].allowOther, false);
+  assert.equal(questions[1].multiple, true);
+  assert.deepEqual(answer({ answers: { 0: { options: ['1'] }, 1: { options: ['0', '1'], text: 'green' } } }),
+    { answer: { q0: 'B', q1: ['R', 'B', 'green'] } });
+  assert.equal(answer({ cancel: true }), undefined);
+});
+
+test('P01S15C04: a private MCP receipt requires the exact active tool and arguments, not another plugin', async () => {
+  const calls: unknown[] = [];
+  const bridge = new OpenCodeMembers((name, args, send) => {
+    calls.push([name, args]);
+    send({ ok: true });
+    return (ok) => calls.push(ok);
+  });
+  const config = await bridge.listen() as any;
+  try {
+    const url = config.servers[bridge.name].url;
+    const resumed = new OpenCodeMembers(() => () => {});
+    try {
+      const next = await resumed.listen() as any;
+      assert.deepEqual(resumed.names, bridge.names);
+      assert.notEqual(new URL(next.servers[resumed.name].url).pathname, new URL(url).pathname);
+    } finally { resumed.close(); }
+    const rpc = (url: string, id: number, method: string, params = {}) => fetch(url, {
+      method: 'POST', body: JSON.stringify({ id, method, params, jsonrpc: '2.0' }),
+    });
+    assert.equal((await rpc(url + 'bad', 1, 'tools/list')).status, 405);
+    const input = { member: 'claude', question: 'Which?' };
+    const wait = rpc(url, 2, 'tools/call', { name: 'ask_member', arguments: input });
+    await rpc(url, 3, 'tools/list');
+    const tool = { id: 'c', name: bridge.names[0], state: { status: 'running', input } };
+    bridge.observe('m', { ...tool, name: 'other_ask_member' });
+    bridge.observe('m', { ...tool, state: { status: 'running', input: {} } });
+    assert.deepEqual(calls, []);
+    await eventually(() => { bridge.observe('m', tool); return !!calls.length; }, 'matched private tool');
+    assert.ok((await wait).ok);
+    bridge.observe('m', tool);
+    const receipt = { ...tool, state: { status: 'completed' } };
+    bridge.observe('elsewhere', receipt);
+    assert.deepEqual(calls, [['ask_member', input]]);
+    bridge.observe('m', receipt);
+    bridge.observe('m', receipt);
+    assert.deepEqual(calls, [['ask_member', input], true]);
+  } finally { bridge.close(); }
+});
+
+test('P01S15C04: private service keeps the original thread and exact allowlist; no silent replay or cross-page replies', async (ctx) => {
+  const holds = ctx.mock.method(OpenCodeTimers.prototype, 'hold');
+  const releases = ctx.mock.method(OpenCodeTimers.prototype, 'release');
+  const dir = mkdtempSync(join(tmpdir(), 'oc-forms-'));
+  ctx.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'cli');
+  writeFileSync(bin, `#!/usr/bin/env node
+const fs = require('node:fs'), http = require('node:http');
+const args = process.argv.slice(2), action = args[0], name = args[1];
+const log = x => fs.appendFileSync('trace', JSON.stringify(x)+'\\n');
+const mode = fs.readFileSync('mode','utf8');
+const cfg = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');
+log({action, name, cfg, home:process.env.OPENCODE_CONFIG_DIR, limited:process.env.OPENCODE_DISABLE_PROJECT_CONFIG});
+if (action === 'debug') return console.log(mode === 'no-list' ? '[]' : '[{"id":"maid"},{"id":"other"}]');
+if (action === 'session') return console.log('{}');
+if (action === 'run') return console.log(JSON.stringify({type:'text',part:{text:'plain'}}));
+if (action !== 'serve' || mode === 'legacy') process.exit(1);
+const id='ses_'+mode;
+let started=false, done=false, cancelled=false, permission=false;
+const server=http.createServer(async (req,res)=>{
+  let raw=''; for await (const chunk of req) raw+=chunk;
+  const body=raw?JSON.parse(raw):null;
+  if(!req.headers.authorization){res.writeHead(mode==='untrusted'?200:401).end();return}
+  const path=req.url.split('?')[0].slice(5);
+  const send=data=>res.end(JSON.stringify({data}));
+  const data={id,agent:'maid',model:{providerID:'lmstudio',id:'qwen'},location:{directory:mode==='wrong-dir'?'..':process.cwd()}};
+  if(path==='agent')return send([{id:'maid'},{id:'other'}]);
+  if(path==='mcp')return send([{name:Object.keys(cfg.mcp.servers)[0],status:{status:'connected'}}]);
+  if(path==='session'){log({title:body.title});return send(data)}
+  if(path==='session/'+id)return send(data);
+  if(!path.startsWith('session/'+id+'/'))return res.writeHead(404).end();
+  const url=path.slice(('session/'+id+'/').length);
+  if(url==='prompt'){
+    log({input:body.text,delivery:body.delivery});
+    if(cancelled) { cancelled=false; done=true; }
+    started=true;
+    return send({id:'input',sessionID:id,type:'user'});
+  }
+  if(url==='permission')return send(permission?[]:[{id:'ask',sessionID:id},{id:'foreign',sessionID:'another'}]);
+  if(url.startsWith('permission/')){
+    permission=true;
+    log({permission:url,decision:body.decision});
+    return res.writeHead(204).end();
+  }
+  if(url==='message'){
+    const msg={type:'assistant',id:'ask',time:{},content:[{type:'tool',name:'question',id:'c',state:{status:'running'}}]};
+    if(mode==='stop'||mode==='A') {
+      msg.time.streamed=1;
+      msg.content.unshift({type:'text',text:'Before tool'});
+    }
+    const end={type:'idle',outcome:cancelled?'interrupted':'succeeded'};
+    const input={type:'user',id:'input'};
+    const result={type:'assistant',id:'result',time:{completed:10},content:[{type:'text',text:'OK-'+mode}]};
+    if(cancelled)return send([end,input]);
+    if(done && mode==='A') { msg.time.completed=2; msg.content[1].state.status='completed'; return send([end,result,msg,input]); }
+    return send(done?[end,result,input]:[msg,input]);
+  }
+  if(url==='form' && started && mode==='drop') setTimeout(() => process.exit(3), 250);
+  if(url==='form')return send((!started && mode!=='stale')||done?[]:[{id:'frm_1',sessionID:id,
+    metadata:{kind:'question',tool:{messageID:'ask',id:'c'}},fields:[{key:'q0',type:'string',title:mode}]}]);
+  if(url.startsWith('form/')){
+    log({url,body,method:req.method});
+    if(mode==='lost')return process.exit(2);
+    cancelled=req.method==='DELETE';
+    done=!cancelled;
+    return res.writeHead(204).end();
+  }
+  res.writeHead(404).end();
+});
+server.listen(0,'127.0.0.1',()=>{
+  console.log('server password private');
+  console.log('server listening on http://127.0.0.1:'+server.address().port);
+});
+`);
+  chmodSync(bin, 0o755);
+  if (process.platform === 'win32') writeFileSync(bin + '.cmd', '@node "%~dp0cli" %*\r\n');
+  const start = (name: string, override: Partial<RunRequest> = {}) => {
+    const cwd = join(dir, name);
+    mkdirSync(cwd);
+    writeFileSync(join(cwd, 'mode'), name);
+    const ac = new AbortController();
+    ctx.after(() => ac.abort());
+    const trace = () => readFileSync(join(cwd, 'trace'), 'utf8').trim().split('\n').map((x) => JSON.parse(x));
+    const oc = new OpenCodeAdapter('maid', () => ({ path: bin, home: dir, cliAgents: { readonly: 'maid' }, maxSeconds: 12 }));
+    const inbox: RunInbox = {};
+    const cards: string[] = [], receipts: boolean[] = [];
+    let respond: (reply: QuestionReply) => boolean = () => false;
+    const result = oc.run({ prompt: 'test', cwd, sessionId: 'ses_' + name, model: 'lmstudio/qwen', autonomy: 'readonly',
+      inbox, memberTool: () => () => {}, askUser: (questions, send) => {
+        cards.push(questions[0].prompt);
+        if (['once', 'untrusted', 'wrong-dir', 'stale'].includes(name)) queueMicrotask(() => ac.abort());
+        respond = send;
+        return (ok) => receipts.push(ok);
+      }, ...override }, () => {}, ac.signal);
+    return { cards, receipts, result, trace, ac, inbox, reply: (v: QuestionReply) => respond(v) };
+  };
+  const a = start('A'), b = start('B');
+  await eventually(() => a.cards.length === 1 && b.cards.length === 1, 'two live cards');
+  assert.deepEqual(a.cards, ['A']);
+  assert.deepEqual(b.cards, ['B']);
+  assert.equal(holds.mock.callCount(), 2);
+  assert.equal(releases.mock.callCount(), 0);
+  assert.equal(await a.inbox.writeMember!('only A'), 'adopted');
+  assert.equal(a.inbox.write, undefined);
+  assert.ok(b.reply({ cancel: true }));
+  assert.equal((await b.result).text, 'OK-B');
+  assert.deepEqual(b.receipts, [true]);
+  assert.deepEqual(a.receipts, []);
+  assert.ok(a.reply({ answers: { 0: { options: [], text: 'green' } } }));
+  assert.equal((await a.result).text, 'Before tool\n\nOK-A');
+  assert.equal(releases.mock.callCount(), 2);
+  assert.deepEqual(a.trace().filter((x) => x.permission), [{ permission: 'permission/ask/reply', decision: 'reject' }]);
+  assert.deepEqual(a.receipts, [true]);
+  assert.deepEqual(a.cards, ['A']);
+  assert.deepEqual(a.trace().filter((x) => x.body).map((x) => x.body), [{ answer: { q0: 'green' } }]);
+  assert.equal(b.trace().filter((x) => x.method === 'DELETE').length, 1);
+  const sent = b.trace().filter((x) => x.input);
+  assert.equal(sent.length, 2);
+  assert.match(sent[1].input, /user cancelled the question/);
+  assert.deepEqual(a.trace().filter((x) => x.delivery).map((x) => x.delivery), ['steer', 'steer']);
+  assert.equal(a.inbox.writeMember, undefined);
+  const serve = a.trace().find((x) => x.action === 'serve');
+  assert.equal(serve.home, dir);
+  assert.equal(serve.limited, '1');
+  const cfg = serve.cfg, key = Object.keys(cfg.mcp.servers)[0];
+  assert.deepEqual(cfg.permissions.filter((x: any) => x.effect === 'allow' && x.action !== 'external_directory')
+    .map((x: any) => x.action), ['read', 'glob', 'grep', 'question', key + '_ask_member', key + '_reply_member']);
+  for (const agent of ['maid', 'other']) assert.deepEqual(cfg.agents[agent].permissions, cfg.permissions);
+  const lost = start('lost'), stopped = start('stop');
+  await eventually(() => lost.cards.length === 1 && stopped.cards.length === 1, 'stop and disconnect');
+  stopped.ac.abort();
+  const interrupted = await stopped.result;
+  assert.equal(interrupted.error, t().cli.stopped);
+  assert.equal(interrupted.text, 'Before tool');
+  assert.equal(stopped.reply({ cancel: true }), false);
+  assert.ok(lost.reply({ cancel: true }));
+  const failure = await lost.result;
+  assert.equal(failure.ok, false);
+  assert.equal(failure.sessionLost, false);
+  assert.deepEqual(lost.receipts, [false]);
+  assert.equal(lost.trace().filter((x) => x.input || x.action === 'run').length, 1);
+  const dropped = start('drop');
+  const disconnected = await dropped.result;
+  assert.equal(disconnected.ok, false);
+  assert.equal(disconnected.sessionLost, false);
+  assert.deepEqual(dropped.cards, ['drop']);
+  assert.deepEqual(dropped.receipts, [false]);
+  assert.equal(dropped.reply({ cancel: true }), false);
+  assert.equal(dropped.trace().filter((x) => x.input || x.action === 'run').length, 1);
+  const fresh = start('fresh', { sessionId: undefined, sessionTitle: 'Local chat' });
+  await eventually(() => fresh.cards.length === 1, 'new session');
+  assert.ok(fresh.reply({ answers: { 0: { options: [], text: 'blue' } } }));
+  assert.equal((await fresh.result).sessionId, 'ses_fresh');
+  assert.deepEqual(fresh.trace().filter((x) => x.title), [{ title: 'Local chat' }]);
+  assert.equal(a.trace().filter((x) => x.title).length, 0);
+  const legacy = start('legacy'), missing = start('no-list');
+  const plain = await legacy.result;
+  assert.equal(plain.text, 'plain');
+  assert.equal(plain.notice, t().question.opencodeUnavailable);
+  assert.deepEqual(legacy.cards, []);
+  assert.equal(await legacy.inbox.memberReady, false);
+  assert.equal((await missing.result).ok, false);
+  assert.deepEqual(missing.trace().map((x) => x.action), ['debug']);
+  for (const mode of ['untrusted', 'wrong-dir', 'stale']) {
+    const other = start(mode);
+    const outcome = await other.result;
+    assert.deepEqual(other.cards, []);
+    assert.equal(outcome.notice, t().question.opencodeUnavailable);
+    assert.equal(outcome.text, 'plain');
+    assert.equal(other.trace().filter((x) => x.input).length, 0);
+  }
+  const once = start('once', { ephemeral: true });
+  assert.equal((await once.result).text, 'plain');
+  assert.ok(!once.trace().some((x) => x.action === 'serve'));
+  assert.ok(!once.trace().find((x) => x.action === 'run').cfg.mcp);
+});
+
+test('P01S15C04: an OpenCode teammate can be woken or reached on its existing work without enabling general steering', async (ctx) => {
+  registerMembers([{ id: 'maid', label: 'Maid' }], mentionTaken);
+  ctx.after(() => registerMembers([]));
+  for (const busy of [true, false]) {
+    const { calls, conv, send, ask } = memberSession('readonly', true);
+    conv.sessions.maid = { id: 'maid-old', seen: 0 };
+    const run = send(busy ? '@claude @maid hello' : '@claude hello');
+    assert.equal(calls.length, busy ? 2 : 1);
+    const inbox = calls[1]?.req.inbox;
+    if (inbox) {
+      inbox.writeMember = inbox.write;
+      delete inbox.write;
+    }
+    const request = ask(0, 'maid');
+    assert.deepEqual(calls.map((call) => call.agent), ['claude', 'maid']);
+    assert.match(calls[0].req.prompt, /maid \(Maid\)/);
+    const maid = calls[1];
+    assert.equal(maid.req.sessionId, 'maid-old');
+    assert.equal(maid.req.autonomy, 'readonly');
+    assert.ok(maid.req.askUser);
+    if (busy) await eventually(() => maid.inputs.length === 1, 'direct question');
+    const question_id = conv.messages.find((m) => m.agent === 'claude')!.questions![0].id;
+    assert.ok((busy ? maid.inputs[0] : maid.req.prompt).includes(question_id));
+    maid.req.memberTool!('reply_member', { question_id, answer: 'one' }, () => true)(true);
+    assert.deepEqual(request.log[0].answer, ['one']);
+    request.ack(true);
+    maid.finish();
+    calls[0].finish();
+    await run;
+    assert.equal(calls.length, 2);
+  }
+});
+
 test('native commands: what counts as a command, and what each CLI lists (P01S16C01)', () => {
   assert.deepEqual(parseNativeCommand('@claude /compact'), { mention: 'claude', name: 'compact', args: '' });
   assert.deepEqual(parseNativeCommand('  @Codex /agents-echo say hi\nplease '), { mention: 'Codex', name: 'agents-echo', args: 'say hi\nplease' });
@@ -3856,7 +4160,7 @@ test('P01S15C03: loss, missed input, failed receipts, reload and stop never repl
   assert.equal(y.log.length, 1);
 });
 
-function memberSession(autonomy: Autonomy = 'readonly') {
+function memberSession(autonomy: Autonomy = 'readonly', local = false) {
   const calls: { agent: AgentId; req: RunRequest; finish(text?: string, error?: string): void; inputs: string[] }[] = [];
   const limits: Partial<Record<AgentId, AgentLimits>> = {};
   let concurrent = 0, peak = 0;
@@ -3877,9 +4181,10 @@ function memberSession(autonomy: Autonomy = 'readonly') {
     },
   });
   const adapters = { claude: adapter('claude'), codex: adapter('codex'), gemini: adapter('gemini') };
+  if (local) Object.assign(adapters, { maid: { ...adapter('maid'), interactiveQuestions: true } });
   const session = new ChatSession('panel', { mode: 'auto', profile: 'balanced', autonomy, autopilot: false }, {
     adapters, router: new Router(() => config, adapters, () => tmpdir()),
-    log: { info() {}, error() {} }, cwd: () => tmpdir(), available: () => ['claude', 'codex', 'gemini'], limits: () => limits,
+    log: { info() {}, error() {} }, cwd: () => tmpdir(), available: () => Object.keys(adapters) as AgentId[], limits: () => limits,
     onLimits() {}, onExhausted() {}, onRunEnd() {}, maxIterations: () => 1, maxHandoffs: () => 2,
   }, { save: async () => {}, setLast: async () => {} } as any, () => {}, () => {}, () => {});
   const send = (text: string, priority = false) => session.run({ type: 'send', text, prefs: session.prefs, priority });

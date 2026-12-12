@@ -259,6 +259,8 @@ export const en = {
       unconfirmed: 'Delivery unconfirmed.', unanswered: 'Finished without answering.', failed: 'Could not complete the request.',
       stopped: 'Question interrupted.',
     },
+    opencodeUnavailable: 'OpenCode cannot accept questions in this run.',
+    opencodeLost: 'The OpenCode question connection closed. Delivery is unconfirmed. Nothing was resent.',
     codexUnavailable: 'Codex questions are unavailable for this run.',
     codexInvalid: 'Invalid Codex question form. Check question IDs and option labels and values.',
     codexConfidential: 'Codex cannot accept this form. Confidential answers are not supported because tool results enter the conversation history.',

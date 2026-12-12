@@ -111,7 +111,7 @@ export class MemberQuestions {
       } catch { failure = 'failed'; }
       to = this.work.get(target);
     }
-    if (failure || !to || (busy && !to.inbox.write)) {
+    if (failure || !to || (busy && !to.inbox.writeMember && !to.inbox.write)) {
       ticket.waiting = req;
       return this.fail(ticket, failure ?? (to ? 'busy' : 'failed'));
     }
@@ -258,7 +258,7 @@ export class MemberQuestions {
     try {
       if (to.inbox.memberReady && !(await to.inbox.memberReady)) return done('unsupported');
       if (this.work.get(to.agent) !== to) return done('stopped');
-      const sent = to.inbox.write?.(input);
+      const sent = (to.inbox.writeMember ?? to.inbox.write)?.(input);
       if (sent) {
         const status = await sent;
         return done(status === 'adopted' || status === 'late' ? undefined : status === 'unconfirmed' ? status : 'missed');
