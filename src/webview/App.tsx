@@ -7,6 +7,7 @@ import { registerMembers } from '../core/roster';
 import { sameStopWork, stopWork, type AgentId, type ChatMessage, type Mode, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
+import { ViewReceiver } from '../viewSync';
 import { Composer, type ComposerHandle, type CommandLists } from './components/Composer';
 import { EmptyState } from './components/EmptyState';
 import { FollowupCard } from './components/FollowupCard';
@@ -60,8 +61,19 @@ export function App() {
   );
 
   useEffect(() => {
+    const receiver = new ViewReceiver();
+    let waiting = false;
+    const sync = () => {
+      if (!document.hidden) post({ type: 'syncState', revision: waiting ? -1 : receiver.revision });
+    };
     const onMessage = (e: MessageEvent<ToWebview>) => {
-      if (e.data?.type === 'state') setState(e.data.state);
+      if (e.data?.type === 'state' || e.data?.type === 'stateDelta') {
+        if (waiting && e.data.type === 'stateDelta') return;
+        const next = receiver.receive(e.data);
+        waiting = !next;
+        if (next) setState(next);
+        else sync();
+      }
       if (e.data?.type === 'turnStop') {
         const r = e.data;
         setChoosing((c) => (!c || r.ok ? null : { ...c, sent: false, note: r.reason }));
@@ -82,11 +94,13 @@ export function App() {
       }
     };
     window.addEventListener('message', onMessage);
+    document.addEventListener('visibilitychange', sync);
     const onFocus = () => post({ type: 'focus' });
     window.addEventListener('focus', onFocus);
     post({ type: 'ready' });
     return () => {
       window.removeEventListener('message', onMessage);
+      document.removeEventListener('visibilitychange', sync);
       window.removeEventListener('focus', onFocus);
     };
   }, []);

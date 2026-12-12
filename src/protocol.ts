@@ -1,9 +1,11 @@
 import type { LookChange, LookOwner } from './core/appearance';
-import type { AgentId, Autonomy, ComposerDraft, NativeCommand, Prefs, TurnStop, ViewState } from './core/types';
+import type { AgentId, Autonomy, ComposerDraft, NativeCommand, Prefs, TurnStop } from './core/types';
+import type { StateFrame } from './viewSync';
 
 /** Webview → extension host. */
 export type ToHost =
   | { type: 'ready' }
+  | { type: 'syncState'; revision: number }
   | { type: 'focus' }
   | { type: 'sidebarDraft'; draft: ComposerDraft }
   | { type: 'draftReceived' }
@@ -60,7 +62,7 @@ export type ToHost =
 
 /** Extension host → webview. */
 export type ToWebview =
-  | { type: 'state'; state: ViewState }
+  | StateFrame
   | { type: 'takeDraft' }
   /** The answer to `attach`, for the view that asked: paths to attach to the draft. */
   | { type: 'attached'; paths: string[] }

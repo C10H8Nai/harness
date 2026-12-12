@@ -39,6 +39,7 @@ import {
 import { extraMembers, isBuiltIn, memberKey, registerMembers, type MemberProblem } from '../core/roster';
 import { locale, resolveLocale, setLocale, t } from '../i18n';
 import type { ToHost, ToWebview } from '../protocol';
+import { ViewChannel } from './viewChannel';
 import { LookStore } from './looks';
 import { quickInputUi, runAddMember, saveCliAgent, savedPaths, saveMember, type WizardUi } from './addMember';
 import { BRIDGE_BRANDS, bridgeDraft, descriptorDir, guideUri, onboardingText } from './cliBridges';
@@ -421,6 +422,15 @@ export class Controller implements vscode.Disposable {
     webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist'), this.avatarDir] };
     const sub = webview.onDidReceiveMessage((m: ToHost) => {
       const session = owner();
+      if (m.type === 'ready') this.channel(webview).reset();
+      if (m.type === 'syncState') {
+        const channel = this.channel(webview);
+        if (!channel.matches(m.revision)) {
+          channel.reset();
+          this.emit(session);
+        }
+        return;
+      }
       if (m.type !== 'ready' && session === this.sidebar) this.sidebarTouched = true;
       const action = m.type === 'attach' ? this.attachFiles(webview, m)
         : m.type === 'preview' ? this.previews(webview, m.paths) : this.handle(session, m);
@@ -1008,10 +1018,26 @@ export class Controller implements vscode.Disposable {
     this.telegram.notify();
   }
 
+  private readonly channels = new WeakMap<vscode.Webview, ViewChannel>();
+
+  private channel(webview: vscode.Webview): ViewChannel {
+    let channel = this.channels.get(webview);
+    if (!channel) this.channels.set(webview, (channel = new ViewChannel()));
+    return channel;
+  }
+
+  private postState(webview: vscode.Webview, state: ViewState): void {
+    const channel = this.channel(webview);
+    const frame = channel.frame(state);
+    if (!frame) return;
+    // Hidden views can refuse a post. The next update or visibility check will send a fresh snapshot.
+    void webview.postMessage(frame).then((sent) => { if (!sent) channel.reset(); }, () => channel.reset());
+  }
+
   private emit(session: ChatSession): void {
     const title = this.tabTitle(session);
     if (session.panel && session.panel.title !== title) session.panel.title = title;
-    if (session.webview) void session.webview.postMessage({ type: 'state', state: { ...this.viewState(session), looks: this.lookViews(session.webview) } } satisfies ToWebview);
+    if (session.webview) this.postState(session.webview, { ...this.viewState(session), looks: this.lookViews(session.webview) });
   }
 
   /**
