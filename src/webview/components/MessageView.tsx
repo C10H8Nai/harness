@@ -17,6 +17,7 @@ import { t } from '../../i18n';
 import { AGENT_SHORT, cx, formatDuration, formatTokens, isFileTool, toolIcon } from '../util';
 import { post } from '../vscode';
 import { Markdown } from './Markdown';
+import { QuestionForm } from './QuestionForm';
 
 const TEAM_STATUS_ICONS: Record<TeamStatus['status'], string> = {
   done: 'pass-filled',
@@ -67,6 +68,7 @@ function UserMessage({ message }: { message: ChatMessage }) {
 function AgentMessage({ message: m, busy, canReview, outOfQuota }: Props) {
   const agent = m.agent;
   const live = m.status === 'streaming' || m.status === 'routing';
+  const asking = m.questions?.some((q) => q.status === 'waiting' || q.status === 'sending');
   const raw = messageText(m);
   // Plans and checks end with machine-readable blocks for the orchestrator; hide them while they stream too.
   const isPlan = m.kind === 'plan' || m.kind === 'report';
@@ -94,9 +96,10 @@ function AgentMessage({ message: m, busy, canReview, outOfQuota }: Props) {
         {m.route && (m.route.via === 'llm' || m.route.via === 'heuristic') && <RouteReason route={m.route} />}
 
         <div className={cx('msg-content', collapsible && !expanded && 'collapsed')}>
-          <Parts parts={parts} live={live} />
+          <Parts parts={parts} live={live && !asking} />
         </div>
-        {isPlan && live && raw.includes('```team-') && (
+        {m.questions?.map((card) => <QuestionForm key={card.id} card={card} />)}
+        {isPlan && live && !asking && raw.includes('```team-') && (
           <div className="thinking">
             {raw.includes('```team-plan') ? s.assigning : s.summing}
             <span className="dots" />
@@ -116,7 +119,7 @@ function AgentMessage({ message: m, busy, canReview, outOfQuota }: Props) {
           </button>
         )}
 
-        {m.status === 'streaming' && !text && !m.parts.some((p) => p.type === 'tool' && p.status === 'running') && (
+        {m.status === 'streaming' && !asking && !text && !m.parts.some((p) => p.type === 'tool' && p.status === 'running') && (
           <div className="thinking">
             {s.thinking}<span className="dots" />
           </div>

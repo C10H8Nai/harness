@@ -1,7 +1,7 @@
 // Extension host end-to-end: activation → webview → chat flows, with `vscode` mocked and
 // fake CLIs replaying recorded streams (no quota spent).
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -434,6 +434,83 @@ test('models: the CEO pins a model per agent; every run of that agent uses it', 
     const answer = s.conversation.messages.find((m) => m.agent === 'gemini')!;
     assert.equal(answer.route?.tier, 'critical');
     assert.equal(answer.route?.model, 'gemini-3.8-flash-high');
+  } finally {
+    dispose();
+  }
+});
+
+test('P01S15: a queued message never answers a card, original work resumes once and stop invalidates', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-ask-'));
+  const bin = join(dir, 'cli');
+  const log = join(dir, 'events');
+  writeFileSync(bin, `#!/usr/bin/env node
+if (process.argv.includes('--version')) { console.log('2.1.345'); process.exit(); }
+if (process.argv.includes('/usage') || process.argv.includes('--no-session-persistence')) process.exit();
+const record = text => require('node:fs').appendFileSync(__dirname + '/events', text + '\\n');
+const out = x => console.log(JSON.stringify(x));
+if (!process.argv.includes('--permission-prompt-tool')) {
+  process.stdin.once('data', () => {
+    record('plain');
+    out({ type: 'result', subtype: 'success', result: 'No card' });
+    process.stdin.destroy();
+  });
+  return;
+}
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const ev = JSON.parse(line);
+  if (ev.type === 'user') {
+    if (!process.argv.includes('--permission-prompt-tool') || !process.argv.includes('--mcp-config')) process.exit(3);
+    record('run');
+    out({ type: 'assistant', message: { content: [{ type: 'text', text: 'Ready?' }] } });
+    out({ type: 'control_request', request_id: 'q', request: {
+      subtype: 'can_use_tool', tool_name: 'AskUserQuestion', tool_use_id: 't',
+      input: { questions: [{ question: 'Which?', options: [{ label: 'Unit' }, { label: 'Full' }] }] }
+    } });
+  } else if (ev.type === 'control_response') {
+    record(ev.response.response.updatedInput.answers['Which?']);
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't' }] } });
+    out({ type: 'result', subtype: 'success', result: 'Done' });
+  }
+});
+`, { mode: 0o755 });
+  if (process.platform === 'win32') writeFileSync(bin + '.cmd', '@node "%~dp0\\cli" %*\r\n');
+  const { webview, last, dispose, context } = startHost({ 'harness.agents.claude.path': bin });
+  // Exercise the same inbound path as Telegram without starting a bot.
+  const phone = context.subscriptions.find((d: any) => d.telegram?.host)?.telegram.host;
+  assert.ok(phone);
+  const runs = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [];
+  const card = () => last()?.conversation.messages.at(-1)?.questions?.[0];
+  const send = (text: string) => webview.send({ type: 'send', text, prefs: last()!.prefs });
+  try {
+    webview.send({ type: 'ready' });
+    await until(() => last()?.agents.every((a) => a.installed), 'agents');
+    void send('@claude test');
+    const first = await until(card, 'question');
+    assert.equal(first.status, 'waiting');
+    await send('Unit');
+    await until(() => last()?.queue[0] === 'Unit', 'queued');
+    assert.equal(card()?.status, 'waiting');
+    assert.deepEqual(runs(), ['run']);
+    await webview.send({ type: 'unqueue', index: 0 });
+    await until(() => last()?.queue.length === 0, 'withdrawn');
+    const reply = { type: 'answerQuestion', cardId: first.id, reply: { answers: { 0: { options: ['0'] } } } };
+    await phone.post({ ...reply, reply: { answers: { 0: { options: ['1'] } } } });
+    await webview.send(reply);
+    await webview.send(reply);
+    await until(() => !last()?.running && card()?.status === 'answered', 'answer');
+    assert.deepEqual(runs(), ['run', 'Unit']);
+    assert.equal(last()!.conversation.messages.filter((m) => m.role === 'user').length, 1);
+    void send('@claude again');
+    await until(() => card()?.status === 'waiting', 'next card');
+    await webview.send(reply);
+    await webview.send({ type: 'stop' });
+    await until(() => !last()?.running && card()?.status === 'interrupted', 'stop');
+    assert.deepEqual(runs(), ['run', 'Unit', 'run']);
+    void phone.post({ type: 'send', text: '@claude mobile', prefs: last()!.prefs });
+    await until(() => runs().length === 4, 'mobile run');
+    assert.equal(runs()[3], 'plain');
+    await until(() => !last()?.running && last()?.conversation.messages.at(-1)?.status === 'done', 'mobile completed');
+    assert.equal(card(), undefined);
   } finally {
     dispose();
   }

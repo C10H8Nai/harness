@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { exhaustedUntil } from '../core/quota';
-import { AGENT_LABELS, type Mode, type Prefs, type ViewState } from '../core/types';
+import { AGENT_LABELS, waitingForUser, type Mode, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
 import { Composer, type ComposerHandle } from './components/Composer';
@@ -120,6 +120,9 @@ export function App() {
         <button className="scroll-down" onClick={scrollDown} title={t().scrollDown}>
           <i className="codicon codicon-arrow-down" />
         </button>
+      )}
+      {state.queue.length > 0 && waitingForUser(state.conversation) && (
+        <div className="question-queued" role="status">{t().question.queued}</div>
       )}
       {state.trusted ? (
         <Composer ref={composer} prefs={prefs} onPrefs={updatePrefs} agents={state.agents} running={state.running} queue={state.queue} />
