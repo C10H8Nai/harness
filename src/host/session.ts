@@ -12,7 +12,7 @@ type RunRequest = Extract<ToHost, { type: 'send' | 'stop' | 'review' | 'fix' | '
 export type SharedDeps = Omit<OrchestratorDeps, 'onChange' | 'onRunStart' | 'onSettled' | 'onCheckpoint' | 'hasQueued'>;
 type SendRequest = Extract<RunRequest, { type: 'send' }>;
 /** A queued message, with an ID of its own for the view to act on. Those sent ahead never wait here (P01S04 D6). */
-type Queued = SendRequest & { id: string };
+type Queued = SendRequest & { id: string; handoff?: (current: Prefs) => Promise<void> };
 
 export class ChatSession {
   readonly orch: Orchestrator;
@@ -52,7 +52,11 @@ export class ChatSession {
       onSettled: (conv) => this.settled(conv),
       // Mid-run saves (P01S13): a chat left for another tab's history is saved without becoming the last one opened.
       onCheckpoint: (conv) => void store.save(conv, this.kind === 'sidebar' && conv === this.orch.conversation),
-      hasQueued: () => this.queue.length > 0,
+      hasQueued: () => this.queue.some((item) => !item.handoff),
+      enqueueHandoff: (text, handoff) => {
+        this.queue.push({ type: 'send', id: randomUUID(), text, prefs: this.prefs, handoff });
+        this.changed();
+      },
       fromPhone: () => this.fromPhone,
       // The text waits in the chat until the view has it: saved now, a reload before that still finds it.
       onReturned: (conv) => {
@@ -79,7 +83,8 @@ export class ChatSession {
         const sent = m.phone ? { ...m, prefs: withoutRoles(m.prefs) } : m;
         if (this.orch.running && sent.priority) return this.sendAhead(sent.text, sent.prefs);
         if (this.orch.running) {
-          this.queue.push({ ...sent, id: randomUUID(), ...(phone && { phone }) });
+          const first = this.queue.findIndex((item) => item.handoff);
+          this.queue.splice(first < 0 ? this.queue.length : first, 0, { ...sent, id: randomUUID(), ...(phone && { phone }) });
           return this.changed();
         }
         this.begin(phone);
@@ -95,7 +100,7 @@ export class ChatSession {
           return;
         }
         this.queue.length = 0;
-        return this.orch.stop();
+        return phone ? this.orch.stop() : this.orch.halt();
       }
       case 'unqueue': {
         // Taken back (P01S04 D9): its text goes to the input like a message sent ahead (D7 b). By ID, since the queue
@@ -103,13 +108,13 @@ export class ChatSession {
         const item = this.queue.find((q) => q.id === m.id);
         if (!item) return;
         this.queue.splice(this.queue.indexOf(item), 1);
-        this.orch.giveBackQueued(item.id, item.text);
+        if (!item.handoff) this.orch.giveBackQueued(item.id, item.text);
         return this.changed();
       }
       case 'sendQueued': {
-        // Gone from the queue meanwhile: nothing to do.
+        // Only the user can send their own text ahead.
         const item = this.queue.find((q) => q.id === m.id);
-        if (!item) return;
+        if (!item || item.handoff) return;
         this.queue.splice(this.queue.indexOf(item), 1);
         if (!this.orch.running) {
           this.begin(!!item.phone);
@@ -220,7 +225,8 @@ export class ChatSession {
     if (this.orch.running || this.orch.holding || !next) return;
     this.queue.shift();
     this.begin(!!next.phone);
-    void this.orch.send(next.text, next.prefs);
+    if (next.handoff) void next.handoff(this.prefs);
+    else void this.orch.send(next.text, next.prefs);
   }
 
   /** The view put these taken-back texts into its input (P01S04 D7 b). */

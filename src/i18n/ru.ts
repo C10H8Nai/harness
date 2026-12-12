@@ -176,6 +176,7 @@ export const ru: Strings = {
     },
     mentionAll: 'Все',
     mentionAllHint: 'брейншторм всей командой',
+    cancelHandoff: 'Отменить передачу',
     unqueue: 'Вернуть в поле ввода',
     detach: 'Убрать вложение',
     autoPlaceholder: (mentions) => `Задача для команды. ${mentions.join(', ')} — обратиться напрямую`,

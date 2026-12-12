@@ -464,3 +464,64 @@ test('priority (D9): the close button takes a queued message back to the input, 
   await until(() => !a.orch.running && !a.queue.length, 'done');
   assert.deepEqual(t.worked(), ['claude', 'codex'], 'Y never ran');
 });
+
+test('handoffs: a side answer delays the handoff visibly; later user messages go first, without escalating access', async () => {
+  const t = team({ replies: { codex: () => 'Done. @claude review the patch.' } });
+  const a = t.chat();
+  const finish = t.hold('codex');
+  void send(a, '@codex implement');
+  await until(() => t.worked().length === 1, 'working');
+  const answer = t.hold('claude');
+  void send(a, '@claude quick question', true);
+  await until(() => t.worked().length === 2, 'aside');
+  finish();
+  await until(() => !!a.queue[0]?.handoff, 'visible handoff');
+  assert.match(a.queue[0].text, /Claude.*Codex/i);
+  a.setPrefs({ ...a.prefs, autonomy: 'readonly' });
+  await send(a, '@gemini first');
+  await send(a, '@gemini second');
+  assert.deepEqual(texts(a).slice(0, 2), ['@gemini first', '@gemini second']);
+  answer();
+  await until(() => !a.orch.running && !a.queue.length, 'drained');
+  assert.deepEqual(t.worked(), ['codex', 'claude', 'gemini', 'gemini', 'claude']);
+  assert.equal(t.runs.at(-1)!.autonomy, 'readonly');
+  assert.match(t.runs.at(-1)!.prompt, /review the patch/);
+  assert.deepEqual(t.overlaps, []);
+});
+
+test('handoffs: while a user message runs, cancel one recipient without promoting it or returning synthetic text', async () => {
+  const t = team({ replies: { codex: () => 'Done. @claude @gemini review it.' } });
+  const a = t.chat();
+  const finish = t.hold('codex');
+  void send(a, '@codex implement');
+  await until(() => t.worked().length === 1, 'working');
+  const answer = t.hold('claude');
+  await send(a, '@claude my message');
+  finish();
+  await until(() => a.queue.length === 2 && t.worked().length === 2, 'queued behind user');
+  const item = a.queue.find((q) => /Claude/i.test(q.text))!;
+  await a.run({ type: 'sendQueued', id: item.id });
+  assert.equal(a.queue.length, 2);
+  await a.run({ type: 'unqueue', id: item.id });
+  assert.equal(a.queue.length, 1);
+  assert.deepEqual(a.orch.returned, []);
+  answer();
+  await until(() => !a.orch.running && !a.queue.length, 'drained');
+  assert.deepEqual(t.worked(), ['codex', 'claude', 'gemini']);
+});
+
+test('handoffs: stopping on the desktop prevents a finished member relaying; a phone stop keeps its behavior', async () => {
+  for (const phone of [false, true]) {
+    const t = team({ replies: { codex: () => 'Done. @gemini review it.' } });
+    const a = t.chat();
+    t.hold('claude');
+    const work = send(a, '@codex @claude implement');
+    await until(() => a.orch.conversation.messages.some((m) => m.agent === 'codex' && m.status === 'done') && t.worked().includes('claude'), 'one done');
+    await a.run({ type: 'stop' }, phone);
+    await work;
+    assert.equal(t.worked().includes('gemini'), phone);
+    assert.equal(a.queue.length, 0);
+    await send(a, '@codex try again');
+    assert.equal(t.worked().at(-1), 'gemini');
+  }
+});

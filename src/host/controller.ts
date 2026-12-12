@@ -1111,7 +1111,7 @@ export class Controller implements vscode.Disposable {
         commands: !!this.adapters[id]?.listCommands,
       })),
       running: session.orch.running,
-      queue: session.queue.map((q) => ({ id: q.id, text: q.text })),
+      queue: session.queue.filter((q) => desktop || !q.handoff).map((q) => ({ id: q.id, text: q.text, ...(q.handoff && { handoff: true }) })),
       prefs: session.prefs,
       workspace: vscode.workspace.workspaceFolders?.[0]?.name,
       trusted: vscode.workspace.isTrusted,
