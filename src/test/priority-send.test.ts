@@ -11,6 +11,28 @@ import { notices, PREFS, send, team, texts, tick } from './stand-in-team';
 
 process.env.CODEX_HOME = mkdtempSync(join(tmpdir(), 'harness-priority-'));
 
+test('mentions: dispatch only to the requested panel member and preserve the private chat queue', async () => {
+  const t = team({ replies: { codex: () => 'See src/@team/ui and https://example.org/?to=@claude.' } });
+  const chat = t.chat();
+  const request = '請@codex看一下 node_modules/@team/ui/index.ts 和 `@gemini`';
+  const release = t.hold('codex');
+  const first = send(chat, request);
+  await until(() => t.worked().length > 0, 'first dispatch');
+  try {
+    assert.deepEqual(t.worked(), ['codex']);
+    assert.ok(t.runs[0].prompt.includes(request), 'send the unchanged request');
+    assert.deepEqual(await chat.orch.recipients(request, PREFS), { to: ['codex'], one: true });
+    await chat.run({ type: 'send', text: '@claude `@gemini`', prefs: PREFS, phone: true }, true);
+  } finally {
+    release();
+    await first;
+  }
+  await until(() => !chat.orch.running && chat.queue.length === 0, 'phone request finished');
+  assert.deepEqual(t.worked(), ['codex', 'claude', 'gemini']);
+  await send(chat, request);
+  assert.deepEqual(t.worked(), ['codex', 'claude', 'gemini', 'codex']);
+});
+
 test('priority: Enter queues at the end; sent ahead, an idle member answers now, read-only, beside the running work', async () => {
   const task = (p: string) => p.split('---').at(-1)!;
   const t = team({
