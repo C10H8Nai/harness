@@ -1,0 +1,71 @@
+import { validMembers, withValidMembers } from './members';
+import { AGENT_IDS, type Prefs } from './types';
+
+/**
+ * What a chat webview remembers about itself in its VS Code state, next to the draft. VS Code hands it back when it
+ * restores the editor panel after a window reload.
+ * - `conversationId`: the chat on screen. A chat is saved once its first run starts, and the view may hear of that a
+ *   moment later, so the id is kept even while the chat looks empty.
+ * - `newChat`: the screen showed a chat with no messages yet. If that chat was never saved, a reload brings back an
+ *   empty chat, not the last one.
+ */
+export interface PanelMemory {
+  conversationId?: string;
+  newChat?: boolean;
+  prefs?: Prefs;
+}
+
+/** The webview's memory for the chat it shows now. Both keys are always set, so a stale one never lingers. */
+export function panelMemory(conversationId: string, hasMessages: boolean, prefs?: Prefs): PanelMemory {
+  return { conversationId, newChat: !hasMessages, ...(prefs && { prefs }) };
+}
+
+/**
+ * The memory VS Code passed back: anything else in the state (the draft…) is ignored, malformed values too. A malformed
+ * pick of agents only drops that pick: the chat keeps its other prefs and works with everyone.
+ */
+export function readPanelMemory(state: unknown): PanelMemory {
+  if (!state || typeof state !== 'object') return {};
+  const { conversationId, newChat, prefs: saved } = state as Record<string, unknown>;
+  const prefs = saved && typeof saved === 'object' ? withValidMembers(saved as Partial<Prefs>) : saved;
+  return {
+    ...(typeof conversationId === 'string' && conversationId ? { conversationId } : {}),
+    ...(validPrefs(prefs) && { prefs }),
+    ...(newChat === true ? { newChat: true } : {}),
+  };
+}
+
+function validPrefs(value: unknown): value is Prefs {
+  if (!value || typeof value !== 'object') return false;
+  const p = value as Partial<Prefs>;
+  return (p.mode === 'auto' || p.mode === 'team' || p.mode === 'brainstorm')
+    && (p.profile === 'eco' || p.profile === 'balanced' || p.profile === 'max')
+    && (p.autonomy === 'readonly' || p.autonomy === 'auto' || p.autonomy === 'full')
+    && typeof p.autopilot === 'boolean'
+    && (p.models === undefined || (p.models !== null && typeof p.models === 'object' && !Array.isArray(p.models)
+      && Object.entries(p.models).every(([id, model]) => AGENT_IDS.some((agent) => agent === id) && typeof model === 'string')))
+    && (p.agents === undefined || validMembers(p.agents));
+}
+
+export function acceptDraft(current: string, incoming?: string): string {
+  return current || incoming || '';
+}
+
+/**
+ * Text taken back from the chat (P01S04 D7 b) goes after the draft as a paragraph of its own: into an empty input as
+ * it is, otherwise after a blank line. It never replaces what is there.
+ */
+export function appendDraft(current: string, text: string): string {
+  const kept = current.trimEnd();
+  return kept ? `${kept}\n\n${text}` : text;
+}
+
+/**
+ * The note under the input after a restore that couldn't find the panel's chat. It belongs to the draft written for
+ * that chat, so the view keeps it next to the draft (`kept`) once the host has said so (`fromHost`): another reload,
+ * a new chat or another chat picked elsewhere leave it alone. Once that draft is sent or cleared it is gone for good,
+ * also for whatever is written next.
+ */
+export function chatMissingNote(kept: boolean, fromHost: boolean | undefined, draft: string): boolean {
+  return draft.trim().length > 0 && (kept || !!fromHost);
+}

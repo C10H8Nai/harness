@@ -74,10 +74,14 @@ function AgentPill({ agent, pinned, onPin }: { agent: AgentView; pinned?: string
   const [open, setOpen] = useState(false);
   const off = !agent.installed || !agent.enabled;
   const { agents: a, limits } = t();
-  const status = !agent.installed ? a.notInstalled : !agent.enabled ? a.disabled : agent.busy ? a.working : a.ready;
+  // Left out of this chat: the card says so, its model and quota menu still work.
+  const left = !off && agent.excluded;
+  const status = !agent.installed ? a.notInstalled : !agent.enabled ? a.disabled : agent.busy ? a.working : left ? a.notInChat : a.ready;
   const until = exhaustedUntil(agent.limits);
+  const background = agent.background ? t().message.backgroundRunning(agent.background) : '';
   const tooltip = [
     `${agent.label}${agent.version ? ` ${agent.version}` : ''} — ${status}`,
+    background,
     !agent.installed && agent.error ? agent.error : '',
     until ? `${a.outOfQuota} (${formatReset(until)}): ${agent.limits?.exhausted?.message}` : '',
     agent.installed ? limitsTooltip(agent.limits) : '',
@@ -88,7 +92,7 @@ function AgentPill({ agent, pinned, onPin }: { agent: AgentView; pinned?: string
     .join('\n');
 
   return (
-    <div className={cx('agent-card', `agent-${agent.id}`, off && 'off', agent.busy && 'busy', !!until && 'out', open && 'open')}>
+    <div className={cx('agent-card', `agent-${agent.id}`, off && 'off', left && 'excluded', agent.busy && 'busy', !!until && 'out', open && 'open')}>
       <div
         className="agent-card-face"
         title={open ? undefined : tooltip}
@@ -101,6 +105,10 @@ function AgentPill({ agent, pinned, onPin }: { agent: AgentView; pinned?: string
         </div>
         {off ? (
           <div className="agent-card-status">{status}</div>
+        ) : left && !agent.busy ? (
+          <div className="agent-card-status">
+            <i className="codicon codicon-circle-slash" /> {status}
+          </div>
         ) : until ? (
           <div className="agent-card-status quota">
             <i className="codicon codicon-error" /> {a.outOfQuota}
@@ -111,6 +119,8 @@ function AgentPill({ agent, pinned, onPin }: { agent: AgentView; pinned?: string
             <Meter label={limits.meterWeek} w={agent.limits?.weekly} />
           </div>
         )}
+        {/* Its runs' background tasks still going in this chat (P01S14): the agent isn't idle. */}
+        {!off && background && <div className="agent-card-status bg-count">{background}</div>}
       </div>
       {open && <AgentMenu agent={agent} pinned={pinned} until={until} onPin={onPin} onClose={() => setOpen(false)} />}
     </div>

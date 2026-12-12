@@ -74,6 +74,55 @@ export interface RunRequest {
   jsonSchema?: object;
   /** One-shot call: no tools, no saved session (router, synthesis). */
   ephemeral?: boolean;
+  /** Takes messages for the turn in progress (P01S04C03); an adapter that can't leaves it alone. */
+  inbox?: RunInbox;
+}
+
+/**
+ * Messages written into a run while it works (P01S04C03). The adapter sets `write` once its CLI can take them and
+ * clears it when the run ends: `adopted` when the CLI took the message into this turn, `missed` when the turn ended
+ * first (resolved only once the process is gone, so nothing of it still runs). `late`: the turn ended first, but the
+ * process went on (background tasks) and read the message in a later turn of the same run (P01S14): read once, so not
+ * sent again, yet not part of the turn it was written into. `taken` runs the moment the CLI takes the message in,
+ * before any event read after it (P01S04C06), `late` telling which of the two: the promise settles only after the rest
+ * of that read.
+ */
+export interface RunInbox {
+  write?: (text: string, taken?: (late: boolean) => void) => Promise<'adopted' | 'late' | 'missed'>;
+  /**
+   * Ends the turn in progress but not the run (P01S14C02): the CLI stops what it is doing in the foreground, its
+   * background tasks go on and wake it with how they ended. Set while the turn can still be stopped this way.
+   */
+  interrupt?: () => Promise<TurnStop>;
+}
+
+/** How "Stop this turn only" went (P01S14C02): `reason` says why the turn may still be going. */
+export type TurnStop = { ok: true } | { ok: false; reason: string };
+
+/**
+ * What Stop acts on (P01S14C02): every run in progress and the background tasks they left running. `turn`: one of the
+ * runs with such tasks is in a turn of its own, which "Stop this turn only" can end without them.
+ */
+export interface StopWork {
+  runs: string[];
+  tasks: string[];
+  turn: boolean;
+}
+
+export function stopWork(messages: ChatMessage[]): StopWork {
+  const live = messages.filter((m) => m.status === 'streaming' || m.status === 'routing');
+  const tasks = (m: ChatMessage) => (m.background ?? []).filter((x) => x.status === 'running').map((x) => x.id);
+  return {
+    runs: live.map((m) => m.id),
+    tasks: live.flatMap(tasks),
+    turn: live.some((m) => m.status === 'streaming' && !m.turnEnded && tasks(m).length > 0),
+  };
+}
+
+/** The same runs and tasks: a choice made for one applies to the other. */
+export function sameStopWork(a: Pick<StopWork, 'runs' | 'tasks'>, b: Pick<StopWork, 'runs' | 'tasks'>): boolean {
+  const same = (x: string[], y: string[]) => x.length === y.length && x.every((id) => y.includes(id));
+  return same(a.runs, b.runs) && same(a.tasks, b.tasks);
 }
 
 /** Normalised stream events emitted by every adapter. */
@@ -83,7 +132,15 @@ export type AgentEvent =
   /** `newBlock`: this text starts a new paragraph/turn, not a continuation. */
   | { kind: 'text'; delta: string; newBlock?: boolean }
   | { kind: 'tool'; id: string; name: string; detail?: string }
-  | { kind: 'tool_done'; id: string; ok: boolean }
+  /** `stopped`: it ended because the CEO stopped the turn (P01S14C02), not because it failed. */
+  | { kind: 'tool_done'; id: string; ok: boolean; stopped?: boolean }
+  /**
+   * What the CLI said about a background task (P01S14): fields it didn't give are left out. `startedAt` only when the
+   * CLI gave the time.
+   */
+  | { kind: 'background'; id: string; description?: string; startedAt?: number; status?: BackgroundTask['status']; toolId?: string }
+  /** The agent's turn ended (`ended`), or a new one began in the same process, e.g. woken by a background task (P01S14). */
+  | { kind: 'turn'; ended: boolean }
   | { kind: 'usage'; usage: Usage }
   | { kind: 'limits'; limits: AgentLimits }
   | { kind: 'error'; message: string };
@@ -100,6 +157,8 @@ export interface RunOutcome {
    * which a CLI's other "not found" errors (a plugin, a model) can fool.
    */
   sessionLost?: boolean;
+  /** The CEO stopped the turn (P01S14C02) and nothing answered after it: stopped, not failed. */
+  stopped?: boolean;
 }
 
 export interface AgentStatus {
@@ -129,7 +188,23 @@ export interface ToolPart {
   id: string;
   name: string;
   detail?: string;
-  status: 'running' | 'ok' | 'error';
+  /** `stopped`: cut off by Stop, a stopped turn or a reload, which isn't a failure (P01S14C02). */
+  status: 'running' | 'ok' | 'error' | 'stopped';
+  /** When the tool started and ended (P01S14): the view shows how long it has run, then how long it took. */
+  startedAt?: number;
+  endedAt?: number;
+}
+
+/** A task the agent left running in the background (Claude's `run_in_background`, P01S14), as the CLI reported it. */
+export interface BackgroundTask {
+  id: string;
+  description?: string;
+  /** The CLI's start time, or when the task was first seen. */
+  startedAt: number;
+  /** `unknown`: the run was cut off (a crash, a reload) before the CLI said how the task ended. */
+  status: 'running' | 'completed' | 'failed' | 'stopped' | 'unknown';
+  /** The tool call that started it. */
+  toolId?: string;
 }
 export interface TextPart {
   type: 'text';
@@ -212,8 +287,62 @@ export interface ChatMessage {
   error?: string;
   /** The run failed because the agent's subscription quota is spent. */
   outOfQuota?: boolean;
+  /** A side question's answer (P01S04): read-only, in a CLI session of its own that is neither resumed nor kept. */
+  side?: boolean;
+  /** Reads what the CEO sent ahead during this agent's previous run (P01S04 D6): a retry keeps that run's permissions. */
+  readAhead?: boolean;
+  /**
+   * A CEO message these members took into the turn they were running (P01S04C03): their sessions have it, so it isn't
+   * shown to them again as chat context.
+   */
+  steered?: AgentId[];
+  /** Of `steered`, those whose CLI read it only after the turn it was written into had ended (P01S14). */
+  steeredLate?: AgentId[];
+  /**
+   * The CEO messages this run took in mid-turn (P01S04C06), in the order taken: `at` is the index of the first part
+   * written after `message`. The view shows that message between the parts, where the agent read it; the answer
+   * itself stays one message.
+   */
+  splits?: { at: number; message: string }[];
+  /** Tasks this run left running in the background, and how each ended (P01S14). */
+  background?: BackgroundTask[];
+  /**
+   * The agent's turn has ended while its process goes on, waiting for background tasks to wake it with how they ended
+   * (P01S14).
+   */
+  turnEnded?: boolean;
+  /** The CEO stopped this turn only (P01S14C02): its background tasks go on and wake it to report here. */
+  turnStopped?: boolean;
   createdAt: number;
   endedAt?: number;
+}
+
+/**
+ * A message sent ahead to a member who is busy (P01S04 D6): it doesn't wait in the queue but hangs under that member's
+ * run and is read right after it. Kept with the chat until read, so a reload can hand it back to the input.
+ */
+export interface Followup {
+  /** The message sent: copies for several busy members share it, and are taken back together. */
+  id: string;
+  text: string;
+  /** Who reads it. None while the router is still choosing whom the message is for. */
+  agent?: AgentId;
+  /** The run it hangs under: that member's message. */
+  work?: string;
+  /** The CEO's message already in the chat (a free member answered it aside, or another recipient read it first). */
+  posted?: string;
+  /** When it was sent: copies, and one the router took a while to place, are read in this order. */
+  createdAt: number;
+  /**
+   * Written into the member's turn in progress, waiting to hear whether it was taken in after the current step
+   * (P01S04C03). Can't be taken back meanwhile: the CLI may be reading it.
+   */
+  steering?: boolean;
+  /**
+   * Taken back unread (D7 b): only its text is left, waiting for the input. Kept with the chat until the view says it
+   * has it, so a reload in between doesn't lose it.
+   */
+  back?: boolean;
 }
 
 export interface AgentSession {
@@ -229,6 +358,8 @@ export interface Conversation {
   updatedAt: number;
   messages: ChatMessage[];
   sessions: Partial<Record<AgentId, AgentSession>>;
+  /** Messages sent ahead to busy members, not read yet, in the order sent (P01S04 D6). */
+  followups?: Followup[];
 }
 
 export interface Prefs {
@@ -239,17 +370,24 @@ export interface Prefs {
   autopilot: boolean;
   /** Models the CEO pinned: every run of that agent uses it instead of the tier's model. */
   models?: Partial<Record<AgentId, string>>;
+  /** The agents this chat works with (non-empty, known ids, each once); everyone usable when absent. */
+  agents?: AgentId[];
 }
 
 export interface AgentView {
   id: AgentId;
   label: string;
   installed: boolean;
+  /** The global switch (`harness.agents.<id>.enabled`). */
   enabled: boolean;
+  /** Left out of this chat's members: `enabled` still tells about the settings. */
+  excluded?: boolean;
   version?: string;
   error?: string;
   limits?: AgentLimits;
   busy: boolean;
+  /** Background tasks this agent's runs in this chat still have running (P01S14). */
+  background?: number;
   /** Models to pin, for the agent card's menu. */
   models: string[];
 }
@@ -261,13 +399,20 @@ export interface TelegramView {
   window?: string;
 }
 
+/** A message waiting for its chat to be free. Those sent ahead never wait here (P01S04 D6). */
+export interface QueuedView {
+  /** Given when it was queued: the view acts on this message even if the queue moved meanwhile. */
+  id: string;
+  text: string;
+}
+
 export interface ViewState {
   conversation: Conversation;
   history: { id: string; title: string; updatedAt: number }[];
   agents: AgentView[];
   running: boolean;
-  /** Messages the CEO sent while the team was busy. */
-  queue: string[];
+  /** Messages the CEO sent while the team was busy, in the order they will run. */
+  queue: QueuedView[];
   prefs: Prefs;
   workspace?: string;
   /** False in VS Code's Restricted Mode: agents must not run until the folder is trusted. */
@@ -275,6 +420,11 @@ export interface ViewState {
   /** UI language, resolved by the host. */
   locale: Locale;
   telegram: TelegramView;
+  /** This panel came back after a reload, but its chat no longer exists: the draft in it was written for that chat. */
+  chatMissing?: boolean;
+  incomingDraft?: string;
+  /** Text taken back from the chat (P01S04 D7 b) for the input, oldest first; the view says which ones it took. */
+  returned?: { id: string; text: string }[];
 }
 
 export function messageText(m: ChatMessage): string {

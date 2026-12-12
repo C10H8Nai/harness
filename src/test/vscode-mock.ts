@@ -52,7 +52,11 @@ export const mock = {
   workspaceDir: '',
   trusted: true,
   viewProviders: new Map<string, any>(),
+  /** Webview panel serializers by view type: a test plays VS Code restoring a panel after a reload. */
+  panelSerializers: new Map<string, any>(),
   commands: new Map<string, (...a: any[]) => any>(),
+  panels: [] as ReturnType<typeof fakePanel>[],
+  executed: [] as string[],
   opened: [] as { path: string; selection?: Range }[],
   warnings: [] as string[],
   clipboard: '',
@@ -62,6 +66,8 @@ export const mock = {
   infoButton: undefined as string | undefined,
   infos: [] as string[],
   external: [] as string[],
+  /** Called before each file read and write: a promise it returns holds that read or write until the test lets it go. */
+  fsGate: undefined as ((op: 'read' | 'write', path: string) => Promise<void> | undefined) | undefined,
 };
 
 const defaults: Record<string, unknown> = Object.fromEntries(
@@ -91,8 +97,12 @@ export const workspace = {
   onDidChangeConfiguration: () => new Disposable(() => {}),
   onDidGrantWorkspaceTrust: () => new Disposable(() => {}),
   fs: {
-    readFile: async (u: Uri) => new Uint8Array(await readFile(u.fsPath)),
+    readFile: async (u: Uri) => {
+      await mock.fsGate?.('read', u.fsPath);
+      return new Uint8Array(await readFile(u.fsPath));
+    },
     writeFile: async (u: Uri, data: Uint8Array) => {
+      await mock.fsGate?.('write', u.fsPath);
       await mkdir(dirname(u.fsPath), { recursive: true });
       await writeFile(u.fsPath, data);
     },
@@ -112,8 +122,15 @@ export const window = {
     mock.viewProviders.set(id, provider);
     return new Disposable(() => mock.viewProviders.delete(id));
   },
-  createWebviewPanel: () => {
-    throw new Error('not mocked');
+  registerWebviewPanelSerializer(viewType: string, serializer: any) {
+    mock.panelSerializers.set(viewType, serializer);
+    return new Disposable(() => mock.panelSerializers.delete(viewType));
+  },
+  createWebviewPanel: (_type: string, _title: string, column: number) => {
+    const panel = fakePanel(column);
+    mock.panels.push(panel);
+    panel.setActive(true);
+    return panel;
   },
   showTextDocument: async (uri: Uri, opts?: { selection?: Range }) => {
     mock.opened.push({ path: uri.fsPath, selection: opts?.selection });
@@ -137,7 +154,10 @@ export const commands = {
     mock.commands.set(id, fn);
     return new Disposable(() => mock.commands.delete(id));
   },
-  executeCommand: async () => {},
+  executeCommand: async (id: string) => {
+    mock.executed.push(id);
+    return mock.commands.get(id)?.();
+  },
 };
 
 export const env = {
@@ -193,4 +213,38 @@ export function fakeWebview() {
     send: (m: any) => handler(m),
     posted,
   };
+}
+
+/** A fake editor panel around a fake webview, as VS Code hands one to a panel serializer. */
+export function fakePanel(viewColumn = 1) {
+  const focusListeners = new Set<() => void>();
+  const listeners: (() => void)[] = [];
+  const panel = {
+    webview: fakeWebview(),
+    iconPath: undefined as unknown,
+    active: false,
+    disposed: false,
+    viewColumn,
+    reveals: 0,
+    reveal() { panel.reveals++; panel.setActive(true); },
+    setActive(value: boolean) {
+      if (value) for (const other of mock.panels) if (other !== panel && other.active) other.setActive(false);
+      panel.active = value;
+      for (const fn of focusListeners) fn();
+    },
+    onDidChangeViewState(fn: () => void) {
+      focusListeners.add(fn);
+      return new Disposable(() => focusListeners.delete(fn));
+    },
+    onDidDispose: (fn: () => void) => {
+      listeners.push(fn);
+      return new Disposable(() => {});
+    },
+    dispose() {
+      if (panel.disposed) return;
+      panel.disposed = true;
+      for (const fn of listeners) fn();
+    },
+  };
+  return panel;
 }

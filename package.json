@@ -40,7 +40,9 @@
     "Chat"
   ],
   "main": "./dist/extension.js",
-  "activationEvents": [],
+  "activationEvents": [
+    "onWebviewPanel:harness.panel"
+  ],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
@@ -72,6 +74,12 @@
       ]
     },
     "commands": [
+      {
+        "command": "harness.sidebar.newChat",
+        "title": "%command.newChat%",
+        "category": "Harness",
+        "icon": "$(add)"
+      },
       {
         "command": "harness.newChat",
         "title": "%command.newChat%",
@@ -109,9 +117,10 @@
       }
     ],
     "menus": {
+      "commandPalette": [{ "command": "harness.sidebar.newChat", "when": "false" }],
       "view/title": [
         {
-          "command": "harness.newChat",
+          "command": "harness.sidebar.newChat",
           "when": "view == harness.chat",
           "group": "navigation@1"
         },

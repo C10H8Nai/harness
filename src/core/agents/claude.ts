@@ -2,8 +2,8 @@ import { homedir } from 'node:os';
 import { relative, isAbsolute } from 'node:path';
 import { t } from '../../i18n';
 import { prompts } from '../prompts';
-import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, LimitWindow, RunOutcome, RunRequest, Usage } from '../types';
-import { type Logger, nullLogger, resolveBinary, runJsonl, runText, truncate, tryParseJson } from '../proc';
+import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, BackgroundTask, LimitWindow, RunInbox, RunOutcome, RunRequest, TurnStop, Usage } from '../types';
+import { type Logger, nullLogger, resolveBinary, runJsonl, runText, type StdinPipe, truncate, tryParseJson } from '../proc';
 import { localTime } from '../quota';
 
 const READONLY_COMMANDS = ['git status', 'git diff', 'git log', 'git show', 'git branch', 'ls', 'find', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'tree', 'pwd'];
@@ -63,14 +63,32 @@ export class ClaudeAdapter implements AgentAdapter {
     }
 
     const prompt = req.autonomy === 'readonly' && !req.ephemeral ? req.prompt + readonlyHint(chrome) : req.prompt;
-    const state = new StreamState(req.cwd, onEvent);
-    const res = await runJsonl(path, args, { cwd: req.cwd, stdin: prompt, signal, log: this.log }, (line) =>
-      state.handle(tryParseJson(line)),
+    // Created below; read only once events arrive. A tool that ends in error after an interrupt was stopped, not failed.
+    const state: StreamState = new StreamState(req.cwd, onEvent, (): boolean => !!inbox?.interrupted);
+    const inbox = req.inbox && new Inbox(req.inbox, { background: () => state.backgroundRunning, inTurn: () => state.inTurn });
+    if (inbox) args.push('--input-format', 'stream-json', '--replay-user-messages');
+    const res = await runJsonl(
+      path,
+      args,
+      { cwd: req.cwd, stdin: inbox ? userLine(prompt) : prompt, onStdin: inbox?.open, signal, log: this.log },
+      (line) => {
+        // The process was ended for a message it would have taken in after its turn: what it still prints doesn't
+        // change the result. Otherwise the run goes on until the process exits: background tasks keep it going after
+        // the turn's result and wake it with how they ended, a turn of its own in this same run (P01S14).
+        if (inbox?.cut) return;
+        const ev = tryParseJson(line);
+        inbox?.handle(ev, state.backgroundRunning);
+        state.handle(ev);
+      },
     );
+    inbox?.close();
 
     if (res.aborted) return { ok: false, text: state.text, sessionId: state.sessionId, error: t().cli.stopped };
     const r = state.result;
-    if (r && !r.is_error && r.subtype === 'success') {
+    // The last turn is one the CEO stopped (P01S14C02); a turn begun after it that broke off is an error, below.
+    if (r && r === inbox?.stoppedResult && !state.unfinished) return { ok: false, stopped: true, text: state.text, sessionId: state.sessionId, error: t().cli.stopped, usage: state.usage };
+    // A turn woken after the result (a background task ended) that never got its own result: the CLI broke off.
+    if (r && !r.is_error && r.subtype === 'success' && !state.unfinished) {
       return {
         ok: true,
         text: typeof r.result === 'string' ? r.result : state.text,
@@ -80,7 +98,7 @@ export class ClaudeAdapter implements AgentAdapter {
       };
     }
     const error =
-      (r && (typeof r.result === 'string' && r.is_error ? r.result : r.subtype)) ||
+      (!state.unfinished && r && (typeof r.result === 'string' && r.is_error ? r.result : r.subtype)) ||
       lastLines(res.stderr) ||
       t().cli.exited('claude', res.code);
     return { ok: false, text: state.text, sessionId: state.sessionId, error, usage: state.usage };
@@ -101,19 +119,188 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 }
 
+/**
+ * Messages written into the turn in progress (P01S04C03), as stream-json user messages. With `--replay-user-messages`
+ * the CLI echoes every message it takes in (`isReplay`), the prompt too: one echoed before this turn's `result` is
+ * part of the turn. Once the turn is over stdin closes, so the CLI exits. A message written but not echoed by then
+ * would start another turn in the same process, so the process ends instead, and the message counts as missed only
+ * once that process is gone: whoever reads it next can't run alongside it.
+ *
+ * Background tasks keep the process going after its turn (P01S14). Ending it then would end them too, so it is left
+ * to take in what waits in its input as its next turn: echoed, a message counts as taken in by this run; if the
+ * process exits first, as missed. Either way once.
+ *
+ * While background tasks run, the input stays open even past the turn's result (P01S14C02): after an interrupt the CLI
+ * ends them once its input closes (Claude Code 2.1.345), and a turn they wake may need stopping on its own. It closes
+ * at a result that finds none running.
+ * "Stop this turn only" sends an interrupt; the turn then ends with a result of its own.
+ */
+class Inbox {
+  private pipe?: StdinPipe;
+  private pending: { text: string; done: (how: 'adopted' | 'late' | 'missed') => void; taken?: (late: boolean) => void }[] = [];
+  /** The turn this run was started for is over: nothing more is written. */
+  over = false;
+  /** The process was ended for a message it would have taken in after its turn. */
+  cut = false;
+  /** The input is closed: nothing reaches the CLI any more, an interrupt neither. */
+  private closed = false;
+  /** An interrupt waiting for the CLI's answer. */
+  private stopping?: { id: string; done: (r: TurnStop) => void; timer: NodeJS.Timeout };
+  /** An interrupt went out and wasn't refused: the next result ends a turn the CEO stopped, unless it succeeded. */
+  private stopSent = false;
+  /** The result that ended a turn the CEO stopped. */
+  stoppedResult?: unknown;
+  /** An interrupt went out for the turn in progress and wasn't refused. */
+  get interrupted(): boolean {
+    return this.stopSent;
+  }
+  private stops = 0;
+  /** Closes the input should the CLI go quiet with no task left and no turn begun, rather than wait forever. */
+  private quiet?: NodeJS.Timeout;
+
+  constructor(
+    private readonly box: RunInbox,
+    private readonly cli: { background: () => boolean; inTurn: () => boolean },
+  ) {}
+
+  readonly open = (pipe: StdinPipe): void => {
+    this.pipe = pipe;
+    this.box.write = (text, taken) =>
+      new Promise((done) => {
+        if (this.over || !pipe.write(userLine(text))) return done('missed');
+        this.pending.push({ text: text.trim(), done, taken });
+      });
+    this.box.interrupt = () =>
+      new Promise((done) => {
+        // Between turns (the result in, background tasks still running) there is no turn to stop.
+        if (this.closed || this.stopping || !this.cli.inTurn()) return done({ ok: false, reason: t().cli.noTurn });
+        const id = `harness-stop-${++this.stops}`;
+        if (!pipe.write(`${JSON.stringify({ type: 'control_request', request_id: id, request: { subtype: 'interrupt' } })}\n`)) {
+          return done({ ok: false, reason: t().cli.noTurn });
+        }
+        this.stopSent = true;
+        const timer = setTimeout(() => {
+          // Unanswered: the turn may have stopped all the same, so its result still counts as stopped.
+          this.stopping = undefined;
+          done({ ok: false, reason: t().cli.stopUnconfirmed });
+        }, STOP_ANSWER_MS);
+        this.stopping = { id, done, timer };
+      });
+  };
+
+  /** `background`: the CLI has background tasks running, which keep its process going after the turn. */
+  handle(ev: any, background = false): void {
+    if (this.cut || !ev || typeof ev !== 'object' || ev.parent_tool_use_id) return;
+    if (this.over && !this.closed) this.watchQuiet();
+    if (ev.type === 'control_response' && this.stopping && ev.response?.request_id === this.stopping.id) {
+      const { done, timer } = this.stopping;
+      this.stopping = undefined;
+      clearTimeout(timer);
+      if (ev.response.subtype === 'success') return done({ ok: true });
+      // Refused: the turn goes on as if nothing had been sent.
+      this.stopSent = false;
+      return done({ ok: false, reason: typeof ev.response.error === 'string' && ev.response.error ? ev.response.error : t().cli.stopUnconfirmed });
+    }
+    if (ev.type === 'user' && ev.isReplay === true) {
+      const text = replayText(ev.message?.content);
+      const i = this.pending.findIndex((p) => p.text === text);
+      if (i >= 0) {
+        const p = this.pending.splice(i, 1)[0];
+        // Echoed after the turn's result: past the turn's deadline, the CLI read it in a later turn (P01S14).
+        const late = this.over;
+        // Now, not when the promise settles: the events after the echo in this same read belong below the message.
+        p.taken?.(late);
+        p.done(late ? 'late' : 'adopted');
+      }
+    } else if (ev.type === 'result') {
+      // A turn that finished as the interrupt went out isn't one the CEO stopped.
+      if (this.stopSent && ev.subtype !== 'success') this.stoppedResult = ev;
+      this.stopSent = false;
+      const first = !this.over;
+      this.over = true;
+      if (background) return this.watchQuiet();
+      this.end();
+      if (first && this.pending.length) {
+        this.cut = true;
+        this.pipe?.kill();
+      }
+    }
+  }
+
+  private end(): void {
+    clearTimeout(this.quiet);
+    if (this.closed) return;
+    this.closed = true;
+    this.pipe?.end();
+  }
+
+  private watchQuiet(): void {
+    clearTimeout(this.quiet);
+    this.quiet = setTimeout(() => {
+      if (!this.cli.background() && !this.cli.inTurn()) this.end();
+    }, QUIET_MS);
+  }
+
+  /** The process is gone: what it didn't take in missed this turn. */
+  close(): void {
+    this.over = true;
+    this.closed = true;
+    clearTimeout(this.quiet);
+    this.box.write = undefined;
+    this.box.interrupt = undefined;
+    if (this.stopping) {
+      clearTimeout(this.stopping.timer);
+      this.stopping.done({ ok: false, reason: t().cli.noTurn });
+      this.stopping = undefined;
+    }
+    for (const p of this.pending.splice(0)) p.done('missed');
+  }
+}
+
+/** How long the CLI has to answer an interrupt before the panel says it couldn't tell (P01S14C02). */
+const STOP_ANSWER_MS = 10_000;
+/** Quiet this long with no background task and no turn in progress, the CLI has nothing left to do. */
+const QUIET_MS = 30_000;
+
+/** A user message for `--input-format stream-json`. */
+function userLine(text: string): string {
+  return `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] }, parent_tool_use_id: null, session_id: '' })}\n`;
+}
+
+function replayText(content: unknown): string {
+  if (typeof content === 'string') return content.trim();
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((b) => b?.type === 'text' && typeof b.text === 'string')
+    .map((b) => b.text)
+    .join('')
+    .trim();
+}
+
 class StreamState {
   sessionId?: string;
+  /** The last turn's result: background tasks may wake further turns after the first. */
   result?: any;
+  /** All the turns' tokens: each result counts its own turn only. */
   usage?: Usage;
   text = '';
   private streamedMessages = new Set<string>();
   private currentMessage?: string;
   private emittedText = false;
   private pendingNewBlock = false;
+  /** A result came and no new turn has begun since (P01S14). */
+  private afterResult = false;
+  /** Descriptions of the tool calls, for the background tasks they start. */
+  private toolDescriptions = new Map<string, string>();
+  /** Background tasks seen, and those still running. Other tasks (a foreground sub-agent) aren't followed. */
+  private backgroundSeen = new Set<string>();
+  private backgroundLive = new Set<string>();
 
   constructor(
     private readonly cwd: string,
     private readonly emit: (e: AgentEvent) => void,
+    /** An interrupt went out for the turn in progress (P01S14C02). */
+    private readonly interrupted: () => boolean = () => false,
   ) {}
 
   handle(ev: any): void {
@@ -124,22 +311,29 @@ class StreamState {
     switch (ev.type) {
       case 'system':
         if (ev.subtype === 'init') {
+          // A turn woken after the result (a background task ended) starts over with init.
+          this.turnStarts();
           if (ev.session_id) this.setSession(ev.session_id);
           if (ev.model) this.emit({ kind: 'model', model: ev.model });
+        } else {
+          this.handleTask(ev);
         }
         break;
 
       case 'stream_event':
+        if (ev.event?.type === 'message_start') this.turnStarts();
         this.handleStreamEvent(ev.event);
         break;
 
       case 'assistant': {
+        this.turnStarts();
         const msg = ev.message ?? {};
         const streamed = msg.id && this.streamedMessages.has(msg.id);
         for (const block of msg.content ?? []) {
           if (block.type === 'text' && !streamed && block.text) {
             this.pushText(block.text, true);
           } else if (block.type === 'tool_use') {
+            if (typeof block.input?.description === 'string') this.toolDescriptions.set(block.id, block.input.description);
             this.emit({ kind: 'tool', id: block.id, name: block.name, detail: describeTool(block.name, block.input, this.cwd) });
           }
         }
@@ -150,7 +344,13 @@ class StreamState {
         const content = ev.message?.content;
         if (!Array.isArray(content)) break;
         for (const block of content) {
-          if (block.type === 'tool_result') this.emit({ kind: 'tool_done', id: block.tool_use_id, ok: !block.is_error });
+          if (block.type !== 'tool_result') continue;
+          this.emit({ kind: 'tool_done', id: block.tool_use_id, ok: !block.is_error, ...(block.is_error && this.interrupted() && { stopped: true }) });
+          // A command sent to the background answers at once with the task's id: the task itself runs on.
+          const task = ev.tool_use_result?.backgroundTaskId;
+          if (typeof task === 'string' && task) {
+            this.taskSeen(task, { toolId: block.tool_use_id, description: this.toolDescriptions.get(block.tool_use_id) });
+          }
         }
         break;
       }
@@ -165,15 +365,86 @@ class StreamState {
         this.result = ev;
         if (ev.session_id) this.setSession(ev.session_id);
         if (ev.usage) {
+          const had = this.usage;
           this.usage = {
-            input: (ev.usage.input_tokens ?? 0) + (ev.usage.cache_creation_input_tokens ?? 0) + (ev.usage.cache_read_input_tokens ?? 0),
-            output: ev.usage.output_tokens ?? 0,
-            cached: ev.usage.cache_read_input_tokens ?? 0,
+            input: (had?.input ?? 0) + (ev.usage.input_tokens ?? 0) + (ev.usage.cache_creation_input_tokens ?? 0) + (ev.usage.cache_read_input_tokens ?? 0),
+            output: (had?.output ?? 0) + (ev.usage.output_tokens ?? 0),
+            cached: (had?.cached ?? 0) + (ev.usage.cache_read_input_tokens ?? 0),
           };
           this.emit({ kind: 'usage', usage: this.usage });
         }
+        this.afterResult = true;
+        this.emit({ kind: 'turn', ended: true });
         break;
     }
+  }
+
+  /** A turn began after the last result and hasn't ended with one of its own (P01S14). */
+  get unfinished(): boolean {
+    return !!this.result && !this.afterResult;
+  }
+
+  /** A turn is in progress: the first, or one a background task woke (P01S14C02). */
+  get inTurn(): boolean {
+    return !this.afterResult;
+  }
+
+  /** Background tasks still running, as far as the CLI has said: they keep its process going after the turn. */
+  get backgroundRunning(): boolean {
+    return this.backgroundLive.size > 0;
+  }
+
+  private turnStarts(): void {
+    if (!this.afterResult) return;
+    this.afterResult = false;
+    this.emit({ kind: 'turn', ended: false });
+  }
+
+  /** The CLI's task events (P01S14): started, updated, ended (notification), and the list still running. */
+  private handleTask(ev: any): void {
+    const id = typeof ev.task_id === 'string' ? ev.task_id : undefined;
+    switch (ev.subtype) {
+      case 'task_started':
+        if (id && ev.is_backgrounded === true) {
+          this.taskSeen(id, { description: ev.description, toolId: ev.tool_use_id, startedAt: epoch(ev.start_time) });
+        }
+        break;
+      case 'task_updated':
+        if (id) this.taskEnds(id, ev.patch?.status);
+        break;
+      case 'task_notification':
+        if (id) this.taskEnds(id, ev.status);
+        break;
+      case 'background_tasks_changed':
+        for (const task of Array.isArray(ev.tasks) ? ev.tasks : []) {
+          if (typeof task?.task_id === 'string' && !this.backgroundSeen.has(task.task_id)) {
+            this.taskSeen(task.task_id, { description: task.description });
+          }
+        }
+        break;
+    }
+  }
+
+  private taskSeen(id: string, info: { description?: unknown; toolId?: unknown; startedAt?: number }): void {
+    const first = !this.backgroundSeen.has(id);
+    this.backgroundSeen.add(id);
+    if (first) this.backgroundLive.add(id);
+    this.emit({
+      kind: 'background',
+      id,
+      ...(typeof info.description === 'string' && info.description && { description: info.description }),
+      ...(typeof info.toolId === 'string' && { toolId: info.toolId }),
+      ...(info.startedAt && { startedAt: info.startedAt }),
+      ...(first && { status: 'running' as const }),
+    });
+  }
+
+  private taskEnds(id: string, raw: unknown): void {
+    const status = typeof raw === 'string' && Object.hasOwn(TASK_STATUS, raw) ? TASK_STATUS[raw] : undefined;
+    // Only the tasks this run sent to the background; a foreground sub-agent's task isn't one.
+    if (!status || !this.backgroundSeen.has(id)) return;
+    if (status !== 'running') this.backgroundLive.delete(id);
+    this.emit({ kind: 'background', id, status });
   }
 
   private handleStreamEvent(se: any): void {
@@ -201,6 +472,22 @@ class StreamState {
     this.sessionId = id;
     this.emit({ kind: 'session', id });
   }
+}
+
+/** The CLI's task states, as Harness shows them: a task the CLI killed was stopped. */
+const TASK_STATUS: Record<string, BackgroundTask['status']> = {
+  pending: 'running',
+  running: 'running',
+  completed: 'completed',
+  failed: 'failed',
+  killed: 'stopped',
+  stopped: 'stopped',
+};
+
+/** A time the CLI gave, in milliseconds since the epoch (seconds are scaled up). */
+function epoch(v: unknown): number | undefined {
+  if (typeof v !== 'number' || !(v > 0)) return undefined;
+  return v < 1e12 ? v * 1000 : v;
 }
 
 export function parseClaudeLimits(info: any): AgentLimits | undefined {
@@ -246,7 +533,9 @@ export function describeTool(name: string, input: any, cwd: string): string | un
     case 'NotebookEdit':
       return rel(input.file_path ?? input.notebook_path);
     case 'Bash':
-      return truncate(String(input.command ?? ''), 140);
+    case 'PowerShell':
+      // The one line the model gives about a command reads better than the command itself (P01S14).
+      return truncate(typeof input.description === 'string' && input.description.trim() ? input.description.trim() : String(input.command ?? ''), 140);
     case 'Grep':
       return truncate(input.path ? t().cli.inPath(input.pattern ?? '', rel(input.path)!) : String(input.pattern ?? ''), 140);
     case 'Glob':

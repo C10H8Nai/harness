@@ -1,14 +1,19 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { usable, withMembers } from '../core/members';
 import { exhaustedUntil } from '../core/quota';
-import { AGENT_LABELS, type Mode, type Prefs, type ViewState } from '../core/types';
+import { panelMemory } from '../core/restore';
+import { AGENT_LABELS, sameStopWork, stopWork, type ChatMessage, type Mode, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
 import { Composer, type ComposerHandle } from './components/Composer';
 import { EmptyState } from './components/EmptyState';
+import { FollowupCard } from './components/FollowupCard';
 import { Header } from './components/Header';
-import { MessageView, RoundHeader } from './components/MessageView';
+import { MessageView, type Piece, RoundHeader } from './components/MessageView';
+import { StopChoice, type StopChoosing } from './components/StopChoice';
 import { TrustNotice } from './components/TrustNotice';
-import { post } from './vscode';
+import { runPieces } from './util';
+import { loadUiState, post, saveUiState } from './vscode';
 
 export function App() {
   const [state, setState] = useState<ViewState>();
@@ -23,14 +28,38 @@ export function App() {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const conversationId = state?.conversation.id;
+  const hasMessages = !!state?.conversation.messages.length;
+  // Stop pressed while background tasks run (P01S14C02): what to stop, asked for the work running then.
+  const [choosing, setChoosing] = useState<StopChoosing | null>(null);
+  const work = stopWork(state?.conversation.messages ?? []);
+  const workKey = `${conversationId}|${work.runs.join()}|${work.tasks.join()}`;
+  // The choice follows the work: changed, it is asked again for what runs now; no background task left, it goes.
+  useEffect(
+    () => setChoosing((c) => (!c ? c : !work.tasks.length ? null : sameStopWork(c, work) ? c : { runs: work.runs, tasks: work.tasks })),
+    [workKey],
+  );
 
   useEffect(() => {
     const onMessage = (e: MessageEvent<ToWebview>) => {
       if (e.data?.type === 'state') setState(e.data.state);
+      if (e.data?.type === 'turnStop') {
+        const r = e.data;
+        setChoosing((c) => (!c || r.ok ? null : { ...c, sent: false, note: r.reason }));
+      }
+      if (e.data?.type === 'takeDraft') {
+        const draft = composer.current?.takeDraft() ?? loadUiState<{ draft: string }>().draft ?? '';
+        saveUiState({ draft: '', chatMissingNote: false });
+        post({ type: 'sidebarDraft', draft });
+      }
     };
     window.addEventListener('message', onMessage);
+    const onFocus = () => post({ type: 'focus' });
+    window.addEventListener('focus', onFocus);
     post({ type: 'ready' });
-    return () => window.removeEventListener('message', onMessage);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      window.removeEventListener('focus', onFocus);
+    };
   }, []);
 
   // Follow the stream while the user is at the bottom; leave them alone when they scroll up.
@@ -43,6 +72,11 @@ export function App() {
     stick.current = true;
     setAtBottom(true);
   }, [conversationId]);
+
+  // Which chat this view shows, for VS Code to hand back if it restores the panel after a reload.
+  useEffect(() => {
+    if (conversationId && prefs) saveUiState({ ...panelMemory(conversationId, hasMessages, prefs) });
+  }, [conversationId, hasMessages, prefs]);
 
   // Content also grows without a state change (fonts, expanding tool lists): keep following it.
   useEffect(() => {
@@ -89,18 +123,31 @@ export function App() {
   // Module-level strings read the locale at render time, so set it before anything renders.
   setLocale(state.locale);
   const { messages } = state.conversation;
-  const canReview = state.agents.filter((a) => a.installed && a.enabled).length >= 2;
+  // Those taken back only wait for the input to take their text.
+  const followups = (state.conversation.followups ?? []).filter((f) => !f.back);
+  // The chat's members as picked here, before the host's next state confirms them.
+  const agents = withMembers(state.agents, prefs);
+  const canReview = agents.filter(usable).length >= 2;
   const outOfQuota = new Set(state.agents.filter((a) => exhaustedUntil(a.limits)).map((a) => a.id));
+  // A message a run took in mid-turn shows inside that run, where it was read (P01S04C06); the earliest run has it.
+  // Every run renders as its pieces, one before any cut, so the first cut keeps what is already shown (open tool lists).
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  const takenIn = new Map<string, string>();
+  for (const m of messages) for (const cut of m.splits ?? []) if (!takenIn.has(cut.message)) takenIn.set(cut.message, m.id);
+  const view = (m: ChatMessage, piece?: Piece) => (
+    <MessageView message={m} busy={state.running || !state.trusted} canReview={canReview} outOfQuota={outOfQuota} piece={piece} />
+  );
 
   return (
     <div className="app">
-      <Header state={state} prefs={prefs} onPrefs={updatePrefs} />
+      <Header state={{ ...state, agents }} prefs={prefs} onPrefs={updatePrefs} />
       <div className="messages" ref={scroller} onScroll={onScroll}>
         <div className="messages-inner">
           {messages.length === 0 ? (
-            <EmptyState agents={state.agents} workspace={state.workspace} trusted={state.trusted} onPick={pick} />
+            <EmptyState agents={agents} workspace={state.workspace} trusted={state.trusted} onPick={pick} />
           ) : (
             messages.map((m, i) => {
+              if (takenIn.has(m.id)) return null;
               const startsRound =
                 m.round && (m.kind === 'brainstorm' || m.kind === 'debate') && messages[i - 1]?.round !== m.round;
               const roundAgents = startsRound
@@ -109,11 +156,28 @@ export function App() {
               return (
                 <div key={m.id} id={`msg-${m.id}`}>
                   {startsRound && <RoundHeader kind={m.kind!} agents={roundAgents} />}
-                  <MessageView message={m} busy={state.running || !state.trusted} canReview={canReview} outOfQuota={outOfQuota} />
+                  {m.role === 'agent'
+                    ? runPieces(m).map((piece, k, all) => (
+                        <Fragment key={k}>
+                          {piece.before.map((id) => (takenIn.get(id) === m.id ? byId.get(id) : undefined)).map((u) => u && <Fragment key={u.id}>{view(u)}</Fragment>)}
+                          {view(m, { parts: piece.parts, first: k === 0, last: k === all.length - 1 })}
+                        </Fragment>
+                      ))
+                    : view(m)}
+                  {followups
+                    .filter((f) => f.work === m.id)
+                    .map((f) => (
+                      <FollowupCard key={`${f.id}:${f.agent}`} followup={f} locked={followups.some((g) => g.id === f.id && g.steering)} />
+                    ))}
                 </div>
               );
             })
           )}
+          {followups
+            .filter((f) => !f.agent)
+            .map((f) => (
+              <FollowupCard key={f.id} followup={f} />
+            ))}
         </div>
       </div>
       {!atBottom && messages.length > 0 && (
@@ -122,7 +186,23 @@ export function App() {
         </button>
       )}
       {state.trusted ? (
-        <Composer ref={composer} prefs={prefs} onPrefs={updatePrefs} agents={state.agents} running={state.running} queue={state.queue} />
+        <Composer
+          ref={composer}
+          prefs={prefs}
+          onPrefs={updatePrefs}
+          agents={agents}
+          running={state.running}
+          queue={state.queue}
+          chatMissing={state.chatMissing}
+          incomingDraft={state.incomingDraft}
+          returned={state.returned}
+          onStop={() => {
+            if (choosing) setChoosing(null);
+            else if (work.tasks.length) setChoosing({ runs: work.runs, tasks: work.tasks });
+            else post({ type: 'stop' });
+          }}
+          above={choosing && <StopChoice work={work} chat={state.conversation.id} choosing={choosing} onChoosing={setChoosing} />}
+        />
       ) : (
         <TrustNotice workspace={state.workspace} />
       )}

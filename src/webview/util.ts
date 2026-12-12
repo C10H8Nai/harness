@@ -1,4 +1,4 @@
-import type { AgentId, AgentLimits, LimitWindow } from '../core/types';
+import type { AgentId, AgentLimits, ChatMessage, LimitWindow, Part } from '../core/types';
 import { formatReset, t } from '../i18n';
 
 export { formatDuration, formatTokens } from '../i18n';
@@ -62,4 +62,28 @@ export const isFileTool = (name: string) => /^(read|edit|write|multiedit|noteboo
 
 export function cx(...names: (string | false | undefined | null)[]): string {
   return names.filter(Boolean).join(' ');
+}
+
+/** A stretch of a run between the CEO messages it took in (P01S04C06), after `before`: those messages, by ID. */
+export interface RunPiece {
+  before: string[];
+  parts: Part[];
+}
+
+/**
+ * A run cut where it took in the CEO's messages. An empty stretch (two messages taken in a row, or one taken before any
+ * output) isn't shown: its messages move on to the next stretch. The last one always stays, as it carries the status.
+ */
+export function runPieces(m: Pick<ChatMessage, 'parts' | 'splits'>): RunPiece[] {
+  const pieces: RunPiece[] = [];
+  const before: string[] = [];
+  let from = 0;
+  for (const cut of [...(m.splits ?? [])].sort((a, b) => a.at - b.at)) {
+    const parts = m.parts.slice(from, cut.at);
+    if (parts.length) pieces.push({ before: before.splice(0), parts });
+    before.push(cut.message);
+    from = cut.at;
+  }
+  pieces.push({ before, parts: m.parts.slice(from) });
+  return pieces;
 }

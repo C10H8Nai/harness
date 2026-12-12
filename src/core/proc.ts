@@ -19,6 +19,16 @@ export interface JsonlRun {
   aborted: boolean;
 }
 
+/** The stdin of a running CLI that reads its input as a stream (P01S04C03). */
+export interface StdinPipe {
+  /** False when stdin is closed already or the process is gone: nothing was written. */
+  write(text: string): boolean;
+  /** Closes stdin: a CLI reading a stream of messages finishes its turn and exits. */
+  end(): void;
+  /** Ends the process group without counting as aborted: the run's result so far stands. */
+  kill(): void;
+}
+
 /**
  * Spawns a CLI, feeds `stdin`, and calls `onLine` for every stdout line.
  * Aborting kills the whole process group so tool subprocesses die too.
@@ -26,8 +36,19 @@ export interface JsonlRun {
 export function runJsonl(
   cmd: string,
   args: string[],
-  /** `holdStdin`: write stdin but keep it open (servers that quit on EOF); end the run via `signal`. */
-  opts: { cwd: string; stdin?: string; holdStdin?: boolean; signal: AbortSignal; env?: NodeJS.ProcessEnv; log?: Logger },
+  /**
+   * `holdStdin`: write stdin but keep it open (servers that quit on EOF); end the run via `signal`.
+   * `onStdin`: likewise kept open, and handed over to write more while the CLI runs and to close it.
+   */
+  opts: {
+    cwd: string;
+    stdin?: string;
+    holdStdin?: boolean;
+    onStdin?: (pipe: StdinPipe) => void;
+    signal: AbortSignal;
+    env?: NodeJS.ProcessEnv;
+    log?: Logger;
+  },
   onLine: (line: string) => void,
 ): Promise<JsonlRun> {
   const log = opts.log ?? nullLogger;
@@ -56,10 +77,13 @@ export function runJsonl(
         /* already gone */
       }
     };
-    const onAbort = () => {
-      aborted = true;
+    const end = () => {
       kill('SIGTERM');
       setTimeout(() => kill('SIGKILL'), 3000).unref();
+    };
+    const onAbort = () => {
+      aborted = true;
+      end();
     };
     opts.signal.addEventListener('abort', onAbort, { once: true });
 
@@ -94,7 +118,17 @@ export function runJsonl(
     child.on('close', (code) => finish(code));
 
     child.stdin.on('error', () => {});
-    if (opts.holdStdin) child.stdin.write(opts.stdin ?? '');
+    if (opts.onStdin) {
+      child.stdin.write(opts.stdin ?? '');
+      const open = () => child.stdin.writable && !child.stdin.writableEnded && child.exitCode === null && !settled;
+      opts.onStdin({
+        write: (text) => open() && (child.stdin.write(text), true),
+        end: () => {
+          if (!child.stdin.writableEnded) child.stdin.end();
+        },
+        kill: end,
+      });
+    } else if (opts.holdStdin) child.stdin.write(opts.stdin ?? '');
     else child.stdin.end(opts.stdin ?? '');
   });
 }

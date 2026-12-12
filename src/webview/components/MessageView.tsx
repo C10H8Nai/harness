@@ -3,6 +3,7 @@ import { stripPlanBlock } from '../../core/plan';
 import {
   AGENT_LABELS,
   type AgentId,
+  type BackgroundTask,
   type ChatMessage,
   type MessageKind,
   type Part,
@@ -33,6 +34,15 @@ const TASK_STATUS_ICONS: Record<TaskStatus, string> = {
   skipped: 'circle-slash',
 };
 
+/** One stretch of a run cut by the CEO messages it took in (P01S04C06). */
+export interface Piece {
+  parts: Part[];
+  /** Carries the head: badge, model, routing. */
+  first: boolean;
+  /** Carries the status and the footer. */
+  last: boolean;
+}
+
 interface Props {
   message: ChatMessage;
   /** Team or another message is running: actions that start work are disabled. */
@@ -40,9 +50,11 @@ interface Props {
   canReview: boolean;
   /** Agents whose last run hit the quota: retrying their failed work goes to a colleague. */
   outOfQuota: ReadonlySet<AgentId>;
+  /** The stretch of the run to show, when it took in messages mid-turn; the whole run otherwise. */
+  piece?: Piece;
 }
 
-export function MessageView({ message, busy, canReview, outOfQuota }: Props) {
+export function MessageView({ message, busy, canReview, outOfQuota, piece }: Props) {
   if (message.role === 'user') return <UserMessage message={message} />;
   if (message.role === 'system') {
     return (
@@ -51,7 +63,7 @@ export function MessageView({ message, busy, canReview, outOfQuota }: Props) {
       </div>
     );
   }
-  return <AgentMessage message={message} busy={busy} canReview={canReview} outOfQuota={outOfQuota} />;
+  return <AgentMessage message={message} busy={busy} canReview={canReview} outOfQuota={outOfQuota} piece={piece} />;
 }
 
 function UserMessage({ message }: { message: ChatMessage }) {
@@ -60,78 +72,99 @@ function UserMessage({ message }: { message: ChatMessage }) {
       <div className="bubble">
         <Markdown text={messageText(message)} />
       </div>
+      {message.steered?.length ? (
+        <div className="msg-steered">{message.steeredLate?.length ? t().composer.steeredLate : t().composer.steered}</div>
+      ) : null}
     </div>
   );
 }
 
-function AgentMessage({ message: m, busy, canReview, outOfQuota }: Props) {
+function AgentMessage({ message: m, busy, canReview, outOfQuota, piece }: Props) {
   const agent = m.agent;
   const live = m.status === 'streaming' || m.status === 'routing';
+  const head = piece?.first ?? true;
+  const tail = piece?.last ?? true;
+  const whole = head && tail;
   const raw = messageText(m);
   // Plans and checks end with machine-readable blocks for the orchestrator; hide them while they stream too.
   const isPlan = m.kind === 'plan' || m.kind === 'report';
   const text = isPlan ? stripPlanBlock(raw) : raw;
-  const parts = isPlan ? m.parts.map((p) => (p.type === 'text' ? { ...p, text: stripPlanBlock(p.text) } : p)) : m.parts;
+  const own = piece?.parts ?? m.parts;
+  const parts = isPlan ? own.map((p) => (p.type === 'text' ? { ...p, text: stripPlanBlock(p.text) } : p)) : own;
   const s = t().message;
   const kindLabel = m.kind ? s.kinds[m.kind] : undefined;
-  const collapsible = !live && (m.kind === 'brainstorm' || m.kind === 'debate') && text.length > 1400;
+  const collapsible = whole && !live && (m.kind === 'brainstorm' || m.kind === 'debate') && text.length > 1400;
   const [expanded, setExpanded] = useState(false);
+  // A stretch below a message the run took in waits on its own: what the run wrote above doesn't count.
+  const waiting =
+    m.status === 'streaming' &&
+    (whole
+      ? !text && !m.parts.some((p) => p.type === 'tool' && p.status === 'running')
+      : !own.some((p) => (p.type === 'text' ? p.text.trim() : p.status === 'running')));
+  // The turn is over but background tasks still run: the agent waits for them, it isn't thinking (P01S14).
+  const backgroundRunning = (m.background ?? []).filter((x) => x.status === 'running').length;
+  const awaitingBackground = m.status === 'streaming' && !!m.turnEnded && backgroundRunning > 0;
 
   return (
     <div className={cx('msg', 'agent', agent && `agent-${agent}`, m.kind === 'synthesis' && 'synthesis', m.status === 'error' && 'failed')}>
-      <div className={cx('avatar', live && 'pulse')}>
+      <div className={cx('avatar', live && tail && 'pulse')}>
         {agent ? AGENT_SHORT[agent] : <i className="codicon codicon-loading codicon-modifier-spin" />}
       </div>
       <div className="msg-body">
         <div className="msg-head">
           <span className="msg-name">{agent ? AGENT_LABELS[agent] : s.router}</span>
-          {kindLabel && <span className="kind-badge">{kindLabel}</span>}
-          {m.route && <RouteChip route={m.route} />}
+          {head && kindLabel && <span className="kind-badge">{kindLabel}</span>}
+          {head && m.route && <RouteChip route={m.route} />}
         </div>
-        {m.subtitle && <div className="msg-subtitle">{m.subtitle}</div>}
+        {head && m.subtitle && <div className="msg-subtitle">{m.subtitle}</div>}
 
-        {m.status === 'routing' && <div className="thinking">{s.routing}</div>}
-        {m.route && (m.route.via === 'llm' || m.route.via === 'heuristic') && <RouteReason route={m.route} />}
+        {head && m.status === 'routing' && <div className="thinking">{s.routing}</div>}
+        {head && m.route && (m.route.via === 'llm' || m.route.via === 'heuristic') && <RouteReason route={m.route} />}
 
         <div className={cx('msg-content', collapsible && !expanded && 'collapsed')}>
-          <Parts parts={parts} live={live} />
+          {/* The turn over and only background tasks left (P01S14): its tools show as done, none is still going. */}
+          <Parts parts={parts} live={live && tail && !m.turnEnded} />
         </div>
-        {isPlan && live && raw.includes('```team-') && (
+        {tail && isPlan && live && raw.includes('```team-') && (
           <div className="thinking">
             {raw.includes('```team-plan') ? s.assigning : s.summing}
             <span className="dots" />
           </div>
         )}
-        {m.teamStatus && (
+        {tail && m.teamStatus && (
           <div className={cx('team-status', m.teamStatus.status)}>
             <i className={`codicon codicon-${TEAM_STATUS_ICONS[m.teamStatus.status]}`} />
             <b>{s.teamStatus[m.teamStatus.status]}</b>
             {m.teamStatus.reason && <span>— {m.teamStatus.reason}</span>}
           </div>
         )}
-        {m.plan && <PlanCard tasks={m.plan} title={m.kind === 'report' ? s.nextIteration((m.iteration ?? 1) + 1) : undefined} />}
+        {tail && m.plan && <PlanCard tasks={m.plan} title={m.kind === 'report' ? s.nextIteration((m.iteration ?? 1) + 1) : undefined} />}
         {collapsible && (
           <button className="link-button" onClick={() => setExpanded((v) => !v)}>
             {expanded ? s.collapse : s.expand}
           </button>
         )}
 
-        {m.status === 'streaming' && !text && !m.parts.some((p) => p.type === 'tool' && p.status === 'running') && (
+        {tail && m.background?.length ? <BackgroundTasks tasks={m.background} /> : null}
+        {tail && awaitingBackground && (
+          <div className="bg-waiting">{m.turnStopped ? s.turnStopped(backgroundRunning) : s.backgroundRunning(backgroundRunning)}</div>
+        )}
+        {tail && waiting && !awaitingBackground && (
           <div className="thinking">
             {s.thinking}<span className="dots" />
           </div>
         )}
-        {live && <Elapsed since={m.createdAt} />}
+        {tail && live && <Elapsed since={m.createdAt} />}
 
-        {m.status === 'error' && (
+        {tail && m.status === 'error' && (
           <div className="error-box">
             <i className="codicon codicon-error" />
             <span>{m.error || s.error}</span>
           </div>
         )}
-        {m.status === 'stopped' && <div className="stopped">{s.stopped}</div>}
+        {tail && m.status === 'stopped' && <div className="stopped">{s.stopped}</div>}
 
-        {!live && <Footer m={m} busy={busy} canReview={canReview} text={text} handOver={!!m.agent && outOfQuota.has(m.agent)} />}
+        {tail && !live && <Footer m={m} busy={busy} canReview={canReview} text={text} handOver={!!m.agent && outOfQuota.has(m.agent)} />}
       </div>
     </div>
   );
@@ -187,10 +220,19 @@ function Parts({ parts, live }: { parts: Part[]; live: boolean }) {
   );
 }
 
+const TOOL_ICONS: Record<ToolPart['status'], string> = {
+  running: 'codicon-loading codicon-modifier-spin',
+  ok: 'codicon-check',
+  error: 'codicon-error',
+  stopped: 'codicon-debug-stop',
+};
+
 function ToolGroup({ tools, live }: { tools: ToolPart[]; live: boolean }) {
   const [open, setOpen] = useState(false);
   const running = tools.filter((t) => t.status === 'running');
   const failed = tools.filter((t) => t.status === 'error').length;
+  // Cut off by Stop or a stopped turn: not a failure (P01S14C02).
+  const stopped = tools.filter((t) => t.status === 'stopped').length;
   const current = running[running.length - 1] ?? (live ? tools[tools.length - 1] : undefined);
   const s = t().message;
 
@@ -200,14 +242,22 @@ function ToolGroup({ tools, live }: { tools: ToolPart[]; live: boolean }) {
         <i className={cx('codicon', open ? 'codicon-chevron-down' : 'codicon-chevron-right')} />
         {current ? (
           <>
-            <i className="codicon codicon-loading codicon-modifier-spin" />
+            {/* Only a tool still running spins (P01S14). */}
+            <i
+              className={cx(
+                'codicon',
+                TOOL_ICONS[current.status],
+              )}
+            />
             <span className="tool-name">{current.name}</span>
             {current.detail && <span className="tool-detail">{current.detail}</span>}
+            <ToolElapsed tool={current} />
           </>
         ) : (
           <span>
             {s.tools(tools.length)}
             {failed > 0 && <span className="tool-failed"> · {s.toolsFailed(failed)}</span>}
+            {stopped > 0 && <span className="tool-stopped"> · {s.toolsStopped(stopped)}</span>}
           </span>
         )}
       </button>
@@ -225,11 +275,12 @@ function ToolGroup({ tools, live }: { tools: ToolPart[]; live: boolean }) {
                 ) : (
                   <span className="tool-detail">{t.detail}</span>
                 ))}
+              <ToolElapsed tool={t} />
               <i
                 className={cx(
                   'codicon',
                   'tool-status',
-                  t.status === 'running' ? 'codicon-loading codicon-modifier-spin' : t.status === 'ok' ? 'codicon-check' : 'codicon-error',
+                  TOOL_ICONS[t.status],
                 )}
               />
             </li>
@@ -358,6 +409,53 @@ function CopyButton({ text }: { text: string }) {
       <i className={cx('codicon', done ? 'codicon-check' : 'codicon-copy')} />
     </button>
   );
+}
+
+/** How long a tool has run, counting while it runs and fixed once it ends (P01S14). */
+function ToolElapsed({ tool }: { tool: ToolPart }) {
+  const running = tool.status === 'running' && !tool.endedAt;
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [running]);
+  // A tool cut off with its run (no end of its own) has no time to show.
+  const end = tool.endedAt ?? (running ? now : undefined);
+  if (!tool.startedAt || end === undefined) return null;
+  return <span className="tool-elapsed">{formatDuration(end - tool.startedAt)}</span>;
+}
+
+const BACKGROUND_ICONS: Record<BackgroundTask['status'], string> = {
+  running: 'codicon-loading codicon-modifier-spin',
+  completed: 'codicon-check',
+  failed: 'codicon-error',
+  stopped: 'codicon-debug-stop',
+  unknown: 'codicon-question',
+};
+
+/** The tasks a run left in the background (P01S14): what each is, when it began and how it ended. */
+function BackgroundTasks({ tasks }: { tasks: BackgroundTask[] }) {
+  const s = t().message;
+  return (
+    <div className="bg-tasks" aria-label={s.background}>
+      {tasks.map((x) => (
+        <div key={x.id} className={cx('bg-task', x.status)} data-id={x.id} data-status={x.status}>
+          <i className={cx('codicon', BACKGROUND_ICONS[x.status])} />
+          <span className="bg-desc">{x.description ?? x.id}</span>
+          <span className="bg-id">{x.id}</span>
+          <span className="bg-started">{clock(x.startedAt)}</span>
+          <span className="bg-status">{s.backgroundStatus[x.status]}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Local time of day, HH:MM:SS. */
+function clock(ms: number): string {
+  const d = new Date(ms);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':');
 }
 
 function Elapsed({ since }: { since: number }) {

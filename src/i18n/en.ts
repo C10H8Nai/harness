@@ -55,6 +55,7 @@ export const en = {
     disabledInSettings: 'disabled in settings',
     installAgy: 'install Antigravity CLI (agy)',
     cliNotFound: 'CLI not found',
+    notInChat: 'not in this chat',
   },
 
   header: {
@@ -107,15 +108,49 @@ export const en = {
     } as Record<Autonomy, Labeled>,
     mentionAll: 'All',
     mentionAllHint: 'brainstorm with the whole team',
-    unqueue: 'Remove from the queue',
+    unqueue: 'Take it back to the input',
+    chatMissing: 'The chat this draft was written in no longer exists. Sending it posts it in the chat shown here.',
     placeholders: {
       auto: 'A task for the team. @claude, @codex, @gemini to address one directly',
       team: 'A task for the whole team: the lead will split the work…',
       brainstorm: 'A topic to brainstorm: every agent will answer…',
     } as Record<Mode, string>,
     stopAll: 'Stop everyone (Esc)',
+    stopChoice: {
+      title: (n: number) => `${n} background task${n === 1 ? '' : 's'} running. What should stop?`,
+      noTurn: (n: number) => `${n} background task${n === 1 ? '' : 's'} running; the turn ${n === 1 ? 'it' : 'they'} came from is over, so there is no turn to stop on its own.`,
+      failed: (why: string) => `Couldn't stop only this turn: ${why}.`,
+      turn: 'Stop this turn only',
+      turnHint: 'Background tasks go on and report back in the same box',
+      all: 'End everything',
+      allHint: 'Background tasks end too',
+      cancel: 'Keep going (Esc)',
+    },
     queue: 'Add to the queue (Enter)',
     send: 'Send (Enter)',
+    sendMenu: 'Send options',
+    sendModes: {
+      normal: { label: 'Queue', title: 'If someone is busy, it waits at the end of this chat’s queue' },
+      priority: {
+        label: 'Steer',
+        title:
+          'A busy recipient gets it without queueing, reads it after the current step and adjusts within the same turn (members that can’t yet read it after that turn); an idle one answers now, read-only',
+      },
+    },
+    sendAheadNow: 'Steer (Enter). Alt+Enter queues it',
+    queuedAhead: 'Steer with this one',
+    /** A message steering a busy member, hanging under that member's work (P01S04 D6, D8). */
+    followup: 'Steer',
+    /** Written into the member's turn in progress; the CLI hasn't confirmed it yet (P01S04C03). */
+    readAfterStep: 'Read after this step',
+    /** On the CEO's message: the member took it into the turn it was running (P01S04C03). */
+    steered: 'Taken into this turn',
+    /** On the CEO's message: the member's turn had ended, and its CLI read the message in a later turn (P01S14). */
+    steeredLate: 'Read in a later turn',
+    readAfterTurn: 'Read after this turn',
+    aheadRouting: 'choosing who answers…',
+    retract: 'Take back',
+    retractTitle: 'Take it back to the input before it is read',
     mode: 'Mode',
     autopilot: 'Autopilot',
     autopilotOn:
@@ -123,6 +158,15 @@ export const en = {
     autopilotOff: 'Autopilot off: after the check the lead waits for your decision',
     profile: 'Limit usage',
     access: 'What agents may do in the project',
+    members: {
+      button: (n: number, total: number) => `Members ${n}/${total}`,
+      title: 'Agents taking part in this chat',
+      keepOne: 'at least 1 stays',
+      left: 'not taking part (no routing, no @mentions)',
+      last: 'The last member stays',
+      only: 'This chat only',
+      all: 'Select all',
+    },
   },
 
   message: {
@@ -172,6 +216,13 @@ export const en = {
     thinking: 'Thinking',
     error: 'Error',
     stopped: 'Stopped',
+    background: 'Background tasks',
+    backgroundRunning: (n: number) => `${n} background task${n === 1 ? '' : 's'} running`,
+    turnStopped: (n: number) => `Turn stopped; ${n} background task${n === 1 ? '' : 's'} still running`,
+    backgroundStatus: { running: 'running', completed: 'completed', failed: 'failed', stopped: 'stopped', unknown: 'status unknown' } as Record<
+      'running' | 'completed' | 'failed' | 'stopped' | 'unknown',
+      string
+    >,
     route: {
       defaultModel: 'default',
       model: 'Model',
@@ -184,6 +235,7 @@ export const en = {
     tierTask: (tier: string) => `${tier} task`,
     tools: (n: number) => `${n} ${n === 1 ? 'action' : 'actions'}`,
     toolsFailed: (n: number) => `${n} failed`,
+    toolsStopped: (n: number) => `${n} stopped`,
     teamTasks: 'Team tasks',
     after: (tasks: string) => `after ${tasks}`,
     goToTask: 'Go to the run',
@@ -212,6 +264,7 @@ export const en = {
     noAgents: 'No agents available. Check that the CLIs are installed and enabled in the Harness settings.',
     routerNoAgents: 'No agents available: check the CLI installation and the Harness settings.',
     unavailable: (agents: string) => `Unavailable: ${agents}, skipping.`,
+    notMember: (agents: string) => `Not taking part in this chat: ${agents}. Add them in the Members menu under the input.`,
     reviewNeedsSecond: 'A review needs a second available agent.',
     planUnparsed: (isPlan: boolean) =>
       `Couldn’t parse the lead’s plan, no tasks were assigned. ${isPlan ? 'Click “Retry” under the plan.' : 'Click “Another iteration”.'}`,
@@ -226,6 +279,7 @@ export const en = {
     handoffDeferred: (waiting: string) => `Handoff postponed: the CEO has a new message. Waiting for an answer: ${waiting}.`,
     calledBy: (agent: string, from: string) => `${agent} (called by ${from})`,
     busy: ' (busy)',
+    leftOut: ' (not taking part in this chat)',
     noHandoff: (agents: string) => `Not handing the turn over: ${agents} unavailable right now.`,
     outOfQuota: (reset: string) => ` (out of quota, ${reset})`,
     takeover: (from: string, reset: string, to: string) => `${from} ran out of its subscription quota (${reset}). ${to} takes over.`,
@@ -240,6 +294,7 @@ export const en = {
     fix: (reviewer: string) => `fixes after ${reviewer}’s review`,
     stronger: 'the CEO asked for a stronger run',
     retry: 'retry after an error',
+    retryStopped: 'retry after a stop',
     takeover: (from: string) => `instead of ${from}, who ran out of quota`,
     debate: 'discussion round',
     brainstorm: 'brainstorm',
@@ -253,6 +308,8 @@ export const en = {
     manual: 'chosen manually',
     continued: 'continuing the agent’s work',
     mention: 'by mention',
+    side: 'side question while the chat is busy: read-only',
+    followup: 'steered during the previous turn: read right after it',
     heuristic: 'text heuristics',
   },
 
@@ -355,6 +412,8 @@ export const en = {
     notFound: (bin: string) => `“${bin}” not found`,
     agyNotInstalled: 'Antigravity CLI (agy) is not installed',
     stopped: 'stopped',
+    noTurn: 'this turn can no longer be stopped on its own',
+    stopUnconfirmed: 'the CLI did not confirm it',
     exited: (cli: string, code: number | null) => `${cli} exited with code ${code}`,
     // Not "not found": the orchestrator reads that as a stale session.
     missingCwd: (dir: string) => `the working folder is missing: ${dir}`,

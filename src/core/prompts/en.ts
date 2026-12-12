@@ -26,6 +26,11 @@ export const en = {
 
   parallelNote: '\n(The CEO addressed this message to several agents: they reply in parallel.)',
 
+  /** After the CEO's messages sent while the agent was still working on its previous reply (P01S04 D6). */
+  followupNote: '\n(The CEO sent this while you were still working on your previous reply. Take it into account now.)',
+  /** After a CEO message written into the turn in progress, read after the current step (P01S04C03). */
+  steerNote: '\n(The CEO sent this while you are working on this reply. Take it into account from your next step on, in this same reply.)',
+
   handoff: (single: string | undefined, quoted: string) =>
     [
       single ? `${single} addressed you in the team chat:` : 'Colleagues addressed you in the team chat:',
@@ -56,6 +61,7 @@ export const en = {
 
   stronger: 'The CEO asks you to redo this task more thoroughly and in more depth (you now have a stronger model and more reasoning).',
   retry: 'The previous attempt failed with an error. Do the task again.',
+  retryStopped: 'The user stopped the previous attempt before it finished. Finish the task.',
   takeover: (from: string) =>
     `${from} started this task but ran out of its subscription quota. It may have done part of the work: check the current state (git status / git diff, the files involved), then finish the task.`,
   taskQuote: (task: string) => `Task:\n"""\n${task}\n"""`,
@@ -176,6 +182,7 @@ export const en = {
     truncated: '\n…[truncated]',
     tasks: 'Tasks:',
     scope: (scope: string) => ` (scope: ${scope})`,
+    live: ' (still working: what it has written so far)',
   },
 
   classifier: (team: string, recent: string, task: string) =>

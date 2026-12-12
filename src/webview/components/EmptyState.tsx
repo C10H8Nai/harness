@@ -1,3 +1,4 @@
+import { usable } from '../../core/members';
 import type { AgentView, Mode } from '../../core/types';
 import { t, type Strings } from '../../i18n';
 import { AGENT_SHORT, cx } from '../util';
@@ -21,13 +22,13 @@ export function EmptyState({
   trusted: boolean;
   onPick: (text: string, mode: Mode) => void;
 }) {
-  const ready = agents.filter((a) => a.installed && a.enabled);
+  const ready = agents.filter(usable);
   const s = t();
   return (
     <div className="empty">
       <div className="empty-avatars">
         {agents.map((a) => (
-          <span key={a.id} className={cx('avatar', 'large', `agent-${a.id}`, !(a.installed && a.enabled) && 'off')}>
+          <span key={a.id} className={cx('avatar', 'large', `agent-${a.id}`, !usable(a) && 'off')}>
             {AGENT_SHORT[a.id]}
           </span>
         ))}
@@ -45,14 +46,14 @@ export function EmptyState({
 
       <div className="team-cards">
         {agents.map((a) => (
-          <div key={a.id} className={cx('team-card', `agent-${a.id}`, !(a.installed && a.enabled) && 'off')}>
+          <div key={a.id} className={cx('team-card', `agent-${a.id}`, !usable(a) && 'off', a.excluded && 'excluded')}>
             <span className={cx('avatar', 'small')}>{AGENT_SHORT[a.id]}</span>
             <div>
               <div className="team-card-name">
                 {a.label} {a.version && <span className="muted">{a.version}</span>}
               </div>
               <div className="team-card-hint">
-                {a.installed ? (a.enabled ? s.agents.taglines[a.id] : s.agents.disabledInSettings) : a.id === 'gemini' ? s.agents.installAgy : s.agents.cliNotFound}
+                {a.installed ? (a.enabled ? (a.excluded ? s.agents.notInChat : s.agents.taglines[a.id]) : s.agents.disabledInSettings) : a.id === 'gemini' ? s.agents.installAgy : s.agents.cliNotFound}
               </div>
             </div>
           </div>

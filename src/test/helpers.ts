@@ -86,6 +86,11 @@ ${APP_SERVER}`);
   return `if [ "$1" = "app-server" ]; then exec node "${join(dir, 'app-server.js')}"; fi`;
 }
 const VERSION = 'if [ "$1" = "--version" ]; then echo "0.0.0-fake"; exit 0; fi';
+/**
+ * Reads the prompt. A Claude run that takes messages mid-turn (`--input-format stream-json`, P01S04C03) keeps stdin
+ * open until its result, so there the first line is the whole prompt.
+ */
+const READ_STDIN = 'case " $* " in *" --input-format "*) read -r _ ;; *) cat > /dev/null ;; esac';
 /** Replays "$f"; a fixture "x.jsonl" may come with "x.stderr" (printed to stderr) and "x.exit" (the exit code). */
 const REPLAY = 'cat "$f"; s="${f%.jsonl}"; [ -f "$s.stderr" ] && cat "$s.stderr" >&2; [ -f "$s.exit" ] && exit "$(cat "$s.exit")"; exit 0';
 
@@ -93,7 +98,7 @@ const REPLAY = 'cat "$f"; s="${f%.jsonl}"; [ -f "$s.stderr" ] && cat "$s.stderr"
 export function fakeCli(fixture: string): string {
   const dir = mkdtempSync(join(tmpdir(), 'harness-fake-'));
   const bin = join(dir, 'cli');
-  writeFileSync(bin, `#!/bin/sh\n${VERSION}\n${SKIP_QUOTA}\n${appServer(dir, [fixture])}\ncat > /dev/null\nf="${resolve(__dirname, '../src/test/fixtures', fixture)}"\n${REPLAY}\n`);
+  writeFileSync(bin, `#!/bin/sh\n${VERSION}\n${SKIP_QUOTA}\n${appServer(dir, [fixture])}\n${READ_STDIN}\nf="${resolve(__dirname, '../src/test/fixtures', fixture)}"\n${REPLAY}\n`);
   chmodSync(bin, 0o755);
   return bin;
 }
@@ -118,7 +123,7 @@ export function fakeCliSeq(fixtures: string[]): string {
       VERSION,
       SKIP_QUOTA,
       appServer(dir, fixtures),
-      'cat > /dev/null',
+      READ_STDIN,
       `n=$(cat "${dir}/count" 2>/dev/null || echo 0)`,
       `echo $((n + 1)) > "${dir}/count"`,
       'case $n in',

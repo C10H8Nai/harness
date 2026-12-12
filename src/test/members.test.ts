@@ -1,0 +1,322 @@
+// Each chat's members (P00S03C01): the pick's checks, which agents a chat puts to work, and how tabs keep their pick.
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { chatMembers, pickMembers, toggleMember, usable, validMembers, withMembers, withValidMembers } from '../core/members';
+import { panelMemory, readPanelMemory } from '../core/restore';
+import { Router } from '../core/router';
+import { AGENT_IDS, messageText, type AgentAdapter, type AgentId, type AgentView, type Prefs, type ViewState } from '../core/types';
+import { ChatSession } from '../host/session';
+import { startHost, until } from './session-host';
+import { fakeWebview, mock } from './vscode-mock';
+
+process.env.CODEX_HOME = mkdtempSync(join(tmpdir(), 'harness-members-'));
+const pkg = require('../../package.json');
+const defaults = pkg.contributes.configuration.properties;
+
+const PREFS: Prefs = { mode: 'auto', profile: 'balanced', autonomy: 'readonly', autopilot: false };
+const view = (id: AgentId, more: Partial<AgentView> = {}): AgentView => ({ id, label: id, installed: true, enabled: true, busy: false, models: [], ...more });
+
+test('members: a malformed pick is dropped on load, the other prefs stay', () => {
+  assert.deepEqual(withValidMembers(PREFS), PREFS, 'prefs saved before members existed');
+  for (const agents of [[], ['claude', 'claude'], ['claude', 'grok'], 'claude', null]) {
+    assert.deepEqual(withValidMembers({ ...PREFS, autonomy: 'full', agents } as unknown as Prefs), { ...PREFS, autonomy: 'full' }, JSON.stringify(agents));
+  }
+  assert.deepEqual(withValidMembers({ ...PREFS, agents: ['codex', 'claude'] }).agents, ['codex', 'claude']);
+  assert.ok(validMembers(['gemini']));
+  assert.ok(!validMembers(['gemini', 'gemini']));
+
+  const memory = panelMemory('c1', true, { ...PREFS, agents: ['claude', 'codex'] });
+  assert.deepEqual(readPanelMemory(memory).prefs?.agents, ['claude', 'codex']);
+  assert.deepEqual(readPanelMemory({ ...memory, prefs: { ...PREFS, autonomy: 'full', agents: [] } }).prefs, { ...PREFS, autonomy: 'full' });
+  assert.deepEqual(readPanelMemory({ ...memory, prefs: { ...PREFS, agents: ['codex', 'codex'] } }).prefs, PREFS);
+  assert.equal(readPanelMemory({ ...memory, prefs: { ...PREFS, mode: 'solo', agents: ['codex'] } }).prefs, undefined, 'other bad prefs still drop the prefs');
+});
+
+test('members: ticking keeps one usable member; agents off in the settings or not installed cannot join', () => {
+  const all = AGENT_IDS.map((id) => view(id));
+  let prefs = toggleMember(all, PREFS, 'gemini')!;
+  assert.deepEqual(prefs.agents, ['claude', 'codex']);
+  prefs = toggleMember(all, prefs, 'codex')!;
+  assert.deepEqual(prefs.agents, ['claude']);
+  assert.equal(toggleMember(all, prefs, 'claude'), undefined, 'the last member stays');
+  prefs = toggleMember(all, toggleMember(all, prefs, 'gemini')!, 'codex')!;
+  assert.equal('agents' in prefs, false, 'everyone again: the prefs look as before members existed');
+  assert.deepEqual(pickMembers({ ...PREFS, agents: ['codex'] }, AGENT_IDS), PREFS);
+
+  const someOff = [view('claude'), view('codex', { installed: false }), view('gemini', { enabled: false })];
+  assert.equal(toggleMember(someOff, PREFS, 'codex'), undefined, 'not installed');
+  assert.equal(toggleMember(someOff, PREFS, 'gemini'), undefined, 'disabled in the settings');
+  assert.equal(toggleMember(someOff, PREFS, 'claude'), undefined, 'the only usable member');
+  assert.equal(toggleMember(someOff, { ...PREFS, agents: ['claude', 'codex'] }, 'claude'), undefined, 'Codex left alone could not work');
+
+  const narrowed = withMembers(all, { agents: ['claude', 'codex'] });
+  assert.deepEqual(narrowed.map((a) => [a.id, usable(a)]), [['claude', true], ['codex', true], ['gemini', false]]);
+  assert.ok(withMembers(narrowed, {}).every((a) => !('excluded' in a)), 'a chat without a pick has no flag at all');
+  assert.deepEqual(chatMembers(['claude', 'gemini'], { agents: ['claude', 'codex'] }), ['claude']);
+  assert.deepEqual(chatMembers(['claude', 'gemini'], {}), ['claude', 'gemini']);
+});
+
+// ---------- A chat session with in-process agents: what it puts to work ----------
+
+interface Run {
+  agent: AgentId;
+  prompt: string;
+  classifier: boolean;
+}
+
+const leadPlans = (prompt: string) => prompt.includes('team-plan') && !prompt.includes('team-status');
+const checks = (prompt: string) => prompt.includes('team-status');
+const plan = (tasks: { id: string; agent: AgentId; domain?: string; dependsOn?: string[] }[]) =>
+  `Plan.\n\n\`\`\`team-plan\n${JSON.stringify({
+    tasks: tasks.map((t) => ({ id: t.id, title: t.id, agent: t.agent, domain: t.domain ?? 'code', tier: 'standard', dependsOn: t.dependsOn ?? [], task: `do ${t.id}` })),
+  })}\n\`\`\``;
+
+/** A panel chat whose agents are stand-ins: every run is recorded (the classifier's apart) and none starts a CLI. */
+function chatWith(opts: { classifier?: 'llm' | 'heuristic'; replies?: Partial<Record<AgentId, (prompt: string) => string>> } = {}) {
+  const runs: Run[] = [];
+  const gates = new Map<AgentId, Promise<void>>();
+  const adapters = Object.fromEntries(
+    AGENT_IDS.map((id) => [
+      id,
+      {
+        id,
+        detect: async () => ({ id, installed: true }),
+        async run(req, onEvent) {
+          runs.push({ agent: id, prompt: req.prompt, classifier: !!req.jsonSchema });
+          const gate = gates.get(id);
+          gates.delete(id);
+          await gate;
+          const text = opts.replies?.[id]?.(req.prompt) ?? `${id}: done`;
+          onEvent({ kind: 'text', delta: text });
+          return { ok: true, text };
+        },
+      } satisfies AgentAdapter,
+    ]),
+  ) as unknown as Record<AgentId, AgentAdapter>;
+  const router = new Router(
+    () => ({ classifier: opts.classifier ?? 'heuristic', affinity: defaults['harness.routing.affinity'].default, models: defaults['harness.models'].default, strengths: {} }),
+    adapters,
+    () => tmpdir(),
+  );
+  const store = { save: async () => {}, setLast: async () => {} } as any;
+  const session = new ChatSession(
+    'panel',
+    PREFS,
+    {
+      adapters,
+      router,
+      log: { info: () => {}, error: () => {} },
+      cwd: () => tmpdir(),
+      available: () => [...AGENT_IDS],
+      limits: () => ({}),
+      onLimits: () => {},
+      onExhausted: () => {},
+      onRunEnd: () => {},
+      maxIterations: () => 1,
+      maxHandoffs: () => 3,
+    },
+    store,
+    () => {},
+    () => {},
+    () => {},
+  );
+  /** Agents started for work since run `from` (the classifier's runs aside). */
+  const worked = (from = 0) => runs.slice(from).filter((r) => !r.classifier).map((r) => r.agent);
+  const notices = () => session.orch.conversation.messages.filter((m) => m.role === 'system').map(messageText);
+  const messages = () => session.orch.conversation.messages;
+  /** The next run of `agent` waits until the returned function is called. */
+  const hold = (agent: AgentId) => {
+    let open!: () => void;
+    gates.set(agent, new Promise<void>((r) => (open = r)));
+    return () => open();
+  };
+  return { session, runs, worked, notices, messages, hold };
+}
+
+test('members: routing, the classifier, broadcasts, discussions and team plans use the chat\'s members only', async () => {
+  const { session, runs, worked, notices, messages } = chatWith({
+    classifier: 'llm',
+    replies: { claude: (p) => (leadPlans(p) ? plan([{ id: 't1', agent: 'gemini', domain: 'design' }, { id: 't2', agent: 'codex' }]) : 'claude: done') },
+  });
+  const duo: Prefs = { ...PREFS, agents: ['claude', 'codex'] };
+
+  await session.run({ type: 'send', text: '@all which database fits?', prefs: duo });
+  assert.deepEqual([...new Set(worked())].sort(), ['claude', 'codex'], 'both members discuss, a member sums up');
+  assert.ok(messages().some((m) => m.kind === 'synthesis'));
+
+  let from = runs.length;
+  await session.run({ type: 'send', text: 'Build the board screen with tests', prefs: { ...duo, mode: 'team' } });
+  const team = messages().find((m) => m.kind === 'plan')!;
+  assert.equal(team.agent, 'claude');
+  assert.deepEqual(team.plan?.map((t) => t.agent), ['claude', 'codex'], 'the lead named Gemini: a member takes the task');
+  assert.ok(worked(from).every((a) => a !== 'gemini'));
+
+  from = runs.length;
+  await session.run({ type: 'send', text: 'Refactor the parser module', prefs: { ...PREFS, agents: ['codex', 'gemini'] } });
+  assert.deepEqual(runs.slice(from).filter((r) => r.classifier).map((r) => r.agent), ['codex'], 'the cheapest member classifies, not Claude');
+  assert.ok(runs.slice(from).every((r) => r.agent !== 'claude'));
+
+  from = runs.length;
+  const before = messages().length;
+  await session.run({ type: 'send', text: '@claude take a look', prefs: { ...PREFS, agents: ['codex', 'gemini'] } });
+  assert.equal(runs.length, from, 'calling a non-member starts nobody, not even someone else');
+  assert.equal(messages().length, before + 2);
+  assert.match(notices().at(-1)!, /^Not taking part in this chat: Claude\./);
+
+  await session.run({ type: 'send', text: '@claude @codex take a look', prefs: { ...PREFS, agents: ['codex', 'gemini'] } });
+  assert.deepEqual(worked(from), ['codex'], 'the member named with it answers');
+});
+
+test('members: one member, an author left out, a handoff to someone left out', async () => {
+  const { session, worked, notices, messages } = chatWith({ replies: { codex: () => 'Fixed. @Claude, please check the parser.' } });
+  await session.run({ type: 'send', text: '@codex fix the parser', prefs: { ...PREFS, agents: ['codex', 'gemini'] } });
+  assert.deepEqual(worked(), ['codex']);
+  assert.match(notices().at(-1)!, /Claude \(not taking part in this chat\)/);
+
+  const work = messages().find((m) => m.agent === 'codex')!;
+  await session.run({ type: 'review', id: work.id });
+  assert.deepEqual(worked(), ['codex', 'gemini'], 'the only other member reviews');
+  const review = messages().find((m) => m.kind === 'review')!;
+
+  // Codex leaves: neither the review's fix nor a stronger rerun starts it.
+  session.setPrefs({ ...PREFS, agents: ['gemini'] });
+  await session.run({ type: 'fix', id: review.id });
+  await session.run({ type: 'rerun', id: work.id, stronger: true });
+  assert.deepEqual(worked(), ['codex', 'gemini']);
+  assert.deepEqual(notices().slice(-2), Array(2).fill('Not taking part in this chat: Codex. Add them in the Members menu under the input.'));
+  await session.run({ type: 'review', id: work.id });
+  assert.equal(notices().at(-1), 'A review needs a second available agent.', 'Gemini alone does not review the work of an author who left');
+  assert.deepEqual(worked(), ['codex', 'gemini']);
+
+  // One member: nobody to review with, team mode answers alone.
+  await session.run({ type: 'send', text: '@gemini sketch the board', prefs: { ...PREFS, agents: ['gemini'] } });
+  const sketch = messages().at(-1)!;
+  await session.run({ type: 'review', id: sketch.id });
+  assert.equal(notices().at(-1), 'A review needs a second available agent.');
+  await session.run({ type: 'send', text: 'Build the board', prefs: { ...PREFS, mode: 'team', agents: ['gemini'] } });
+  assert.deepEqual(worked(), ['codex', 'gemini', 'gemini', 'gemini']);
+  assert.equal(messages().at(-1)!.kind, 'answer');
+});
+
+test('members: a change mid-run leaves the planned round alone; the work after it goes to the new members', async () => {
+  const { session, runs, worked, messages, hold } = chatWith({
+    replies: {
+      claude: (p) => (leadPlans(p) ? plan([{ id: 't1', agent: 'codex' }, { id: 't3', agent: 'claude', domain: 'frontend', dependsOn: ['t1'] }]) : 'claude: done'),
+    },
+  });
+  const team: Prefs = { ...PREFS, mode: 'team', autonomy: 'auto' };
+  const open = hold('codex');
+  const running = session.run({ type: 'send', text: 'Build the task list', prefs: team });
+  await until(() => runs.some((r) => r.agent === 'codex') || undefined, 'codex task started');
+  session.setPrefs({ ...team, agents: ['codex', 'gemini'] });
+  open();
+  await running;
+  const planned = messages().find((m) => m.kind === 'plan')!;
+  assert.deepEqual(planned.plan?.map((t) => [t.id, t.agent, t.status]), [['t1', 'codex', 'done'], ['t3', 'claude', 'done']], 'the round runs as planned');
+  const report = messages().find((m) => m.kind === 'report')!;
+  assert.equal(report.agent, 'codex', 'the check after it goes to a member');
+  assert.deepEqual(worked(), ['claude', 'codex', 'claude', 'codex']);
+});
+
+test('members: an agent who leaves while the classifier or the lead is at work gets none of the new work', async () => {
+  const { session, runs, worked, messages, hold } = chatWith({
+    classifier: 'llm',
+    replies: { claude: (p) => (leadPlans(p) ? plan([{ id: 't1', agent: 'codex' }, { id: 't2', agent: 'gemini', domain: 'design' }]) : 'claude: done') },
+  });
+  // Claude classifies a coding task, Codex's by affinity; Codex leaves meanwhile.
+  let open = hold('claude');
+  let running = session.run({ type: 'send', text: 'Fix the bug in the parser code', prefs: PREFS });
+  await until(() => runs.some((r) => r.classifier) || undefined, 'classifier started');
+  session.setPrefs({ ...PREFS, agents: ['claude', 'gemini'] });
+  open();
+  await running;
+  assert.deepEqual(worked(), ['claude']);
+
+  // Claude writes the plan with a task for Codex; Codex leaves before the plan is back.
+  const team: Prefs = { ...PREFS, mode: 'team', autonomy: 'auto' };
+  const from = runs.length;
+  open = hold('claude');
+  running = session.run({ type: 'send', text: 'Build the board with its API', prefs: team });
+  await until(() => runs.length > from || undefined, 'lead planning');
+  session.setPrefs({ ...team, agents: ['claude', 'gemini'] });
+  open();
+  await running;
+  const planned = messages().find((m) => m.kind === 'plan')!;
+  assert.deepEqual(planned.plan?.map((t) => [t.id, t.agent, t.status]), [['t1', 'claude', 'done'], ['t2', 'gemini', 'done']]);
+  assert.ok(!worked(from).includes('codex'));
+});
+
+test('members: «Another iteration» hands the ready plan\'s tasks of an agent who left to the members', async () => {
+  const { session, runs, worked, messages } = chatWith({
+    replies: {
+      claude: (p) =>
+        checks(p) ? `Checked.\n\n${plan([{ id: 'b1', agent: 'codex' }])}\n\n\`\`\`team-status\n{"status": "continue", "reason": "tests"}\n\`\`\``
+        : leadPlans(p) ? plan([{ id: 'a1', agent: 'codex' }])
+        : 'claude: done',
+    },
+  });
+  const team: Prefs = { ...PREFS, mode: 'team', autonomy: 'auto' };
+  await session.run({ type: 'send', text: 'Build the API', prefs: team });
+  const report = messages().find((m) => m.kind === 'report')!;
+  assert.deepEqual(report.plan?.map((t) => [t.agent, t.status]), [['codex', 'pending']]);
+
+  session.setPrefs({ ...team, agents: ['claude', 'gemini'] });
+  const from = runs.length;
+  await session.run({ type: 'continueTeam', id: report.id });
+  assert.deepEqual(report.plan?.map((t) => [t.agent, t.status]), [['claude', 'done']]);
+  assert.ok(!worked(from).includes('codex'));
+});
+
+// ---------- The extension host: each tab keeps its own pick ----------
+
+type Web = ReturnType<typeof fakeWebview>;
+const latest = (web: Web) => web.posted.filter((m) => m.type === 'state').at(-1)?.state as ViewState;
+async function snapshot(web: Web) {
+  await web.send({ type: 'ready' });
+  return latest(web);
+}
+const excluded = (s: ViewState) => s.agents.filter((a) => a.excluded).map((a) => a.id);
+
+test('members: tabs keep their own pick; a new tab starts with the last one; a reload brings each back', async (t) => {
+  const { sidebar, restore, context, dispose } = startHost();
+  t.after(dispose);
+  await snapshot(sidebar);
+  await until(() => latest(sidebar)?.agents.every((a) => a.installed) || undefined, 'agents installed');
+  assert.ok(latest(sidebar).agents.every((a) => !('excluded' in a)), 'without a pick the state is as before');
+
+  // The sidebar picks Codex + Gemini, then moves to an editor tab with its pick.
+  await sidebar.send({ type: 'prefs', prefs: { ...PREFS, agents: ['codex', 'gemini'] } });
+  assert.deepEqual(excluded(await snapshot(sidebar)), ['claude']);
+  const opening = mock.commands.get('harness.openInEditor')!();
+  await until(() => sidebar.posted.at(-1)?.type === 'takeDraft' || undefined, 'draft requested');
+  await sidebar.send({ type: 'sidebarDraft', draft: '' });
+  await opening;
+  const a = mock.panels.at(-1)!;
+  assert.deepEqual((await snapshot(a.webview)).prefs.agents, ['codex', 'gemini']);
+  assert.deepEqual(excluded(latest(a.webview)), ['claude']);
+
+  await a.webview.send({ type: 'prefs', prefs: { ...PREFS, agents: ['claude', 'codex'] } });
+  await a.webview.send({ type: 'newChat' });
+  const b = mock.panels.at(-1)!;
+  assert.deepEqual((await snapshot(b.webview)).prefs.agents, ['claude', 'codex'], 'a new tab starts with the last pick');
+  await b.webview.send({ type: 'prefs', prefs: { ...PREFS, agents: ['claude', 'gemini'] } });
+  assert.deepEqual(excluded(await snapshot(a.webview)), ['gemini']);
+  assert.deepEqual(excluded(await snapshot(b.webview)), ['codex']);
+  assert.deepEqual(context.globalState.get('harness.prefs').agents, ['claude', 'gemini']);
+  await sidebar.send({ type: 'prefs', prefs: PREFS });
+  assert.equal(context.workspaceState.get('harness.sidebarPrefs').agents, undefined);
+
+  // A reload: each restored tab comes back with the pick it remembered; a malformed one only loses the pick.
+  const restored = restore(panelMemory(latest(a.webview).conversation.id, true, { ...PREFS, agents: ['claude', 'codex'] }));
+  await restored.done;
+  assert.deepEqual(excluded(await snapshot(restored.panel.webview)), ['gemini']);
+  const broken = restore({ newChat: true, prefs: { ...PREFS, autonomy: 'full', agents: ['codex', 'codex'] } });
+  await broken.done;
+  const fresh = await snapshot(broken.panel.webview);
+  assert.equal(fresh.prefs.autonomy, 'full');
+  assert.equal(fresh.prefs.agents, undefined);
+  assert.deepEqual(excluded(fresh), []);
+});

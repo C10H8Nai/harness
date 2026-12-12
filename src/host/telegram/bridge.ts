@@ -1,3 +1,4 @@
+import { usable } from '../../core/members';
 import { parseMentions } from '../../core/orchestrator';
 import { stripPlanBlock } from '../../core/plan';
 import { type Logger, truncate } from '../../core/proc';
@@ -24,9 +25,13 @@ import { chunkMarkdown, escapeHtml, markdownToHtml, preview } from './format';
 export type Bot = Pick<TelegramApi, 'getUpdates' | 'send' | 'edit' | 'delete' | 'answer' | 'setCommands' | 'deleteWebhook'>;
 
 /** The controller, as the webview sees it: the state to show, and the same messages the webview sends. */
-export interface BridgeHost {
+export interface BridgeTarget {
   state(): ViewState;
   post(m: ToHost): Promise<void>;
+}
+
+export interface BridgeHost extends BridgeTarget {
+  locate(kind: 'conversation' | 'message' | 'round', id: string): BridgeTarget | undefined;
 }
 
 export interface BridgeDeps {
@@ -89,8 +94,8 @@ export class TelegramBridge {
   /** Telegram message → chat message, so a reply continues with that agent. */
   private origin = new Map<number, string>();
   /** CEO messages sent from Telegram: not echoed back. */
-  private own: string[] = [];
-  private status?: { id: number; text: string; at: number };
+  private own: { conversation: string; text: string }[] = [];
+  private status?: { id: number; text: string; at: number; conversation: string };
   private postedSinceStatus = false;
   private out: Promise<void> = Promise.resolve();
   private syncTimer?: NodeJS.Timeout;
@@ -135,6 +140,11 @@ export class TelegramBridge {
   }
 
   /** The host's state changed: mirror it shortly (changes come in bursts while agents stream). */
+  targetChanged(): void {
+    // 切頁當下先記住歷史，避免短任務在下一次畫面更新前就完成而被略過。
+    if (this.paired && this.poll) this.sync();
+  }
+
   schedule(): void {
     if (this.syncTimer || !this.poll) return;
     this.syncTimer = setTimeout(() => {
@@ -207,7 +217,7 @@ export class TelegramBridge {
     const agent = replyTo !== undefined ? this.find(this.origin.get(replyTo))?.agent : undefined;
     const mentions = parseMentions(text);
     const body = agent && !mentions.agents.length && !mentions.all ? `@${agent} ${text}` : text;
-    this.own = [...this.own.slice(-19), body];
+    this.own = [...this.own.slice(-19), { conversation: state.conversation.id, text: body }];
     await this.deps.host.post({ type: 'send', text: body, prefs: state.prefs });
     const queue = this.deps.host.state().queue.length;
     if (state.running && queue) return this.reply(s.queued(queue), { silent: true });
@@ -262,11 +272,11 @@ export class TelegramBridge {
     };
     if (run[kind]) {
       if (!state.trusted) return toast(s.untrusted);
-      if (state.running) return toast(s.busy);
-      const known = kind === 'd' ? state.conversation.messages.some((m) => m.round === arg) : !!this.find(arg);
-      if (!known) return toast(s.otherChat);
+      const source = this.deps.host.locate(kind === 'd' ? 'round' : 'message', arg);
+      if ((source?.state() ?? state).running) return toast(s.busy);
+      if (!source) return toast(s.otherChat);
       await toast(s.accepted);
-      return this.deps.host.post(run[kind](arg));
+      return source.post(run[kind](arg));
     }
     switch (kind) {
       case 'm': {
@@ -278,17 +288,23 @@ export class TelegramBridge {
       case 'o':
         await toast();
         return this.deps.host.post({ type: 'openChat', id: arg });
-      case 'x':
-        await this.deps.host.post({ type: 'stop' });
+      case 'x': {
+        const source = this.deps.host.locate('conversation', arg);
+        if (!source) return toast(s.otherChat);
+        await source.post({ type: 'stop' });
         return toast(s.stopped);
+      }
       case 'q':
         if (!isAgent(arg)) return toast();
         await this.deps.host.post({ type: 'resetQuota', agent: arg });
         return toast(s.quotaBack(AGENT_LABELS[arg]));
       case 'P': {
-        const [setting, value] = arg.split(':');
+        const [setting, value, id] = arg.split(':');
+        const confirmFull = setting === 'access' && value === 'full!';
+        const source = this.deps.host.locate('conversation', confirmFull ? id ?? '' : state.conversation.id);
+        if (!source) return toast(s.otherChat);
         await toast();
-        return this.setting(setting as Setting, value, value === 'full!');
+        return this.setting(setting as Setting, value, confirmFull, source);
       }
       case 'M':
         await toast();
@@ -297,6 +313,7 @@ export class TelegramBridge {
         const [agent, index] = arg.split(':');
         const view = state.agents.find((a) => a.id === agent);
         if (!view) return toast();
+        if (view.excluded) return toast(t().notices.notMember(view.label));
         await toast();
         return this.pin(view, index === '-' ? undefined : view.models[Number(index)]);
       }
@@ -307,9 +324,9 @@ export class TelegramBridge {
 
   // ---------- Commands ----------
 
-  private async setting(name: Setting, value?: string, confirmed = false): Promise<unknown> {
+  private async setting(name: Setting, value?: string, confirmed = false, target: BridgeTarget = this.deps.host): Promise<unknown> {
     const s = t().telegram;
-    const prefs = this.deps.host.state().prefs;
+    const prefs = target.state().prefs;
     const values: readonly string[] = SETTINGS[name];
     const v = value?.replace(/!$/, '').toLowerCase();
     if (!v || !values.includes(v)) {
@@ -318,7 +335,7 @@ export class TelegramBridge {
       return this.reply(s.choose(settingName(name)), { keyboard, silent: true });
     }
     if (name === 'access' && v === 'full' && !confirmed) {
-      return this.reply(s.confirmFull, { keyboard: [[{ text: s.confirmFullButton, callback_data: 'P:access:full!' }]], silent: true });
+      return this.reply(s.confirmFull, { keyboard: [[{ text: s.confirmFullButton, callback_data: `P:access:full!:${target.state().conversation.id}` }]], silent: true });
     }
     const next: Prefs =
       name === 'mode'
@@ -328,7 +345,7 @@ export class TelegramBridge {
           : name === 'access'
             ? { ...prefs, autonomy: v as Prefs['autonomy'] }
             : { ...prefs, autopilot: v === 'on' };
-    await this.deps.host.post({ type: 'prefs', prefs: next });
+    await target.post({ type: 'prefs', prefs: next });
     return this.reply(s.set(settingName(name), settingLabel(name, v)), { silent: true });
   }
 
@@ -338,12 +355,15 @@ export class TelegramBridge {
     const pins = state.prefs.models ?? {};
     const id = agentArg ? agentAlias(agentArg) : undefined;
     if (agentArg && !id) return this.reply(s.unknownAgent);
+    // A chat that left agents out lists only its members; a chat with everyone keeps the full list.
+    const shown = state.agents.filter((a) => !a.excluded);
     if (!id) {
-      const lines = state.agents.map((a) => (pins[a.id] ? s.pinned(a.label, `<code>${escapeHtml(pins[a.id]!)}</code>`) : s.unpinned(a.label)));
-      const keyboard = [state.agents.filter((a) => a.installed && a.enabled).map((a) => ({ text: a.label, callback_data: `M:${a.id}` }))];
+      const lines = shown.map((a) => (pins[a.id] ? s.pinned(a.label, `<code>${escapeHtml(pins[a.id]!)}</code>`) : s.unpinned(a.label)));
+      const keyboard = [shown.filter(usable).map((a) => ({ text: a.label, callback_data: `M:${a.id}` }))];
       return this.reply([s.models, ...lines].join('\n'), { keyboard, silent: true });
     }
     const view = state.agents.find((a) => a.id === id)!;
+    if (view.excluded) return this.reply(escapeHtml(t().notices.notMember(view.label)), { silent: true });
     if (!modelArg) {
       const rows: Keyboard = [[{ text: `${pins[id] ? '' : '✓ '}${s.auto}`, callback_data: `pin:${id}:-` }]];
       // callback_data is capped at 64 bytes: the model goes by its index in the list.
@@ -383,7 +403,7 @@ export class TelegramBridge {
       const until = exhaustedUntil(a.limits);
       const pinned = state.prefs.models?.[a.id];
       const parts = [
-        !a.installed || !a.enabled ? s.agentOff : a.busy ? s.agentBusy : s.agentIdle,
+        !usable(a) ? s.agentOff : a.busy ? s.agentBusy : s.agentIdle,
         until ? s.outOfQuota(formatReset(until)) : limitsLine(a),
         pinned ? `📌 <code>${escapeHtml(pinned)}</code>` : '',
       ].filter(Boolean);
@@ -414,7 +434,7 @@ export class TelegramBridge {
       ],
     ];
     for (const a of state.agents) if (exhaustedUntil(a.limits)) rows.push([{ text: t().telegram.quotaBackButton(a.label), callback_data: `q:${a.id}` }]);
-    if (state.running) rows.unshift([{ text: t().telegram.stop, callback_data: 'x:' }]);
+    if (state.running) rows.unshift([{ text: t().telegram.stop, callback_data: `x:${state.conversation.id}` }]);
     return rows;
   }
 
@@ -450,7 +470,7 @@ export class TelegramBridge {
     if (m.role === 'user') {
       if (prev) return;
       const text = messageText(m);
-      const own = this.own.indexOf(text);
+      const own = this.own.findIndex((entry) => entry.conversation === state.conversation.id && entry.text === text);
       if (own >= 0) {
         this.own.splice(own, 1);
         this.sent.set(m.id, { ids: [], sig: '', history: true });
@@ -539,7 +559,7 @@ export class TelegramBridge {
     const row: { text: string; callback_data: string }[] = [];
     const work = m.kind !== 'synthesis' && m.kind !== 'review' && m.kind !== 'plan';
     const redoable = work && m.kind !== 'task' && m.kind !== 'report';
-    const canReview = state.agents.filter((x) => x.installed && x.enabled).length >= 2;
+    const canReview = state.agents.filter(usable).length >= 2;
     if (m.status === 'error' || m.status === 'stopped') {
       const out = m.agent && exhaustedUntil(state.agents.find((x) => x.id === m.agent)?.limits);
       const elsewhere = out && m.kind !== 'brainstorm' && m.kind !== 'debate' && m.kind !== 'fix';
@@ -580,15 +600,16 @@ export class TelegramBridge {
       return;
     }
     const now = Date.now();
-    if (current && (current.text === text || now - current.at < STATUS_EVERY_MS)) return;
-    const keyboard = [[{ text: t().telegram.stop, callback_data: 'x:' }]];
-    if (current && !this.postedSinceStatus) {
+    const conversation = state.conversation.id;
+    if (current?.conversation === conversation && (current.text === text || now - current.at < STATUS_EVERY_MS)) return;
+    const keyboard = [[{ text: t().telegram.stop, callback_data: `x:${state.conversation.id}` }]];
+    if (current?.conversation === conversation && !this.postedSinceStatus) {
       Object.assign(current, { text, at: now });
       this.enqueue(() => this.editHtml(current.id, text, keyboard));
       return;
     }
     this.postedSinceStatus = false;
-    const next = { id: 0, text, at: now };
+    const next = { id: 0, text, at: now, conversation };
     this.status = next;
     this.enqueue(async () => {
       if (current) await this.deps.bot.delete(this.chatId!, current.id).catch(() => {});
@@ -676,7 +697,7 @@ export class TelegramBridge {
   }
 
   private find(id: string | undefined): ChatMessage | undefined {
-    return id ? this.deps.host.state().conversation.messages.find((m) => m.id === id) : undefined;
+    return id ? this.deps.host.locate('message', id)?.state().conversation.messages.find((m) => m.id === id) : undefined;
   }
 
   private workspace(): string {
