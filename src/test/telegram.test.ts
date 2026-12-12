@@ -175,7 +175,8 @@ test('telegram bridge: link a chat with a one-time code, then watch and steer th
 
     // A task from the phone runs like one typed in the chat; the answer comes back with the message's buttons.
     tg.say('@codex почини парсер');
-    const answer = await until(() => texts().find((x) => x.includes('<b>Codex</b>')), 'codex answer in telegram');
+    // The progress message can mention the same member before the answer reaches Telegram.
+    const answer = await until(() => texts().find((x) => x.startsWith('✅ <b>Codex</b>')), 'codex answer in telegram');
     assert.match(answer, /^✅ <b>Codex<\/b> · <code>gpt-6\.1-sol<\/code>\n\nicon\.svg/);
     const codexMsg = last()!.conversation.messages.find((m) => m.agent === 'codex')!;
     const buttons = tg.sent().find((c) => c.body.text === answer)!.body.reply_markup.inline_keyboard.flat().map((b: any) => b.callback_data);
@@ -184,7 +185,7 @@ test('telegram bridge: link a chat with a one-time code, then watch and steer th
 
     // Work started in VS Code shows up too, with the CEO's message.
     webview.send({ type: 'send', text: '@claude привет из VS Code', prefs: last()!.prefs });
-    await until(() => texts().some((x) => x.includes('<b>Claude</b>')), 'claude answer in telegram');
+    const claudeTg = await until(() => tg.sent().find((c) => String(c.body.text).startsWith('✅ <b>Claude</b>')), 'claude answer in telegram');
     assert.ok(texts().some((x) => x === '👤 <b>CEO</b>: @claude привет из VS Code'));
 
     // Buttons act like the webview's: a review by another vendor.
@@ -193,7 +194,6 @@ test('telegram bridge: link a chat with a one-time code, then watch and steer th
     assert.ok(tg.calls.some((c) => c.method === 'answerCallbackQuery' && c.body.text === 'Принято'));
 
     // Replying to an agent's message continues with that agent.
-    const claudeTg = tg.sent().find((c) => String(c.body.text).includes('<b>Claude</b>'))!;
     tg.say('а подробнее?', OWNER, { reply_to_message: { message_id: claudeTg.id, date: now(), chat: { id: OWNER, type: 'private' } } });
     await until(() => last()?.conversation.messages.some((m) => m.role === 'user' && m.parts.some((p: any) => p.text === '@claude а подробнее?')), 'reply goes to Claude');
     await until(() => !last()?.running, 'claude answered');
