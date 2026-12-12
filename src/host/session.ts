@@ -53,6 +53,7 @@ export class ChatSession {
       // Mid-run saves (P01S13): a chat left for another tab's history is saved without becoming the last one opened.
       onCheckpoint: (conv) => void store.save(conv, this.kind === 'sidebar' && conv === this.orch.conversation),
       hasQueued: () => this.queue.length > 0,
+      fromPhone: () => this.fromPhone,
       // The text waits in the chat until the view has it: saved now, a reload before that still finds it.
       onReturned: (conv) => {
         void store.save(conv, this.kind === 'sidebar' && conv === this.orch.conversation).then(historyChanged);

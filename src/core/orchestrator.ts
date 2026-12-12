@@ -76,6 +76,8 @@ export interface OrchestratorDeps {
   maxIterations: () => number;
   /** The CEO queued a message: autopilot yields to it at the next iteration boundary. */
   hasQueued: () => boolean;
+  /** Private Telegram chats keep their original mention rules. */
+  fromPhone?: () => boolean;
   /** How many rounds in a row agents may hand the turn to each other by @mention (0 — never). */
   maxHandoffs: () => number;
   /** Permissions for brainstorms, discussion rounds and their synthesis (the panel's setting is for other work). */
@@ -165,7 +167,11 @@ export function mentionTaken(word: string, id?: AgentId): boolean {
   return mentionTarget(word) !== undefined || (id !== undefined && !!nameProblem(id, word));
 }
 
-export function parseMentions(text: string): { agents: AgentId[]; all: boolean } {
+export function parseMentions(text: string, phone = false): { agents: AgentId[]; all: boolean } {
+  return scanMentions(phone ? text : mentionProse(text));
+}
+
+function scanMentions(text: string): { agents: AgentId[]; all: boolean } {
   const agents = new Set<AgentId>();
   let all = false;
   // Not after a Latin or Cyrillic letter or a digit (admin@example.local); CJK writes `請@栞` without a space.
@@ -199,23 +205,41 @@ type MarkdownToken = ReturnType<MarkdownIt['parse']>[number];
  * Colleagues an agent addresses in its reply. Code blocks, inline code and quotes cite text rather than address
  * anyone: agents put a name in backticks to talk about a colleague without passing the turn.
  */
-export function handoffMentions(text: string): { agents: AgentId[]; all: boolean } {
+export function handoffMentions(text: string, phone = false): { agents: AgentId[]; all: boolean } {
   // A quote is any line starting with `>`, even one Markdown would join to the paragraph above.
   const unquoted = text
     .split('\n')
     .filter((line) => !/^\s*>/.test(line))
     .join('\n');
-  // Code blocks aren't inline tokens; each paragraph, heading, list item and table cell is one, read on its own.
-  const prose = markdown
-    .parse(unquoted, {})
-    .filter((token) => token.type === 'inline')
-    .map((token) => proseOf(token.children ?? []));
-  return parseMentions(prose.join('\n'));
+  return scanMentions(mentionProse(unquoted, phone));
 }
 
-/** The words of one block. Inline code and images drop out; markup becomes a space, so neighbours stay apart. */
-function proseOf(children: MarkdownToken[]): string {
-  return children.map((c) => (c.type === 'text' ? c.content : c.type.endsWith('break') ? '\n' : ' ')).join('');
+/** Only filter the routing copy. The original request, including code and paths, still goes to the agent. */
+function mentionProse(text: string, phone = false): string {
+  if (!text.includes('@')) return '';
+  // Markdown unescapes \@, losing the separator in a Windows path.
+  const source = phone ? text : text.replace(/\\@/g, '/@');
+  return markdown
+    .parse(source, {})
+    .filter((token) => token.type === 'inline')
+    .map((token) => proseOf(token.children ?? [], phone))
+    .join('\n');
+}
+
+function proseOf(children: MarkdownToken[], phone: boolean): string {
+  let link = false;
+  return children.map((c) => {
+    if (c.type === 'link_open') link = true;
+    if (c.type === 'link_close') link = false;
+    if (c.type !== 'text') return c.type.endsWith('break') ? '\n' : ' ';
+    if (phone) return c.content;
+    // Linkify may include the next CJK sentence in a URL. Other schemes (e.g. vscode:) remain plain text.
+    const words = link
+      ? c.content.replace(/^[^，。！？；、]*/u, ' ')
+      : c.content.replace(/\b[a-z][\w+.-]*:\/\/[^\s，。！？；、]*/giu, ' ');
+    // Both /@team and a standalone @team/package are data. A space before /compact still leaves a real mention.
+    return words.replace(/(?<=[\\/])@|@(?=[\p{L}\p{N}_-]+(?:[\\/]|\.[a-z0-9]))/giu, ' ');
+  }).join('');
 }
 
 export function newConversation(): Conversation {
@@ -358,7 +382,7 @@ export class Orchestrator {
       return this.settle();
     }
 
-    const mentions = parseMentions(text);
+    const mentions = parseMentions(text, this.deps.fromPhone?.());
     const mentioned = (to ?? mentions.agents).filter((a) => available.includes(a));
     // Recipients chosen when the message was sent ahead may have left since: they are named like the mentions.
     const outsiders = this.mentionNotices(to ? AGENT_IDS.filter((a) => to.includes(a) || mentions.agents.includes(a)) : mentions.agents, user.id);
@@ -369,7 +393,7 @@ export class Orchestrator {
     const discussion = (prefs.mode === 'brainstorm' || mentions.all) && (!to || mentioned.length >= 2);
     const teamWork = !discussion && prefs.mode === 'team' && mentioned.length !== 1;
     // Auto mode with an owner picked (P01S08): a message naming nobody is the owner's, as if it named them.
-    const owner = this.ownerOf(text, prefs, to);
+    const owner = this.ownerOf(mentions, prefs, to);
     if (owner && !this.roleReady(owner, 'owner', user.id)) return this.settle();
     // Team work with a lead who can't lead now waits for the CEO to pick again, even in a chat down to one member
     // who would otherwise answer it alone.
@@ -446,7 +470,7 @@ export class Orchestrator {
     if (!available.length) return refuse((anchor) => this.nobody(prefs, anchor));
     if (mentions.agents.length) return refuse((anchor) => this.mentionNotices(mentions.agents, anchor));
     // Auto mode with an owner picked (P01S08): the owner gets it, and the router doesn't choose.
-    const owner = this.ownerOf(text, prefs);
+    const owner = this.ownerOf(mentions, prefs);
     if (owner) return this.roleReady(owner, 'owner') ? { to: [owner], one: true } : refuse((anchor) => this.roleReady(owner, 'owner', anchor));
     const ac = this.track();
     try {
@@ -471,7 +495,8 @@ export class Orchestrator {
     const userIdx = conv.messages.indexOf(user);
     const copies = (conv.followups ?? []).filter((f) => id && f.id === id);
     for (const f of copies) f.posted = user.id;
-    this.mentionNotices(parseMentions(text).agents, user.id);
+    const mentions = parseMentions(text);
+    this.mentionNotices(mentions.agents, user.id);
     const ctx = { ...this.routeContext(prefs, userIdx), autonomy: 'readonly' as const };
     try {
       await Promise.all(
@@ -479,7 +504,7 @@ export class Orchestrator {
           const route = this.deps.router.forAgent(agent, text, ctx);
           route.reason = t().reasons.side;
           // The owner answering aside is still the owner (P01S08): a retry stays with them.
-          const picked = this.ownerOf(text, prefs, [agent]) === agent;
+          const picked = this.ownerOf(mentions, prefs, [agent]) === agent;
           const task = ceoTask(text, agents.length + copies.length > 1);
           return this.side(agent, this.dispatch({ route, task, kind: 'answer', replyTo: user.id, contextUntil: userIdx - 1, seenAfter: userIdx, side: true, ...(picked && { picked: true }) }));
         }),
@@ -969,7 +994,7 @@ export class Orchestrator {
     // A hand-picked moderator who can't sum up now leaves the answers as they are (P01S08); nobody else sums up.
     // A discussion the CEO addressed to some agents only is theirs: the moderator must be one of them.
     const picked = pickedFor(prefs, 'moderator');
-    const named = parseMentions(messageText(question));
+    const named = parseMentions(messageText(question), this.deps.fromPhone?.());
     const addressed = !named.all && named.agents.length >= 2 ? named.agents : undefined;
     if (picked && !this.roleReady(picked, 'moderator', ok[ok.length - 1].id, scope ?? addressed)) return;
     const moderator = picked ?? this.deps.router.pickAgent({ domain: 'planning' }, { ...ctx, available: pool, manual: manualMembers(pool, scope ?? prefs.agents), busy: new Set() });
@@ -1331,7 +1356,7 @@ export class Orchestrator {
     const skipped = new Set<AgentId>();
     for (const m of replies) {
       if (m.status !== 'done' || !m.agent || !HANDOFF_KINDS.has(m.kind)) continue;
-      const { agents, all } = handoffMentions(messageText(m));
+      const { agents, all } = handoffMentions(messageText(m), this.deps.fromPhone?.());
       for (const agent of all ? AGENT_IDS : agents) {
         if (agent === m.agent || (all && !available.includes(agent))) continue;
         if (!available.includes(agent) || busy.has(agent) || this.exhausted(agent)) {
@@ -1357,7 +1382,7 @@ export class Orchestrator {
     const ctx = this.routeContext(prefs, last + 1);
     // The request keeps the level of the work it continues: the caller's and the agent's own.
     const floor = highestTier([this.lastTier(agent, last + 1), ...from.map((m) => m.route?.tier)]);
-    const asked = from.map((m) => addressedTo(messageText(m), agent)).join('\n\n');
+    const asked = from.map((m) => addressedTo(messageText(m), agent, this.deps.fromPhone?.())).join('\n\n');
     const route = this.deps.router.forAgent(agent, asked, ctx, undefined, floor);
     route.reason = t().reasons.askedBy(senders(from));
     const prompt = handoffTask(from);
@@ -1874,8 +1899,7 @@ export class Orchestrator {
    * The owner picked for auto mode (P01S08) when the message is theirs: auto mode, naming nobody, and, if it was
    * sent ahead (`to`), given to the owner alone. Undefined otherwise.
    */
-  private ownerOf(text: string, prefs: Prefs, to?: readonly AgentId[]): AgentId | undefined {
-    const mentions = parseMentions(text);
+  private ownerOf(mentions: ReturnType<typeof parseMentions>, prefs: Prefs, to?: readonly AgentId[]): AgentId | undefined {
     const owner = prefs.mode === 'auto' && !mentions.agents.length && !mentions.all ? pickedFor(prefs, 'owner') : undefined;
     return owner && (!to || (to.length === 1 && to[0] === owner)) ? owner : undefined;
   }
@@ -2006,11 +2030,11 @@ function senders(from: ChatMessage[]): string {
 }
 
 /** The paragraphs of a reply that address `agent`: what is asked of it, to judge the request's size. */
-function addressedTo(text: string, agent: AgentId): string {
+function addressedTo(text: string, agent: AgentId, phone = false): string {
   return text
     .split(/\n\s*\n/)
     .filter((p) => {
-      const m = handoffMentions(p);
+      const m = handoffMentions(p, phone);
       return m.all || m.agents.includes(agent);
     })
     .join('\n\n');
