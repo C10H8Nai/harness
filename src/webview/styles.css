@@ -465,6 +465,22 @@ textarea:focus-visible {
 
 /* ---------- Messages ---------- */
 
+.save-warning {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  padding: 5px 10px;
+  color: var(--warn);
+  background: var(--surface);
+}
+
+.save-warning button {
+  color: var(--vscode-textLink-foreground);
+  text-decoration: underline;
+}
+
 .messages {
   flex: 1;
   overflow-y: auto;

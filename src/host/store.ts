@@ -12,6 +12,8 @@ interface IndexEntry {
   blank?: true;
 }
 
+type PendingSave = { chat: Conversation; status: 'failed' | 'retrying' | 'retryFailed' };
+
 const INDEX_KEY = 'harness.conversations';
 const LAST_KEY = 'harness.lastConversation';
 const MAX_HISTORY = 100;
@@ -26,7 +28,34 @@ export class ConversationStore {
   /** Chats deleted in this window: a save still on its way (a run settling, a delayed write) must not bring one back. */
   private readonly removed = new Set<string>();
 
-  constructor(private readonly context: vscode.ExtensionContext) {}
+  // A failed first write has no index entry. Keep the live chat reachable until saved or explicitly deleted.
+  private readonly unsaved = new Map<string, PendingSave>();
+
+  constructor(private readonly context: vscode.ExtensionContext, private readonly changed?: () => void) {}
+
+  saveStatus(id: string): PendingSave['status'] | undefined {
+    return this.unsaved.get(id)?.status;
+  }
+
+  /** For desktop history only. A successful save must never persist another chat's in-memory entry. */
+  history(): (IndexEntry & { unsaved?: boolean })[] {
+    const entries = this.list();
+    if (!this.unsaved.size) return entries;
+    const pending = [...this.unsaved.values()].map(({ chat }) => ({ ...this.entry(chat), unsaved: true }));
+    return [...pending, ...entries.filter((e) => !this.unsaved.has(e.id))].sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  async retry(conv: Conversation, last = true): Promise<void> {
+    const pending = this.unsaved.get(conv.id);
+    if (!pending || pending.status === 'retrying') return;
+    pending.status = 'retrying';
+    this.changed?.();
+    await this.save(conv, last);
+    if (this.unsaved.get(conv.id) === pending) {
+      pending.status = 'retryFailed';
+      this.changed?.();
+    }
+  }
 
   private queued(write: () => Promise<void>): Promise<void> {
     const run = this.writes.then(write);
@@ -47,6 +76,9 @@ export class ConversationStore {
   }
 
   async load(id: string): Promise<Conversation | undefined> {
+    await this.writes;
+    const failed = this.unsaved.get(id);
+    if (failed) return failed.chat;
     try {
       const bytes = await vscode.workspace.fs.readFile(vscode.Uri.joinPath(this.dir, `${id}.json`));
       return JSON.parse(Buffer.from(bytes).toString('utf8')) as Conversation;
@@ -63,13 +95,7 @@ export class ConversationStore {
   save(conv: Conversation, last = true): Promise<void> {
     if (!keptChat(conv) || this.removed.has(conv.id)) return this.writes;
     const json = JSON.stringify(conv);
-    const entry: IndexEntry = {
-      id: conv.id,
-      title: conv.title,
-      updatedAt: conv.updatedAt,
-      ...(conv.name && { name: conv.name }),
-      ...(!conv.messages.length && { blank: true as const }),
-    };
+    const entry = this.entry(conv);
     return this.queued(async () => {
       await vscode.workspace.fs.createDirectory(this.dir);
       await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(this.dir, `${entry.id}.json`), Buffer.from(json));
@@ -80,7 +106,31 @@ export class ConversationStore {
       await this.context.workspaceState.update(INDEX_KEY, entries);
       if (last) await this.context.workspaceState.update(LAST_KEY, entry.id);
       for (const e of dropped) await this.delete(e.id);
-    });
+    }).then(
+      () => {
+        if (this.unsaved.delete(entry.id)) this.changed?.();
+      },
+      () => {
+        if (this.removed.has(entry.id)) return;
+        const pending = this.unsaved.get(entry.id);
+        if (pending) {
+          pending.chat = conv;
+          return;
+        }
+        this.unsaved.set(entry.id, { chat: conv, status: 'failed' });
+        this.changed?.();
+      },
+    );
+  }
+
+  private entry(conv: Conversation): IndexEntry {
+    return {
+      id: conv.id,
+      title: conv.title,
+      updatedAt: conv.updatedAt,
+      ...(conv.name && { name: conv.name }),
+      ...(!conv.messages.length && { blank: true as const }),
+    };
   }
 
   /** In line with the saves: one still waiting can't set its chat as the last one after this. */
@@ -92,6 +142,7 @@ export class ConversationStore {
 
   remove(id: string): Promise<void> {
     this.removed.add(id);
+    this.unsaved.delete(id);
     return this.queued(async () => {
       await this.delete(id);
       await this.context.workspaceState.update(

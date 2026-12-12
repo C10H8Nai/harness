@@ -18,6 +18,14 @@ export const en = {
   dateLocale: 'en-US',
   newChat: 'New chat',
 
+  save: {
+    failed: 'Chat not saved',
+    retrying: 'Saving…',
+    retryFailed: 'Retry failed. Chat not saved.',
+    retry: 'Retry',
+    hint: 'Retry before reloading or closing the window to avoid losing changes.',
+  },
+
   time: {
     seconds: (s: number) => `${s}s`,
     minutes: (m: number, s: number) => (s ? `${m}m ${s}s` : `${m}m`),

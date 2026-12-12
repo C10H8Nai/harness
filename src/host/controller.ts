@@ -152,7 +152,7 @@ export class Controller implements vscode.Disposable {
     mkdirSync(scratch, { recursive: true });
     const router = new Router(() => this.routerConfig(), this.adapters, () => scratch, () => this.modelChoices('gemini'));
 
-    this.store = new ConversationStore(context);
+    this.store = new ConversationStore(context, () => this.scheduleEmit());
     this.limits = context.globalState.get('harness.limits', {});
     this.defaultPrefs = withoutRoles(pickReviewer(withoutEmptyPick(withValidPrefs({ ...DEFAULT_PREFS, ...context.globalState.get<Partial<Prefs>>('harness.prefs', {}) }))));
     this.avatarDir = vscode.Uri.joinPath(context.globalStorageUri, 'avatars');
@@ -844,6 +844,9 @@ export class Controller implements vscode.Disposable {
         return session.orch.nativeCommand(m.text, m.agent, m.name, m.args, lookup, m.prefs);
       }
       case 'prefs': return session.setPrefs(m.prefs);
+      case 'retrySave':
+        if (m.id === session.orch.conversation.id) return this.store.retry(session.orch.conversation, session.kind === 'sidebar');
+        return;
       case 'newChat':
         if (phone) return session.load();
         return this.newChat(session);
@@ -1037,7 +1040,7 @@ export class Controller implements vscode.Disposable {
   private emit(session: ChatSession): void {
     const title = this.tabTitle(session);
     if (session.panel && session.panel.title !== title) session.panel.title = title;
-    if (session.webview) this.postState(session.webview, { ...this.viewState(session), looks: this.lookViews(session.webview) });
+    if (session.webview) this.postState(session.webview, { ...this.viewState(session, true), looks: this.lookViews(session.webview) });
   }
 
   /**
@@ -1051,7 +1054,7 @@ export class Controller implements vscode.Disposable {
     return status ? `${name} · ${t().host.tabStatus[status]}` : name;
   }
 
-  private viewState(session: ChatSession): ViewState {
+  private viewState(session: ChatSession, desktop = false): ViewState {
     const busy = session.orch.busyAgents();
     const background = session.orch.backgroundRunning();
     const returned = session.orch.returned;
@@ -1060,7 +1063,8 @@ export class Controller implements vscode.Disposable {
       ...(session.incomingDraft && { incomingDraft: session.incomingDraft }),
       ...(returned.length && { returned }),
       conversation: session.orch.conversation,
-      history: this.store.list(),
+      saveStatus: desktop ? this.store.saveStatus(session.orch.conversation.id) : undefined,
+      history: desktop ? this.store.history() : this.store.list(),
       agents: AGENT_IDS.map((id) => ({
         id,
         label: agentName(id),

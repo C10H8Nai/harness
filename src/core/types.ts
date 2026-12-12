@@ -537,7 +537,8 @@ export interface QueuedView {
 export interface ViewState {
   conversation: Conversation;
   /** `name` and `blank`: see the store's index (P01S01C04). */
-  history: { id: string; title: string; updatedAt: number; name?: string; blank?: true }[];
+  saveStatus?: 'failed' | 'retrying' | 'retryFailed';
+  history: { id: string; title: string; updatedAt: number; name?: string; blank?: true; unsaved?: boolean }[];
   agents: AgentView[];
   running: boolean;
   /** Messages the CEO sent while the team was busy, in the order they will run. */

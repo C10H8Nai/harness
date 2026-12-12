@@ -230,6 +230,14 @@ export function App() {
     <div className="app">
       <LookStyles looks={state.looks} />
       <Header state={{ ...state, agents }} prefs={prefs} onPrefs={updatePrefs} />
+      {state.saveStatus && (
+        <div className="save-warning" role="status" title={t().save.hint}>
+          <span>{t().save[state.saveStatus]}</span>
+          <button disabled={state.saveStatus === 'retrying'} onClick={() => post({ type: 'retrySave', id: state.conversation.id })}>
+            {t().save.retry}
+          </button>
+        </div>
+      )}
       <MessageActions.Provider value={actions}>
         <div className="messages" ref={scroller} onScroll={onScroll}>
           <div className="messages-inner">
