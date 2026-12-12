@@ -211,10 +211,14 @@ export class Orchestrator {
 
   readonly questions = new Questions(() => this.deps.onChange());
 
+  private canQuestion(agent: AgentId): boolean {
+    return agent === 'claude' || agent === 'codex' || !!this.deps.adapters[agent]?.interactiveQuestions;
+  }
+
   readonly members = new MemberQuestions({
     changed: () => this.deps.onChange(),
     unavailable: (agent) => {
-      if (agent !== 'claude' && agent !== 'codex') return 'unsupported';
+      if (!this.canQuestion(agent)) return 'unsupported';
       if (!this.deps.available().includes(agent)) return 'unavailable';
       if (this.exhausted(agent)) return 'quota';
       if (this.halting) return 'stopped';
@@ -1214,7 +1218,7 @@ export class Orchestrator {
     // call reads it after, as before.
     const inbox: RunInbox | undefined = o.ephemeral || o.side ? undefined : {};
     if (inbox) this.inboxes.set(msg.id, inbox);
-    const interactive = (route.agent === 'claude' || route.agent === 'codex') && acceptsQuestions(o) && !this.deps.fromPhone?.() && inbox;
+    const interactive = this.canQuestion(route.agent) && acceptsQuestions(o) && !this.deps.fromPhone?.() && inbox;
     const member = interactive && o.kind !== 'review' ? this.members.open(route.agent, msg, interactive) : undefined;
     try {
       let session = o.ephemeral ? undefined : o.side ? o.resume : conv.sessions[route.agent];
@@ -1223,11 +1227,15 @@ export class Orchestrator {
         const prompt = context ? `${context}\n\n---\n\n${o.task}` : o.task;
         const outcome = await this.deps.adapters[route.agent].run(
           {
-            prompt,
+            prompt: member && this.deps.available().some((id) => this.deps.adapters[id]?.interactiveQuestions)
+              ? prompt + '\n\n[Harness] Teammate IDs for ask_member: ' + this.deps.available().filter((id) => id !== route.agent && this.canQuestion(id))
+                .map((id) => id + ' (' + AGENT_LABELS[id] + ')').join(', ')
+              : prompt,
             cwd: this.deps.cwd(),
             model: route.model,
             effort: route.effort,
             autonomy: route.autonomy,
+            sessionTitle: conv.title,
             sessionId: session?.id,
             systemPrompt: o.ephemeral ? undefined : teamBrief(route.agent, this.deps.cwd()),
             ephemeral: o.ephemeral,

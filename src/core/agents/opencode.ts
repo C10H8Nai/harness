@@ -5,6 +5,9 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import { t } from '../../i18n';
 import type { AgentAdapter, AgentEvent, AgentId, AgentLimits, AgentStatus, Autonomy, RunOutcome, RunRequest, Usage } from '../types';
 import { type JsonlRun, type Logger, nullLogger, resolveBinaries, resolveBinary, runJsonl, truncate, tryParseJson } from '../proc';
+import { acceptsQuestions } from '../questions';
+import { OpenCodeTimers } from './opencodeQuestions';
+import { runInteractive } from './opencodeServer';
 import { shortPath } from './claude';
 
 /** A member that runs OpenCode, as its `harness.extraAgents` entry describes it. */
@@ -33,10 +36,12 @@ interface Rule {
 }
 
 /**
- * Drives OpenCode via `opencode run --format json`. Every run goes through a private server (`--standalone`): only
- * then do the permission override and the member's home apply, and stopping the process tree ends that server too.
+ * Own the server for interactive work, or let `run --standalone` own it for a one-shot command.
+ * Both paths apply the same permission override and member home.
  */
 export class OpenCodeAdapter implements AgentAdapter {
+  readonly interactiveQuestions = true;
+
   constructor(
     readonly id: AgentId,
     private readonly member: () => OpenCodeMember,
@@ -64,12 +69,17 @@ export class OpenCodeAdapter implements AgentAdapter {
     if (signal.aborted) ac.abort();
     else signal.addEventListener('abort', stop, { once: true });
     let expired: string | undefined;
-    const expire = (why: string) => () => {
-      expired ??= why;
+    const timers = new OpenCodeTimers(idleSeconds, maxSeconds, (limit) => {
+      expired ??= limit === 'idle' ? t().cli.idleTimeout(idleSeconds) : t().cli.maxTimeout(maxSeconds);
       ac.abort();
-    };
-    const cap = setTimeout(expire(t().cli.maxTimeout(maxSeconds)), maxSeconds * 1000);
-    let idle: NodeJS.Timeout | undefined;
+    });
+    const interactive = !!req.askUser && !!req.inbox && acceptsQuestions(req);
+    let ready: (ok: boolean) => void = () => {};
+    if (req.memberTool && req.inbox) {
+      req.inbox.memberReady = new Promise((resolve) => { ready = resolve; });
+      // A second member can ask while the CLI is still starting up.
+      req.inbox.writeMember = async () => 'unconfirmed';
+    }
     const state = new OpenCodeStream(req.cwd, onEvent, this.log);
     let notice: string | undefined;
     // Every failure says whether the session is gone, so no other "not found" (a plugin, a model) drops a live one.
@@ -83,6 +93,7 @@ export class OpenCodeAdapter implements AgentAdapter {
       ...(notice && { notice }),
     });
     try {
+      if (req.answering && (!interactive || !req.memberTool)) return fail(t().question.opencodeUnavailable);
       const path = await this.binary();
       if (!path) return fail(t().cli.notFound(m.path?.trim() || 'opencode'));
       const home = this.home();
@@ -121,16 +132,32 @@ export class OpenCodeAdapter implements AgentAdapter {
 
       // Full access has a shell, which no permission rule stops from writing the member's config: say so afterwards.
       const before = autonomy === 'full' ? await configDigest(home) : undefined;
-      const quiet = setTimeout(expire(t().cli.idleTimeout(idleSeconds)), idleSeconds * 1000);
-      idle = quiet;
-      // The prompt goes through stdin, which is closed after it: left open, `run` never starts.
-      const res = await runJsonl(path, args, { cwd: req.cwd, stdin: prompt, signal: ac.signal, env: runEnv, log: this.log }, (line) => {
-        if (!expired) quiet.refresh();
-        state.handle(tryParseJson(line));
-      });
-      clearTimeout(quiet);
+      timers.event();
+      let res: Pick<JsonlRun, 'code' | 'stderr'> = { code: 0, stderr: '' };
+      let used = false;
+      try {
+        if (interactive) {
+          used = await runInteractive({
+            binary: path, agents, agent, req, timers, env, signal: ac.signal, prompt, ready,
+            config: (tools) => opencodeConfig(autonomy, req.cwd, home, agents, tools),
+            handle: (event) => state.handle(event),
+          });
+          if (!used) notice = t().question.opencodeUnavailable;
+        }
+        if (!used && !req.answering && !ac.signal.aborted) {
+          ready(false);
+          // The non-interactive command reads through EOF before it begins.
+          res = await runJsonl(path, args, { cwd: req.cwd, stdin: prompt, signal: ac.signal, env: runEnv, log: this.log }, (line) => {
+            if (!expired) timers.event();
+            state.handle(tryParseJson(line));
+          });
+        } else if (!used) return fail(t().question.opencodeUnavailable);
+      } catch (error) {
+        state.failure = error instanceof Error ? error.message : t().question.opencodeLost;
+      }
+      timers.endIdle();
       const changed = before && configChanges(before, await configDigest(home));
-      if (changed?.length) notice = t().cli.configChanged(changed.join(', '));
+      if (changed?.length) notice = [notice, t().cli.configChanged(changed.join(', '))].filter(Boolean).join('\n');
       if (ac.signal.aborted) return fail(t().cli.stopped);
       if (state.failure || res.code !== 0) {
         return fail(state.failure ?? (res.stderr.trim().split('\n').slice(-3).join('\n') || t().cli.exited('opencode', res.code)));
@@ -144,8 +171,9 @@ export class OpenCodeAdapter implements AgentAdapter {
       const structured = req.jsonSchema ? tryParseJson(state.lastText.trim()) : undefined;
       return { ok: true, text: state.text, sessionId, usage: state.usage, structured, ...(notice && { notice }) };
     } finally {
-      clearTimeout(cap);
-      clearTimeout(idle);
+      timers.close();
+      ready(false);
+      if (req.inbox) delete req.inbox.writeMember;
       signal.removeEventListener('abort', stop);
     }
   }
@@ -316,8 +344,9 @@ export function opencodePermissions(autonomy: Autonomy, cwd: string, home: strin
 }
 
 /** The `OPENCODE_CONFIG_CONTENT` of a run: the rules at the top and in every agent, so no agent's own allowances win. */
-export function opencodeConfig(autonomy: Autonomy, cwd: string, home: string, agents: string[]): string {
+export function opencodeConfig(autonomy: Autonomy, cwd: string, home: string, agents: string[], tools: string[] = []): string {
   const permissions = opencodePermissions(autonomy, cwd, home);
+  for (const action of tools) permissions.push({ action, resource: '*', effect: 'allow' });
   return JSON.stringify({ permissions, agents: Object.fromEntries(agents.map((a) => [a, { permissions }])) });
 }
 

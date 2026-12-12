@@ -129,6 +129,8 @@ export interface RunRequest {
   model?: string;
   effort?: Effort;
   autonomy: Autonomy;
+  /** A title for a newly created session, without asking the model to generate one. */
+  sessionTitle?: string;
   /** Resume this agent-native session/thread. */
   sessionId?: string;
   /** Extra system instructions (only applied when a new session starts). */
@@ -152,6 +154,8 @@ export type SteerResult = 'adopted' | 'late' | 'missed' | 'unconfirmed';
 export interface RunInbox {
   /** A running CLI can accept ordinary steering before its private return channel is ready. */
   memberReady?: Promise<boolean>;
+  /** Directed input is separate from user steering for members that only implement questions. */
+  writeMember?: (text: string) => Promise<SteerResult>;
   write?: (text: string, taken?: (late: boolean) => void) => Promise<SteerResult>;
   /**
    * Ends the turn in progress but not the run (P01S14C02): the CLI stops what it is doing in the foreground, its
@@ -236,6 +240,8 @@ export interface AgentStatus {
 }
 
 export interface AgentAdapter {
+  /** Implements interactive questions for a custom member, subject to a live transport check. */
+  readonly interactiveQuestions?: boolean;
   readonly id: AgentId;
   detect(): Promise<AgentStatus>;
   run(req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome>;

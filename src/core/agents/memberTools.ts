@@ -8,7 +8,7 @@ export const memberTools = [{
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['member', 'question'],
     properties: {
-      member: { type: 'string', description: 'Teammate ID: claude or codex' }, question: { type: 'string' },
+      member: { type: 'string', description: 'Teammate ID from this chat, e.g. claude or codex' }, question: { type: 'string' },
       options: { type: 'array', items: { type: 'string' } }, multiSelect: { type: 'boolean' },
       allowOther: { type: 'boolean' }, clarifies: { type: 'string' },
     },
