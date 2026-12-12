@@ -1,4 +1,4 @@
-import { addressed } from '../core/appearance';
+import { addressed, userName } from '../core/appearance';
 import { kTokens, type Strings } from './en';
 
 /** Traditional Chinese (Taiwan). Mirrors the shape of `en.ts`. */
@@ -246,6 +246,19 @@ export const zhTW: Strings = {
   },
 
   question: {
+    incoming: (name: string) => name + ' 的提問',
+    waitingOn: (name: string) => '等 ' + name + ' 回答',
+    answeredBy: (name: string) => name + ' 已回答',
+    viewWork: (name: string) => '查看 ' + name + ' 的作答',
+    original: '查看原題',
+    get proxy() { return (userName() || '你') + '代答'; },
+    answerInstead: '代答',
+    failures: {
+      unsupported: '這位成員尚未支援互問。', unavailable: '這一頁無法使用這位成員。',
+      quota: '這位成員的額度已用完。', busy: '這次工作暫時無法收件。', missed: '這一輪沒收到問題。',
+      unconfirmed: '送達未確認。', unanswered: '工作結束，沒有作答。', failed: '無法完成這次提問。',
+      stopped: '提問已中斷。',
+    },
     codexUnavailable: '這一輪無法使用 Codex 提問卡。',
     codexInvalid: 'Codex 提問格式有誤，請檢查題目代號、選項名稱與值。',
     codexConfidential: '工具結果會留在 Codex 對話紀錄中，無法接收含保密題的表單。',

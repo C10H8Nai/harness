@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { AGENT_LABELS, type AgentId, type QuestionCard, type QuestionReply, type Selection } from '../../core/types';
+import { agentName } from '../../core/appearance';
+import { type AgentId, type QuestionCard, type QuestionReply, type Selection } from '../../core/types';
 import { t } from '../../i18n';
 import { post } from '../vscode';
 
@@ -22,7 +23,7 @@ function label(card: QuestionCard) {
   const peer = card.member;
   if (!peer) return s[card.status];
   if (peer.failure) return s.failures[peer.failure];
-  const name = AGENT_LABELS[peer.target];
+  const name = agentName(peer.target);
   if (card.status === 'waiting') return s.waitingOn(name);
   if (card.status === 'answered') return peer.proxy ? s.proxy : s.answeredBy(name);
   return s[card.status];
@@ -31,7 +32,7 @@ function label(card: QuestionCard) {
 export function IncomingQuestion({ card, from }: { card: QuestionCard; from: AgentId }) {
   return <section className="member-incoming" id={'incoming-' + card.id} tabIndex={-1}>
     <button type="button" className="link-button" onClick={() => jump('question-' + card.id)}>
-      {t().question.incoming(AGENT_LABELS[from])}
+      {t().question.incoming(agentName(from))}
     </button>
     <div>{card.questions[0].prompt}</div>
     <small>{label(card)}</small>
@@ -85,7 +86,7 @@ export function QuestionForm({ card }: { card: QuestionCard }) {
     }}>
       <div className="question-status" ref={status} role="status" tabIndex={-1}>{label(card)}</div>
       {card.member?.work && <button className="link-button" type="button" onClick={() => jump('incoming-' + card.id)}>
-        {s.viewWork(AGENT_LABELS[card.member.target])}
+        {s.viewWork(agentName(card.member.target))}
       </button>}
       {card.member?.clarifies && <button className="link-button" type="button" onClick={() => jump('question-' + card.member!.clarifies)}>
         {s.original}
