@@ -576,7 +576,7 @@ export function chatName(conv: Pick<Conversation, 'name' | 'title' | 'messages'>
 export type TabStatus = 'running' | 'waiting' | 'done' | 'stopped' | 'error' | 'interrupted';
 
 /**
- * A team tab's status: running, or how the work since the CEO's last message ended as a whole. Stopped if any of it
+ * A team tab's status: running, or how the work since the CEO's last request ended as a whole. Stopped if any of it
  * was stopped, failed if any failed, waiting for the CEO when the lead's last report asks to go on or is blocked,
  * else done. An answer done over (a rerun by the same member, or a colleague taking over when its quota ran out)
  * no longer counts. A chat no one has answered yet has none.
@@ -585,7 +585,16 @@ export function tabStatus(conv: Pick<Conversation, 'messages'>, running: boolean
   if (running) return 'running';
   const msgs = conv.messages;
   let from = msgs.length;
-  while (from > 0 && msgs[from - 1].role !== 'user') from--;
+  // A steer is appended after the answer it changes. Walk back to that work, past any intervening side questions.
+  let sideQuestions: Set<string> | undefined;
+  while (from > 0) {
+    const m = msgs[from - 1];
+    if (m.role === 'user') {
+      if (m.steered?.length) sideQuestions ??= new Set();
+      else if (!sideQuestions?.has(m.id)) break;
+    } else if (m.side && m.replyTo) sideQuestions?.add(m.replyTo);
+    from--;
+  }
   const answers = msgs.slice(from).filter((m) => m.role === 'agent');
   const last = answers[answers.length - 1];
   if (!last) return undefined;

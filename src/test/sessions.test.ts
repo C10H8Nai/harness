@@ -358,6 +358,30 @@ test('tabs: a named blank chat reopens from the side bar after a reload; a name 
   }
 });
 
+test('tabs: an accepted steer keeps the original work in the title until the next question', () => {
+  const [ask] = chat('Q').messages;
+  const work: ChatMessage = { ...ask, id: 'work', role: 'agent', agent: 'codex', replyTo: ask.id };
+  const steer: ChatMessage = { ...ask, id: 's', steered: ['codex'] };
+  const status = (...messages: ChatMessage[]) => tabStatus({ messages: [ask, ...messages] }, false);
+
+  assert.deepEqual(
+    [
+      status(work, steer),
+      status({ ...work, status: 'stopped' }, steer),
+      status({ ...work, status: 'stopped', interrupted: true }, steer),
+      status({ ...work, status: 'error' }, steer, { ...steer, id: 's2' }),
+      status({ ...work, agent: 'claude', kind: 'report', teamStatus: { status: 'continue', reason: '' } }, { ...steer, steered: ['claude'] }),
+    ],
+    ['done', 'stopped', 'interrupted', 'error', 'waiting'],
+  );
+  const aside = { ...ask, id: 'aside' };
+  const reply = { ...work, id: 'reply', agent: 'claude' as const, side: true, replyTo: aside.id };
+  assert.equal(status({ ...work, status: 'error' }, aside, reply, steer), 'error', 'an intervening side answer cannot hide the failed work');
+  const next = { ...ask, id: 'next' };
+  assert.equal(status(work, steer, next), undefined, 'a new question has no answer yet');
+  assert.equal(status({ ...work, status: 'error' }, steer, next, { ...work, id: 'new', replyTo: next.id }), 'done');
+});
+
 test('tabs: a title tells the task and how its latest work ended; a second tab changing files is not told of the first; closing a tab stops its work and what would follow, and it reopens as it was (P01S01C03)', async (t) => {
   // The state alone: how the work since the CEO's last message ended as a whole.
   const q = chat('Q');
