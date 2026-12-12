@@ -98,6 +98,7 @@ export const zhTW: Strings = {
     history: '對話紀錄',
     settings: '角色與設定',
     addMember: '新增成員',
+    moreHistory: '顯示更多',
     historyEmpty: '之前的討論會出現在這裡',
     delete: '刪除',
   },
