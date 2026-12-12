@@ -78,6 +78,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   if (m.method === 'turn/start') {
     const turnId = 'turn-' + ++turns;
     out({ id: m.id, result: { turn: { id: turnId, status: 'inProgress' } } });
+    out({ method: 'turn/started', params: { threadId: p.threadId, turn: { id: turnId, status: 'inProgress' } } });
     return setImmediate(() => play(p.threadId, turnId, files.get(p.threadId)));
   }
   out({ id: m.id, error: { code: -32601, message: 'not in the recording' } });

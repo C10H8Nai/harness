@@ -211,6 +211,8 @@ export const en = {
     steered: 'Taken into this turn',
     /** On the CEO's message: the member's turn had ended, and its CLI read the message in a later turn (P01S14). */
     steeredLate: 'Read in a later turn',
+    unconfirmed: 'Delivery not confirmed',
+    retractUnconfirmed: 'It may have been read already. Take it back to the input to decide whether to send it again.',
     readAfterTurn: 'Read after this turn',
     aheadRouting: 'choosing who answers…',
     suggestionHint: 'Press Tab to use the suggestion, then edit it or send it with Enter',

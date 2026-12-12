@@ -846,7 +846,8 @@ test('codex adapter: replays a recorded stream', async () => {
 
 type CodexStep =
   | { say: string }
-  | { tool: string; exit?: number }
+  | { tool: string; exit?: number; steer?: boolean }
+  | { final: string }
   | { usage: [number, number, number] }
   | { retry: string }
   | { waitInterrupt: true }
@@ -866,6 +867,7 @@ function fakeCodex(o: {
   threads?: Record<string, [number, number, number]>;
   refuse?: Record<string, string>;
   delay?: Record<string, number>;
+  steer?: 'late' | 'wrongTurn' | 'wrongId' | 'silent' | 'drop' | 'noEcho' | 'echoFirst' | 'waitStop' | { error: string };
 }): {
   bin: string;
   dir: string;
@@ -884,13 +886,16 @@ log({ start: process.argv.slice(2), pid: process.pid });
 const out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n');
 const counter = (name) => { const f = path.join(o.dir, name); const n = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) + 1 : 1; fs.writeFileSync(f, String(n)); return n; };
 const tokens = ([i, c, x]) => ({ inputTokens: i, cachedInputTokens: c, outputTokens: x });
-const interrupted = new Set(), waiters = [];
+const interrupted = new Set(), waiters = [], steers = new Map();
 const wake = () => waiters.splice(0).forEach((f) => f());
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const later = (method, f) => setTimeout(f, (o.delay || {})[method] || 0);
 async function play(threadId, turnId, steps) {
   const send = (method, params) => out({ method, params: { threadId, turnId, ...params } });
+  if (o.delay?.started) await sleep(o.delay.started);
+  log({ started: turnId });
   send('turn/started', { turn: { id: turnId, status: 'inProgress' } });
+  send('item/started', { item: { type: 'userMessage', id: 'initial' } });
   let k = 0;
   for (const s of steps) {
     const id = turnId + '-' + ++k;
@@ -898,8 +903,13 @@ async function play(threadId, turnId, steps) {
       send('item/agentMessage/delta', { itemId: id, delta: s.say.slice(0, 3) });
       send('item/agentMessage/delta', { itemId: id, delta: s.say.slice(3) });
       send('item/completed', { item: { type: 'agentMessage', id, text: s.say } });
+    } else if (s.final) {
+      send('item/agentMessage/delta', { itemId: id, delta: s.final });
     } else if (s.tool) {
       send('item/started', { item: { type: 'commandExecution', id, command: s.tool, status: 'inProgress' } });
+      if (s.steer) {
+        while (!steers.has(turnId) && !interrupted.has(turnId)) await new Promise((r) => waiters.push(r));
+      }
       send('item/completed', { item: { type: 'commandExecution', id, command: s.tool, exitCode: s.exit ?? 0, status: s.exit ? 'failed' : 'completed' } });
     } else if (s.usage) send('thread/tokenUsage/updated', { tokenUsage: { total: tokens(s.usage), last: tokens(s.usage) } });
     else if (s.retry) send('error', { error: { message: s.retry }, willRetry: true });
@@ -935,6 +945,39 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       play(p.threadId, turnId, o.scripts[Object.keys(o.scripts).find((key) => text.includes(key))]);
     });
   }
+  if (m.method === 'turn/steer') {
+    const turnId = p.expectedTurnId;
+    const send = (method, params) => out({ method, params: { threadId: p.threadId, turnId, ...params } });
+    const ack = () => out({ id: o.steer === 'wrongId' ? -1 : m.id, result: { turnId: o.steer === 'wrongTurn' ? 'other' : turnId } });
+    const echo = (clientId) => send('item/started', { item: { type: 'userMessage', id: 'steer-' + m.id, clientId } });
+    const done = () => send('turn/completed', { turn: { id: turnId, status: 'completed' } });
+    const reject = (message) => out({ id: m.id, error: { code: -32600, message } });
+    const n = (steers.get(turnId) || 0) + 1;
+    steers.set(turnId, n);
+    wake();
+    if (o.steer === 'drop') return process.exit(1);
+    if (o.steer === 'waitStop') return;
+    if (o.steer === 'late') {
+      done();
+      return setTimeout(() => reject('no active turn to steer'), 30);
+    }
+    if (o.steer?.error) { reject(o.steer.error); return done(); }
+    if (o.steer === 'silent') return done();
+    if (o.steer !== 'echoFirst') ack();
+    if (o.steer === 'noEcho') return done();
+    if (o.steer === 'wrongId') { echo(p.clientUserMessageId); return done(); }
+    if (o.steer === 'wrongTurn') { echo(p.clientUserMessageId); return done(); }
+    // A partially streamed answer may finish after the RPC reply but before the user item.
+    later(m.method, () => {
+      echo('not-this-steer');
+      send('item/agentMessage/delta', { itemId: turnId + '-1', delta: ' end' });
+      echo(p.clientUserMessageId);
+      send('item/agentMessage/delta', { itemId: 'after-' + n, delta: 'after ' + n });
+      if (o.steer === 'echoFirst') ack();
+      log({ echoed: n });
+    });
+    return;
+  }
   if (m.method === 'turn/interrupt') { interrupted.add(p.turnId); wake(); return out({ id: m.id, result: {} }); }
   if (m.id !== undefined) out({ id: m.id, error: { code: -32601, message: 'unknown' } });
 }).on('close', () => process.exit(0));
@@ -962,6 +1005,222 @@ async function eventually(check: () => boolean, what: string): Promise<void> {
 }
 
 const streamedText = (events: AgentEvent[]) => events.flatMap((e) => (e.kind === 'text' ? [e.delta] : [])).join('');
+
+test('codex steer: one active tool, two tabs, only A changes course in the same turn', async (ctx) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'harness-steer-'));
+  const hold = join(cwd, 'release');
+  const fake = fakeCodex({
+    scripts: {
+      alpha: [{ tool: 'read 1', steer: true }, { hold }, { tool: 'read 3' }, { done: true }],
+      bravo: [{ say: 'B only' }, { hold }, { done: true }],
+    },
+    delay: { 'turn/steer': 40 },
+  });
+  const codex = new CodexAdapter(() => fake.bin);
+  ctx.after(() => codex.dispose());
+  const a: RunInbox = {}, b: RunInbox = {};
+  const left: AgentEvent[] = [], right: AgentEvent[] = [];
+  const signal = new AbortController().signal;
+  const first = codex.run({ cwd, prompt: 'alpha', autonomy: 'auto', inbox: a }, (e) => left.push(e), signal);
+  const second = codex.run({ cwd, prompt: 'bravo', autonomy: 'full', inbox: b }, (e) => right.push(e), signal);
+  await eventually(() => left.some((e) => e.kind === 'tool') && streamedText(right) === 'B only', 'both at work');
+  assert.ok(a.write && b.write);
+  assert.ok(!left.some((e) => e.kind === 'tool_done'));
+  let taken = 0;
+  const sent = a.write('read 3 first', () => taken++);
+  await eventually(() => !!fake.log().find((m) => m.echoed), 'the user item arrived');
+  const log = fake.log();
+  const target = log.find((m) => m.turn && m.text === 'alpha');
+  assert.deepEqual(log.filter((m) => m.method === 'turn/steer').map(({ params: p }) => [p.threadId, p.expectedTurnId, p.input[0].text]),
+    [[target.threadId, target.turn, 'read 3 first']]);
+  writeFileSync(hold, '');
+  assert.deepEqual([(await first).ok, (await second).ok, await sent, taken], [true, true, 'adopted', 1]);
+  assert.deepEqual(left.flatMap((e) => e.kind === 'tool' ? [e.detail] : []), ['read 1', 'read 3']);
+  assert.equal(fake.log().filter((m) => m.method === 'turn/start').length, 2);
+  assert.equal(streamedText(right), 'B only');
+  assert.equal(a.write, undefined);
+});
+
+test('codex steer: the user item cuts after the whole sentence, even when the reply and next text share a read', async (ctx) => {
+  for (const steer of [undefined, 'echoFirst'] as const) {
+    const cwd = mkdtempSync(join(tmpdir(), 'harness-steer-'));
+    const hold = join(cwd, 'release');
+    const fake = fakeCodex({ scripts: { start: [{ final: 'original' }, { hold }, { done: true }] }, steer, delay: { 'turn/steer': 40 } });
+    const codex = new CodexAdapter(() => fake.bin);
+    ctx.after(() => codex.dispose());
+    const inbox: RunInbox = {};
+    const seen: AgentEvent[] = [], cuts: string[] = [];
+    const run = codex.run({ cwd, prompt: 'start', autonomy: 'readonly', inbox }, (e) => seen.push(e), new AbortController().signal);
+    await eventually(() => streamedText(seen) === 'original', 'already streaming');
+    assert.ok(inbox.write);
+    const delivery = inbox.write('correct', () => cuts.push(streamedText(seen)));
+    await eventually(() => streamedText(seen).includes('after 1'), 'continued before turn end');
+    assert.deepEqual(cuts, ['original end']);
+    writeFileSync(hold, '');
+    assert.equal((await run).ok, true);
+    assert.equal(await delivery, 'adopted');
+    assert.equal(fake.log().filter((m) => m.method === 'turn/start').length, 1);
+  }
+});
+
+test('codex steer: two early messages wait for turn/started and are sent one at a time', async (ctx) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'harness-steer-'));
+  const hold = join(cwd, 'release');
+  const fake = fakeCodex({ scripts: { start: [{ hold }, { done: true }] }, delay: { started: 50, 'turn/steer': 35 } });
+  const codex = new CodexAdapter(() => fake.bin);
+  ctx.after(() => codex.dispose());
+  const inbox: RunInbox = {};
+  const run = codex.run({ cwd, prompt: 'start', autonomy: 'auto', inbox }, () => {}, new AbortController().signal);
+  assert.ok(inbox.write, 'available before acquire');
+  const cuts: string[] = [];
+  const writes = ['one', 'two'].map((text) => inbox.write!(text, () => cuts.push(text)));
+  await eventually(() => cuts.length === 2, 'both taken while still active');
+  writeFileSync(hold, '');
+  assert.ok((await run).ok);
+  assert.deepEqual(await Promise.all(writes), ['adopted', 'adopted']);
+  assert.deepEqual(cuts, ['one', 'two']);
+  const log = fake.log();
+  const steers = log.filter((m) => m.method === 'turn/steer');
+  assert.deepEqual(steers.map((m) => m.params.input[0].text), ['one', 'two']);
+  assert.equal(new Set(steers.map((m) => m.params.clientUserMessageId)).size, 2);
+  assert.ok(log.findIndex((m) => m.started) < log.indexOf(steers[0]));
+  assert.ok(log.findIndex((m) => m.echoed === 1) < log.indexOf(steers[1]));
+  assert.equal(log.filter((m) => m.method === 'turn/start').length, 1);
+});
+
+test('codex steer: no write before a stop or a failed resume; a stop after sending never writes the second message', async (ctx) => {
+  for (const when of ['early', 'lost', 'waiting']) {
+    const fake = fakeCodex({ scripts: { start: [{ waitInterrupt: true }] }, delay: { 'turn/start': 80 }, steer: 'waitStop' });
+    const codex = new CodexAdapter(() => fake.bin);
+    ctx.after(() => codex.dispose());
+    const inbox: RunInbox = {};
+    const ac = new AbortController();
+    const run = codex.run({ cwd: fake.dir, prompt: 'start', sessionId: when === 'lost' ? 'gone' : undefined, autonomy: 'auto', inbox }, () => {}, ac.signal);
+    assert.ok(inbox.write);
+    const one = inbox.write('one'), two = inbox.write('two');
+    if (when !== 'lost') {
+      await eventually(() => fake.log().some((m) => m.method === (when === 'early' ? 'turn/start' : 'turn/steer')), 'before stop');
+      ac.abort();
+    }
+    assert.equal((await run).ok, false);
+    assert.deepEqual(await Promise.all([one, two]), [when === 'waiting' ? 'unconfirmed' : 'missed', 'missed']);
+    assert.equal(fake.log().filter((m) => m.method === 'turn/steer').length, when === 'waiting' ? 1 : 0);
+    assert.equal(inbox.write, undefined);
+  }
+});
+
+test('codex steer: confirmed, explicitly missed and uncertain delivery are distinct at turn end', async (ctx) => {
+  for (const [steer, expected] of [
+    ['noEcho', 'adopted'], ['drop', 'unconfirmed'], ['wrongTurn', 'unconfirmed'], ['wrongId', 'unconfirmed'],
+    [{ error: 'failed to steer turn: busy' }, 'unconfirmed'], [{ error: 'cannot steer a review turn' }, 'missed'],
+    [{ error: 'expected active turn id X but found Y' }, 'missed'], [{ error: 'Invalid request: unknown method' }, 'missed'],
+    [{ error: 'Input exceeds the maximum length of 1048576 characters.' }, 'missed'], [{ error: 'thread not found: T1' }, 'missed'],
+  ] as const) {
+    const fake = fakeCodex({ scripts: { main: [{ hang: true }] }, steer });
+    const codex = new CodexAdapter(() => fake.bin);
+    ctx.after(() => codex.dispose());
+    const inbox: RunInbox = {};
+    let taken = 0;
+    const run = codex.run({ cwd: fake.dir, prompt: 'main', autonomy: 'auto', inbox }, () => {}, new AbortController().signal);
+    assert.ok(inbox.write);
+    let delivery: string | undefined;
+    void inbox.write('new step', () => taken++).then((how) => (delivery = how));
+    await run;
+    assert.equal(delivery, expected, JSON.stringify(steer));
+    assert.equal(taken, expected === 'adopted' ? 1 : 0);
+    assert.equal(fake.log().filter((m) => m.method === 'turn/start').length, 1);
+  }
+});
+
+test('codex steer: a late refusal resumes once with the same permissions; lost delivery stays on the card', async (ctx) => {
+  for (const steer of ['late', 'drop', 'silent', 'wrongTurn', 'echoFirst', 'waitStop'] as const) {
+    const hold = join(mkdtempSync(join(tmpdir(), 'harness-steer-')), 'release');
+    const fake = fakeCodex({
+      scripts: {
+        correction: [{ say: 'read it' }, { done: true }],
+        second: [{ say: 'read both' }, { done: true }],
+        primary: steer === 'echoFirst' ? [{ final: 'original' }, { hold }, { done: true }] : steer === 'waitStop' ? [{ waitInterrupt: true }] : [{ hang: true }],
+      },
+      // Two more steers can queue before the server returns an ambiguous reply to the first.
+      delay: steer === 'wrongTurn' ? { started: 150 } : undefined,
+      threads: { T1: [0, 0, 0] }, steer,
+    });
+    const codex = new CodexAdapter(() => fake.bin);
+    ctx.after(() => codex.dispose());
+    const adapters = { claude: codex, codex, gemini: codex } as Record<AgentId, AgentAdapter>;
+    const prefs = { mode: 'auto', profile: 'balanced', autonomy: 'readonly', autopilot: false } as const;
+    const session = new ChatSession('panel', prefs, {
+      adapters,
+      router: new Router(() => config, adapters, () => fake.dir),
+      log: { info: () => {}, error: () => {} },
+      cwd: () => fake.dir, available: () => ['codex'], limits: () => ({}),
+      onLimits: () => {}, onExhausted: () => {}, onRunEnd: () => {}, maxIterations: () => 1, maxHandoffs: () => 0,
+    }, { save: async () => {} } as any, () => {}, () => {}, () => {});
+    const run = session.run({ type: 'send', text: '@codex primary', prefs });
+    await eventually(() => fake.log().some((m) => steer === 'wrongTurn' ? m.turn : m.started), 'Codex has a turn');
+    await session.run({ type: 'send', text: '@codex correction', prefs: { ...prefs, autonomy: 'full' }, priority: true });
+    const conv = session.orch.conversation;
+    const card = conv.followups![0];
+    assert.equal(card.steering, true);
+    assert.equal(session.orch.retract(card.id), false);
+    if (steer === 'wrongTurn') {
+      for (const text of ['@codex second', '@codex third']) await session.run({ type: 'send', text, prefs, priority: true });
+    }
+    if (steer === 'echoFirst') {
+      await eventually(() => conv.messages.some((m) => m.steered), 'the message is shown before turn end');
+      writeFileSync(hold, '');
+    }
+    if (steer === 'waitStop') {
+      await eventually(() => fake.log().some((m) => m.method === 'turn/steer'), 'request sent before stop');
+      await session.run({ type: 'stop' });
+    }
+    await run;
+    const starts = fake.log().filter((m) => m.method === 'turn/start');
+    assert.equal(fake.log().filter((m) => m.method === 'turn/steer').length, 1);
+    assert.equal(conv.sessions.codex?.id, 'T1');
+    if (steer === 'echoFirst') {
+      assert.equal(starts.length, 1);
+      const answers = conv.messages.filter((m) => m.agent === 'codex');
+      const posted = conv.messages.filter((m) => m.steered);
+      assert.equal(answers.length, 1);
+      assert.deepEqual(posted.map((m) => [messageText(m), m.steered]), [['@codex correction', ['codex']]]);
+      assert.deepEqual(answers[0].splits, [{ at: 1, message: posted[0].id }]);
+      assert.deepEqual(answers[0].parts.map((p) => p.type === 'text' && p.text), ['original end', 'after 1']);
+      assert.equal(conv.followups, undefined);
+      continue;
+    }
+    assert.ok(!conv.messages.some((m) => m.steered));
+    if (steer === 'waitStop') {
+      assert.equal(starts.length, 1);
+      assert.deepEqual(session.orch.returned, [{ id: card.id, text: '@codex correction' }], 'a stop before confirmation returns the text only once');
+      continue;
+    }
+    if (steer === 'late') {
+      assert.equal(starts.length, 2);
+      assert.deepEqual(starts.map((m) => [m.params.threadId, m.params.sandboxPolicy.type]), [['T1', 'readOnly'], ['T1', 'readOnly']]);
+      assert.equal(fake.log().filter((m) => m.method === 'thread/resume').length, 1);
+      assert.equal(starts[1].params.input[0].text.match(/correction/g)?.length, 1);
+      assert.equal(conv.followups, undefined);
+    } else {
+      if (steer === 'wrongTurn') {
+        assert.equal(starts.length, 2, 'only the unsent copies are read after the run');
+        const next = starts[1].params.input[0].text;
+        assert.match(next, /second[\s\S]*third/);
+        assert.doesNotMatch(next, /@codex correction/);
+        assert.equal(conv.followups?.length, 1);
+      } else assert.equal(starts.length, 1, 'no auto-retry');
+      assert.equal(conv.followups?.[0], card);
+      assert.ok('unconfirmed' in card && card.unconfirmed);
+      assert.equal(card.steering, undefined);
+      session.orch.load(JSON.parse(JSON.stringify(conv)));
+      session.orch.stop();
+      assert.deepEqual(session.orch.conversation.followups, [card]);
+      assert.deepEqual(session.orch.returned, []);
+      assert.ok(session.orch.retract(card.id));
+      assert.deepEqual(session.orch.returned, [{ id: card.id, text: '@codex correction' }]);
+    }
+  }
+});
 
 test('codex app server: a turn streams text and tools; each turn sets its permissions; an exec thread resumes', async () => {
   const fake = fakeCodex({

@@ -10,7 +10,7 @@ import { post } from '../vscode';
  */
 export function FollowupCard({ followup, locked }: { followup: Followup; locked?: boolean }) {
   const c = t().composer;
-  const status = followup.steering ? c.readAfterStep : followup.agent ? c.readAfterTurn : c.aheadRouting;
+  const status = followup.unconfirmed ? c.unconfirmed : followup.steering ? c.readAfterStep : followup.agent ? c.readAfterTurn : c.aheadRouting;
   return (
     <div className={cx('followup', followup.agent && `agent-${followup.agent}`)}>
       <div className="followup-main">
@@ -21,7 +21,7 @@ export function FollowupCard({ followup, locked }: { followup: Followup; locked?
         <div className="followup-text">{followup.text}</div>
       </div>
       <span className="followup-status">{status}</span>
-      <button className="followup-retract" title={c.retractTitle} disabled={locked} onClick={() => post({ type: 'retract', id: followup.id })}>
+      <button className="followup-retract" title={followup.unconfirmed ? c.retractUnconfirmed : c.retractTitle} disabled={locked} onClick={() => post({ type: 'retract', id: followup.id })}>
         {c.retract}
       </button>
     </div>

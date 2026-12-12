@@ -89,6 +89,7 @@ test('followup: in a team round the lead\'s check waits for it and sees the answ
   const tasks = ['write the parser', 'write the docs'].map((task, i) => ({ id: `t${i + 1}`, title: task, agent: 'codex', domain: 'code', tier: 'standard', dependsOn: [], task }));
   const plan = `Plan.\n\n\`\`\`team-plan\n${JSON.stringify({ tasks })}\n\`\`\``;
   const t = team({
+    steer: { codex: 'missed' },
     replies: {
       claude: (p) => (leadPlans(p) ? plan : p.includes('team-status') ? 'Checked.\n\n```team-status\n{"status": "done", "reason": "ok"}\n```' : 'claude: done'),
       codex: (p) => (/error paths/.test(task(p)) ? 'error paths covered' : 'parser written'),
@@ -102,6 +103,7 @@ test('followup: in a team round the lead\'s check waits for it and sees the answ
   assert.equal(taskMsg.kind, 'task');
   await send(a, '@codex also cover the error paths', true);
   assert.equal(a.orch.conversation.followups?.[0].work, taskMsg.id, 'under the task');
+  assert.equal(t.runs.find((r) => r.agent === 'codex')?.steered.length, 1, 'the active turn was tried first');
 
   const releaseRead = t.hold('codex');
   releaseTask();
@@ -614,4 +616,29 @@ test('steer: sent to everyone, busy Claude takes its copy mid-turn, busy Gemini 
   await until(() => !a.orch.running, 'done');
   assert.deepEqual(t.worked(), ['claude', 'gemini', 'codex', 'gemini'], 'Codex aside, Gemini reads after its turn, Claude not again');
   assert.equal(users(a).filter((u) => u === '@all confirm the test folder path').length, 1, 'never shown twice');
+});
+
+test('codex steer: an uncertain copy survives another member exhausting quota, and the queue still drains', async () => {
+  const t = team({ steer: { codex: 'unconfirmed' }, errors: { gemini: () => 'You have hit your usage limit reached|1900000000' } });
+  const a = t.chat();
+  const releaseCodex = t.hold('codex');
+  const releaseGemini = t.hold('gemini');
+  void send(a, '@codex @gemini sort the test data');
+  await until(() => t.worked().length === 2, 'both at work');
+  await send(a, '@claude ordinary queue');
+  await send(a, '@codex @gemini add a summary', true);
+  releaseCodex();
+  await until(() => !workOf(a, 'codex'), 'Codex finished');
+  const card = a.orch.conversation.followups?.find((f) => f.agent === 'codex');
+  assert.ok(card?.unconfirmed);
+  const restored = t.chat();
+  restored.orch.load(JSON.parse(JSON.stringify(a.orch.conversation)));
+  assert.deepEqual(restored.orch.returned, [], 'the other copy must not return the uncertain text on reload');
+  assert.deepEqual(restored.orch.conversation.followups, [card]);
+  releaseGemini();
+  await until(() => !a.orch.running && !a.queue.length, 'ordinary queued message ran');
+  assert.deepEqual(t.worked(), ['codex', 'gemini', 'claude']);
+  assert.deepEqual(a.orch.returned, []);
+  assert.deepEqual(a.orch.conversation.followups, [card]);
+  assert.deepEqual(hanging(a), [['@codex @gemini add a summary', 'codex']]);
 });

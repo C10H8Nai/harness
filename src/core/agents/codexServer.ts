@@ -1,8 +1,9 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { t } from '../../i18n';
-import type { AgentEvent, Autonomy, RunOutcome, RunRequest, Usage } from '../types';
+import type { AgentEvent, Autonomy, RunInbox, RunOutcome, RunRequest, SteerResult, Usage } from '../types';
 import { type Logger, launcher, nullLogger, truncate, tryParseJson } from '../proc';
 import { shortPath } from './claude';
 
@@ -12,6 +13,7 @@ export class CodexRpcError extends Error {
     readonly method: string,
     readonly code: number,
     message: string,
+    readonly sent = true,
   ) {
     super(message);
   }
@@ -107,16 +109,22 @@ export class CodexServer {
     };
   }
 
-  request<T = any>(method: string, params: unknown, timeoutMs?: number): Promise<T> {
+  request<T = any>(method: string, params: unknown, timeoutMs?: number, cancel?: AbortSignal): Promise<T> {
     const child = this.child;
-    if (!child || child.exitCode !== null || !child.stdin?.writable) return Promise.reject(new CodexRpcError(method, GONE, this.lostText(child?.exitCode ?? null)));
+    if (!child || child.exitCode !== null || !child.stdin?.writable) return Promise.reject(new CodexRpcError(method, GONE, this.lostText(child?.exitCode ?? null), false));
     const id = ++this.seq;
     return new Promise<T>((resolve, reject) => {
-      const timer = timeoutMs ? setTimeout(() => this.settle(id, new CodexRpcError(method, GONE, t().cli.noReply('codex app-server', method))), timeoutMs) : undefined;
+      const expire = () => this.settle(id, new CodexRpcError(method, GONE, t().cli.noReply('codex app-server', method)));
+      const timer = timeoutMs ? setTimeout(expire, timeoutMs) : undefined;
+      cancel?.addEventListener('abort', expire, { once: true });
+      const clear = () => {
+        clearTimeout(timer);
+        cancel?.removeEventListener('abort', expire);
+      };
       this.pending.set(id, {
         method,
-        resolve: (v) => (clearTimeout(timer), resolve(v)),
-        reject: (e) => (clearTimeout(timer), reject(e)),
+        resolve: (v) => (clear(), resolve(v)),
+        reject: (e) => (clear(), reject(e)),
       });
       this.send(child, { jsonrpc: '2.0', id, method, params });
     });
@@ -246,6 +254,113 @@ export class CodexServer {
   }
 }
 
+// Codex 0.177.3 also uses -32600 for ambiguous errors. Only explicit refusals are safe to replay.
+const STEER_REFUSED = /^(?:no active turn to steer\b|expected active turn id\b|cannot steer a (?:review|compact) turn\b|thread not found:|Invalid request:|Input exceeds the maximum length\b)/i;
+
+interface Steer {
+  text: string;
+  taken?: (late: boolean) => void;
+  resolve: (result: SteerResult) => void;
+}
+
+/** One per run, never shared across tabs. Pair a successful RPC with the user item at the read boundary. */
+class CodexInbox {
+  private readonly queue: Steer[] = [];
+  private readonly deadline = new AbortController();
+  private active?: { threadId: string; turnId: string };
+  private current?: Steer & { clientId: string; result?: SteerResult; after?: AgentEvent[] };
+  private closed = false;
+  private drained?: () => void;
+
+  constructor(
+    private readonly server: CodexServer,
+    private readonly box: RunInbox,
+    private readonly signal: AbortSignal,
+    private readonly emit: (e: AgentEvent) => void,
+  ) {
+    box.write = (text, taken) => new Promise<SteerResult>((resolve) => {
+      if (this.closed || signal.aborted) return resolve('missed');
+      this.queue.push({ text, taken, resolve });
+      this.pump();
+    });
+  }
+
+  start(threadId: string, turnId: string): void {
+    this.active = { threadId, turnId };
+    this.pump();
+  }
+
+  private pump(): void {
+    if (!this.active || this.current || this.closed || this.signal.aborted) return;
+    const next = this.queue.shift();
+    if (!next) return;
+    const { threadId, turnId } = this.active;
+    const clientId = randomUUID();
+    this.current = { ...next, clientId };
+    this.server.request('turn/steer', {
+      threadId, expectedTurnId: turnId, clientUserMessageId: clientId,
+      input: [{ type: 'text', text: next.text, text_elements: [] }],
+    }, undefined, this.deadline.signal).then(
+      (reply) => this.replied(reply?.turnId === turnId ? 'adopted' : 'unconfirmed'),
+      (e) => this.replied(e instanceof CodexRpcError && (!e.sent || (e.code !== GONE && STEER_REFUSED.test(e.message))) ? 'missed' : 'unconfirmed'),
+    );
+  }
+
+  /** readline may deliver the echo and subsequent deltas before the RPC's promise callback runs. */
+  read(clientId: string): void {
+    const current = this.current;
+    if (!current || current.clientId !== clientId || current.after || current.result === 'unconfirmed') return;
+    current.after = [];
+    this.settle();
+  }
+
+  output(event: AgentEvent): void {
+    const after = this.current?.after;
+    if (after) after.push(event);
+    else this.emit(event);
+  }
+
+  private replied(result: SteerResult): void {
+    this.current!.result = result;
+    this.settle();
+  }
+
+  private settle(): void {
+    const current = this.current;
+    if (!current?.result) return;
+    if (!this.closed && current.result === 'adopted' && !current.after) return;
+    if (!this.closed && current.result === 'unconfirmed') {
+      // Keep the card locked until the run ends, without blocking output on an ambiguous reply.
+      const after = current.after;
+      delete current.after;
+      for (const event of after ?? []) this.emit(event);
+      return;
+    }
+    this.current = undefined;
+    if (current.result === 'adopted') current.taken?.(false);
+    for (const event of current.after ?? []) this.emit(event);
+    current.resolve(current.result);
+    this.drained?.();
+    this.pump();
+  }
+
+  /** No new writes once the turn ends. A refusal can arrive just after turn/completed. */
+  close(): void {
+    this.closed = true;
+    delete this.box.write;
+  }
+
+  async finish(): Promise<void> {
+    this.close();
+    for (const pending of this.queue.splice(0)) pending.resolve('missed');
+    this.settle();
+    if (!this.current) return;
+    const timer = setTimeout(() => this.deadline.abort(), 2000);
+    await new Promise<void>((resolve) => (this.drained = resolve));
+    clearTimeout(timer);
+  }
+}
+
 /** The sandbox a Harness autonomy level runs with: the same as `codex exec` was given. */
 export function sandboxFor(autonomy: Autonomy): { mode: string; policy: object } {
   if (autonomy === 'readonly') return { mode: 'read-only', policy: { type: 'readOnly', networkAccess: false } };
@@ -262,7 +377,8 @@ export function sandboxFor(autonomy: Autonomy): { mode: string; policy: object }
  */
 export async function runCodexTurn(server: CodexServer, req: RunRequest, autonomy: Autonomy, prompt: string, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
   if (signal.aborted) return { ok: false, text: '', sessionId: req.sessionId, error: t().cli.stopped, sessionLost: false };
-  const turn = new CodexTurn(req.cwd, onEvent);
+  const inbox = req.inbox && !req.ephemeral ? new CodexInbox(server, req.inbox, signal, onEvent) : undefined;
+  const turn = new CodexTurn(req.cwd, inbox ? (event) => inbox.output(event) : onEvent, inbox);
   let threadId = req.sessionId;
   let unlisten = () => {};
   let interrupted = false;
@@ -288,6 +404,7 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
   } catch (e) {
     signal.removeEventListener('abort', onAbort);
     turn.over = true;
+    await inbox?.finish();
     server.release(unconfirmed);
     return turn.stopping ? turn.outcome(threadId) : { ok: false, text: '', sessionId: threadId, error: String((e as Error).message ?? e), sessionLost: false };
   }
@@ -333,6 +450,7 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
     signal.removeEventListener('abort', onAbort);
     turn.over = true;
     unlisten();
+    await inbox?.finish();
     server.release(unconfirmed);
   }
 }
@@ -362,12 +480,14 @@ class CodexTurn implements ThreadListener {
   constructor(
     private readonly cwd: string,
     private readonly emit: (e: AgentEvent) => void,
+    private readonly inbox?: CodexInbox,
   ) {
     this.ended = new Promise((resolve) => (this.end = resolve));
   }
 
   lost(diagnostic: string, exit: string): void {
     if (this.status) return;
+    this.inbox?.close();
     this.failure ??= diagnostic || this.lastRetry || exit;
     this.end();
   }
@@ -378,6 +498,8 @@ class CodexTurn implements ThreadListener {
     if (method === 'thread/tokenUsage/updated') return this.tokens(p);
     if (!this.turnId || (p.turnId ?? p.turn?.id) !== this.turnId) return;
     switch (method) {
+      case 'turn/started':
+        return this.inbox?.start(p.threadId, this.turnId);
       case 'item/agentMessage/delta':
         return this.say(String(p.itemId ?? ''), String(p.delta ?? ''), false);
       case 'item/started':
@@ -398,6 +520,7 @@ class CodexTurn implements ThreadListener {
         return;
       }
       case 'turn/completed': {
+        this.inbox?.close();
         const turn = p.turn ?? {};
         this.status = String(turn.status ?? 'failed');
         if (this.status === 'failed') this.failure = String(turn.error?.message ?? this.failure ?? t().cli.turnFailed);
@@ -459,6 +582,9 @@ class CodexTurn implements ThreadListener {
   private item(item: any, completed: boolean): void {
     const id = String(item.id ?? '');
     switch (item.type) {
+      case 'userMessage':
+        if (!completed) this.inbox?.read(item.clientId);
+        break;
       case 'agentMessage':
         if (completed) {
           this.say(id, String(item.text ?? ''), true);

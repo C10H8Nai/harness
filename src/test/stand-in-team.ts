@@ -38,9 +38,9 @@ export function team(
     /** The error a run ends with instead of a reply (none: it succeeds). */
     errors?: Partial<Record<AgentId, (prompt: string) => string | undefined>>;
     /**
-     * The agent's runs take messages mid-turn (P01S04C03): each is taken in at once, or missed once the run ends.
+     * The agent's runs take messages mid-turn (P01S04C03): each is taken in at once, or reported missed or uncertain when the run ends.
      */
-    steer?: Partial<Record<AgentId, 'adopted' | 'missed'>>;
+    steer?: Partial<Record<AgentId, 'adopted' | 'missed' | 'unconfirmed'>>;
     /** Written in the same read as the CLI's echo of a message it took in (P01S04C06). */
     echo?: Partial<Record<AgentId, string>>;
   } = {},
@@ -67,7 +67,7 @@ export function team(
           if (steer && req.inbox) {
             req.inbox.write = (text, taken) => {
               run.steered.push(text);
-              if (steer !== 'adopted') return new Promise((r) => missed.push(() => r('missed')));
+              if (steer !== 'adopted') return new Promise((r) => missed.push(() => r(steer)));
               taken?.(false);
               if (opts.echo?.[id]) onEvent({ kind: 'text', delta: opts.echo[id]! });
               return Promise.resolve('adopted');
