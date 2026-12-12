@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { exhaustedUntil } from '../core/quota';
-import { AGENT_LABELS, type Mode, type Prefs, type ViewState } from '../core/types';
+import { AGENT_LABELS, type ChatMessage, type Mode, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
 import { ViewReceiver } from '../viewSync';
 import { Composer, type ComposerHandle } from './components/Composer';
 import { EmptyState } from './components/EmptyState';
 import { Header } from './components/Header';
-import { MessageView, RoundHeader } from './components/MessageView';
+import { MessageActions, MessageView, RoundHeader } from './components/MessageView';
 import { TrustNotice } from './components/TrustNotice';
 import { post } from './vscode';
 
@@ -94,6 +94,10 @@ export function App() {
 
   const pick = useCallback((text: string, mode: Mode) => composer.current?.fill(text, mode), []);
 
+  const busy = !!state?.running || !state?.trusted;
+  const canReview = (state?.agents.filter((a) => a.installed && a.enabled).length ?? 0) >= 2;
+  const actions = useMemo(() => ({ busy, canReview }), [busy, canReview]);
+
   if (!state || !prefs) {
     return (
       <div className="loading">
@@ -105,33 +109,40 @@ export function App() {
   // Module-level strings read the locale at render time, so set it before anything renders.
   setLocale(state.locale);
   const { messages } = state.conversation;
-  const canReview = state.agents.filter((a) => a.installed && a.enabled).length >= 2;
+  // Index discussion participants once, preserving the message order and repeated names.
+  const rounds = new Map<string, string[]>();
+  for (const m of messages) {
+    if (!m.round || !m.agent || m.kind === 'synthesis') continue;
+    const labels = rounds.get(m.round) ?? [];
+    labels.push(AGENT_LABELS[m.agent]);
+    rounds.set(m.round, labels);
+  }
   const outOfQuota = new Set(state.agents.filter((a) => exhaustedUntil(a.limits)).map((a) => a.id));
+  const handOver = (m: ChatMessage) => (m.status === 'error' || m.status === 'stopped') && !!m.agent && outOfQuota.has(m.agent);
 
   return (
     <div className="app">
       <Header state={state} prefs={prefs} onPrefs={updatePrefs} />
-      <div className="messages" ref={scroller} onScroll={onScroll}>
-        <div className="messages-inner">
-          {messages.length === 0 ? (
-            <EmptyState agents={state.agents} workspace={state.workspace} trusted={state.trusted} onPick={pick} />
-          ) : (
-            messages.map((m, i) => {
-              const startsRound =
-                m.round && (m.kind === 'brainstorm' || m.kind === 'debate') && messages[i - 1]?.round !== m.round;
-              const roundAgents = startsRound
-                ? messages.filter((x) => x.round === m.round && x.kind !== 'synthesis' && x.agent).map((x) => AGENT_LABELS[x.agent!])
-                : [];
-              return (
-                <div key={m.id} id={`msg-${m.id}`}>
-                  {startsRound && <RoundHeader kind={m.kind!} agents={roundAgents} />}
-                  <MessageView message={m} busy={state.running || !state.trusted} canReview={canReview} outOfQuota={outOfQuota} />
-                </div>
-              );
-            })
-          )}
+      <MessageActions.Provider value={actions}>
+        <div className="messages" ref={scroller} onScroll={onScroll}>
+          <div className="messages-inner">
+            {messages.length === 0 ? (
+              <EmptyState agents={state.agents} workspace={state.workspace} trusted={state.trusted} onPick={pick} />
+            ) : (
+              messages.map((m, i) => {
+                const startsRound =
+                  m.round && (m.kind === 'brainstorm' || m.kind === 'debate') && messages[i - 1]?.round !== m.round;
+                return (
+                  <div key={m.id} id={`msg-${m.id}`}>
+                    {startsRound && <RoundHeader kind={m.kind!} agents={rounds.get(m.round!)?.join(', ') ?? ''} locale={state.locale} />}
+                    <MessageView message={m} locale={state.locale} handOver={handOver(m)} />
+                  </div>
+                );
+              })
+            )}
+          </div>
         </div>
-      </div>
+      </MessageActions.Provider>
       {!atBottom && messages.length > 0 && (
         <button className="scroll-down" onClick={scrollDown} title={t().scrollDown}>
           <i className="codicon codicon-arrow-down" />

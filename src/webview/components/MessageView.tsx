@@ -1,8 +1,7 @@
-import { useEffect, useState } from 'react';
+import { createContext, memo, useContext, useEffect, useState } from 'react';
 import { stripPlanBlock } from '../../core/plan';
 import {
   AGENT_LABELS,
-  type AgentId,
   type ChatMessage,
   type MessageKind,
   type Part,
@@ -11,6 +10,7 @@ import {
   type TaskStatus,
   type TeamStatus,
   type ToolPart,
+  type ViewState,
   messageText,
 } from '../../core/types';
 import { t } from '../../i18n';
@@ -33,16 +33,18 @@ const TASK_STATUS_ICONS: Record<TaskStatus, string> = {
   skipped: 'circle-slash',
 };
 
+// Only the action bar needs to react to a change of availability or reviewer.
+export const MessageActions = createContext<{ busy: boolean; canReview: boolean } | null>(null);
+
 interface Props {
   message: ChatMessage;
-  /** Team or another message is running: actions that start work are disabled. */
-  busy: boolean;
-  canReview: boolean;
-  /** Agents whose last run hit the quota: retrying their failed work goes to a colleague. */
-  outOfQuota: ReadonlySet<AgentId>;
+  handOver: boolean;
 }
 
-export function MessageView({ message, busy, canReview, outOfQuota }: Props) {
+// The receiver keeps unchanged messages by reference. Include the inputs to module-level display helpers too.
+type Display = Pick<ViewState, 'locale'>;
+
+export const MessageView = memo(function MessageView({ message, handOver }: Props & Display) {
   if (message.role === 'user') return <UserMessage message={message} />;
   if (message.role === 'system') {
     return (
@@ -51,8 +53,8 @@ export function MessageView({ message, busy, canReview, outOfQuota }: Props) {
       </div>
     );
   }
-  return <AgentMessage message={message} busy={busy} canReview={canReview} outOfQuota={outOfQuota} />;
-}
+  return <AgentMessage message={message} handOver={handOver} />;
+});
 
 function UserMessage({ message }: { message: ChatMessage }) {
   return (
@@ -64,7 +66,7 @@ function UserMessage({ message }: { message: ChatMessage }) {
   );
 }
 
-function AgentMessage({ message: m, busy, canReview, outOfQuota }: Props) {
+function AgentMessage({ message: m, handOver }: Props) {
   const agent = m.agent;
   const live = m.status === 'streaming' || m.status === 'routing';
   const raw = messageText(m);
@@ -131,7 +133,7 @@ function AgentMessage({ message: m, busy, canReview, outOfQuota }: Props) {
         )}
         {m.status === 'stopped' && <div className="stopped">{s.stopped}</div>}
 
-        {!live && <Footer m={m} busy={busy} canReview={canReview} text={text} handOver={!!m.agent && outOfQuota.has(m.agent)} />}
+        {!live && <Footer m={m} text={text} handOver={handOver} />}
       </div>
     </div>
   );
@@ -279,7 +281,8 @@ function PlanCard({ tasks, title }: { tasks: PlanTask[]; title?: string }) {
   );
 }
 
-function Footer({ m, busy, canReview, text, handOver }: { m: ChatMessage; busy: boolean; canReview: boolean; text: string; handOver: boolean }) {
+function Footer({ m, text, handOver }: { m: ChatMessage; text: string; handOver: boolean }) {
+  const { busy, canReview } = useContext(MessageActions)!;
   const actions: { icon: string; label: string; title: string; run: () => void; primary?: boolean }[] = [];
   const s = t().message;
   const a = s.actions;
@@ -373,15 +376,15 @@ function shortModel(model: string): string {
   return model.replace(/^claude-/, '');
 }
 
-export function RoundHeader({ kind, agents }: { kind: MessageKind; agents: string[] }) {
+export const RoundHeader = memo(function RoundHeader({ kind, agents }: { kind: MessageKind; agents: string } & Pick<ViewState, 'locale'>) {
   return (
     <div className="round-header">
       <span className="round-line" />
       <span className="round-label">
         <i className={cx('codicon', kind === 'debate' ? 'codicon-comment-discussion' : 'codicon-lightbulb')} />
-        {t().message.kinds[kind === 'debate' ? 'debate' : 'brainstorm']} · {agents.join(', ')}
+        {t().message.kinds[kind === 'debate' ? 'debate' : 'brainstorm']} · {agents}
       </span>
       <span className="round-line" />
     </div>
   );
-}
+});
