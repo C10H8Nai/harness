@@ -48,6 +48,7 @@ export class ChatSession {
       onRunStart: () => this.persist(),
       onSettled: (conv) => this.settled(conv),
       fromPhone: () => this.fromPhone,
+      currentPrefs: () => this.prefs,
       hasQueued: () => this.queue.some((item) => !item.handoff),
       enqueueHandoff: (text, handoff) => {
         this.queue.push({ type: 'send', id: randomUUID(), text, prefs: this.prefs, handoff });

@@ -135,7 +135,7 @@ export function App() {
   const takenIn = new Map<string, string>();
   for (const m of messages) for (const cut of m.splits ?? []) if (!takenIn.has(cut.message)) takenIn.set(cut.message, m.id);
   const view = (m: ChatMessage, piece?: Piece) => (
-    <MessageView message={m} busy={state.running || !state.trusted} canReview={canReview} outOfQuota={outOfQuota} piece={piece} />
+    <MessageView message={m} byId={byId} busy={state.running || !state.trusted} canReview={canReview} outOfQuota={outOfQuota} piece={piece} />
   );
 
   return (

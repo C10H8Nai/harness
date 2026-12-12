@@ -18,7 +18,7 @@ import { t } from '../../i18n';
 import { AGENT_SHORT, cx, formatDuration, formatTokens, isFileTool, toolIcon } from '../util';
 import { post } from '../vscode';
 import { Markdown } from './Markdown';
-import { QuestionForm } from './QuestionForm';
+import { IncomingQuestion, QuestionForm } from './QuestionForm';
 
 const TEAM_STATUS_ICONS: Record<TeamStatus['status'], string> = {
   done: 'pass-filled',
@@ -45,6 +45,7 @@ export interface Piece {
 }
 
 interface Props {
+  byId: ReadonlyMap<string, ChatMessage>;
   message: ChatMessage;
   /** Team or another message is running: actions that start work are disabled. */
   busy: boolean;
@@ -55,7 +56,7 @@ interface Props {
   piece?: Piece;
 }
 
-export function MessageView({ message, busy, canReview, outOfQuota, piece }: Props) {
+export function MessageView({ message, byId, busy, canReview, outOfQuota, piece }: Props) {
   if (message.role === 'user') return <UserMessage message={message} />;
   if (message.role === 'system') {
     return (
@@ -64,7 +65,7 @@ export function MessageView({ message, busy, canReview, outOfQuota, piece }: Pro
       </div>
     );
   }
-  return <AgentMessage message={message} busy={busy} canReview={canReview} outOfQuota={outOfQuota} piece={piece} />;
+  return <AgentMessage message={message} byId={byId} busy={busy} canReview={canReview} outOfQuota={outOfQuota} piece={piece} />;
 }
 
 function UserMessage({ message }: { message: ChatMessage }) {
@@ -80,7 +81,7 @@ function UserMessage({ message }: { message: ChatMessage }) {
   );
 }
 
-function AgentMessage({ message: m, busy, canReview, outOfQuota, piece }: Props) {
+function AgentMessage({ message: m, byId, busy, canReview, outOfQuota, piece }: Props) {
   const agent = m.agent;
   const live = m.status === 'streaming' || m.status === 'routing';
   const head = piece?.first ?? true;
@@ -127,6 +128,10 @@ function AgentMessage({ message: m, busy, canReview, outOfQuota, piece }: Props)
           {/* The turn over and only background tasks left (P01S14): its tools show as done, none is still going. */}
           <Parts parts={parts} live={live && tail && !asking && !m.turnEnded} />
         </div>
+        {tail && m.incoming?.map((ref) => {
+          const card = byId.get(ref.source)?.questions?.find((c) => c.id === ref.id);
+          return card && <IncomingQuestion key={ref.id} card={card} from={ref.from} />;
+        })}
         {tail && m.questions?.map((card) => <QuestionForm key={card.id} card={card} />)}
         {tail && isPlan && live && !asking && raw.includes('```team-') && (
           <div className="thinking">
@@ -341,13 +346,14 @@ function Footer({ m, busy, canReview, text, handOver }: { m: ChatMessage; busy: 
   const work = m.kind !== 'synthesis' && m.kind !== 'review' && m.kind !== 'plan';
   const redoable = work && m.kind !== 'task' && m.kind !== 'report';
 
-  if (m.status === 'error' || m.status === 'stopped') {
+  // Incoming requests belong to one specific run. Do not offer retry or failover.
+  if (!m.answering && (m.status === 'error' || m.status === 'stopped')) {
     // Mirrors the host: discussions stay with their author, other work goes to a colleague with quota left.
     const elsewhere = handOver && m.kind !== 'brainstorm' && m.kind !== 'debate' && m.kind !== 'fix';
     const retry = elsewhere ? a.retryElsewhere(AGENT_LABELS[m.agent!]) : a.retry;
     actions.push({ icon: elsewhere ? 'arrow-swap' : 'refresh', ...retry, run: () => post({ type: 'rerun', id: m.id, stronger: false }), primary: true });
   }
-  if (m.status === 'done') {
+  if (!m.answering && m.status === 'done') {
     if (m.kind === 'review') {
       actions.push({ icon: 'tools', ...a.fix, run: () => post({ type: 'fix', id: m.id }), primary: true });
     }

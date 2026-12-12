@@ -6,6 +6,7 @@ import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, BackgroundTask
 import { type Logger, nullLogger, resolveBinary, runJsonl, runText, type StdinPipe, truncate, tryParseJson } from '../proc';
 import { acceptsQuestions } from '../questions';
 import { ClaudeQuestions } from './claudeQuestions';
+import { memberInstructions } from './memberTools';
 import { localTime } from '../quota';
 
 const READONLY_COMMANDS = ['git status', 'git diff', 'git log', 'git show', 'git branch', 'ls', 'find', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'tree', 'pwd'];
@@ -67,8 +68,13 @@ export class ClaudeAdapter implements AgentAdapter {
 
     const prompt = req.autonomy === 'readonly' && !req.ephemeral ? req.prompt + readonlyHint(chrome) : req.prompt;
     const questions = req.askUser && this.unsupportedQuestions !== path && req.inbox && acceptsQuestions(req)
-      ? new ClaudeQuestions(req.askUser) : undefined;
+      ? new ClaudeQuestions(req.askUser, req.memberTool) : undefined;
+    if (!questions && req.memberTool && req.inbox) {
+      req.inbox.memberReady = Promise.resolve(false);
+      if (req.answering) return { ok: false, text: '', sessionId: req.sessionId, error: t().question.unsupported, sessionLost: false };
+    }
     questions?.configure(args, req.autonomy === 'readonly');
+    const input = questions && req.memberTool ? prompt + '\n\n[Harness] ' + memberInstructions : prompt;
     // Created below; read only once events arrive. A tool that ends in error after an interrupt was stopped, not failed.
     const state: StreamState = new StreamState(req.cwd, onEvent, (): boolean => !!inbox?.interrupted, questions);
     const inbox = req.inbox && new Inbox(req.inbox, { background: () => state.backgroundRunning, inTurn: () => state.inTurn });
@@ -77,7 +83,7 @@ export class ClaudeAdapter implements AgentAdapter {
       path,
       args,
       {
-        cwd: req.cwd, stdin: inbox ? userLine(prompt) : prompt, signal, log: this.log,
+        cwd: req.cwd, stdin: inbox ? userLine(input) : prompt, signal, log: this.log,
         onStdin: inbox ? (pipe) => { inbox.open(pipe); questions?.open(pipe); } : undefined,
       },
       (line) => {

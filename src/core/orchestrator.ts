@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { formatReset, t } from '../i18n';
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
 import { prompts } from './prompts';
+import { MemberQuestions } from './memberQuestions';
 import { acceptsQuestions, interruptQuestions, Questions } from './questions';
 import type { Logger } from './proc';
 import { truncate } from './proc';
@@ -67,6 +68,7 @@ export interface OrchestratorDeps {
   hasQueued: () => boolean;
   enqueueHandoff?: (label: string, run: (current: Prefs) => Promise<void>) => void;
   fromPhone?: () => boolean;
+  currentPrefs?: () => Prefs;
   /** How many rounds in a row agents may hand the turn to each other by @mention (0 — never). */
   maxHandoffs: () => number;
   /**
@@ -108,6 +110,7 @@ interface DispatchOpts {
   resume?: AgentSession;
   /** Reads what was sent ahead during the agent's previous run (P01S04 D6). */
   readAhead?: boolean;
+  answering?: boolean;
 }
 
 /** Kinds of work that change the project: whoever takes over checks what the first agent already did. */
@@ -201,16 +204,38 @@ export class Orchestrator {
 
   readonly questions = new Questions(() => this.deps.onChange());
 
+  readonly members = new MemberQuestions({
+    changed: () => this.deps.onChange(),
+    unavailable: (agent) => {
+      if (agent !== 'claude' && agent !== 'codex') return 'unsupported';
+      if (!this.deps.available().includes(agent)) return 'unavailable';
+      if (this.exhausted(agent)) return 'quota';
+      if (this.halting) return 'stopped';
+    },
+    wake: (agent, prompt, source) => {
+      const prefs = this.deps.currentPrefs?.();
+      if (!prefs || this.currentWork(agent) || this.sideRuns.has(agent)) return false;
+      const last = this.settledUntil();
+      const route = this.deps.router.forAgent(agent, prompt, this.routeContext(prefs, last + 1));
+      route.reason = t().question.incoming(AGENT_LABELS[source.agent!]);
+      // Reserve the same scheduler slot as a side run, but keep the page session and permissions.
+      const run = this.dispatch({ route, kind: 'answer', answering: true, replyTo: source.id, task: prompt,
+        contextUntil: last, seenAfter: last });
+      void this.side(agent, run).then(() => this.settle());
+      return true;
+    },
+  });
+
   constructor(private readonly deps: OrchestratorDeps) {}
 
   get running(): boolean {
     return this.controllers.size > 0;
   }
 
-  /** Agents with a run in progress. `sides`: false leaves out those only answering a side question (P01S04). */
+  /** Handoffs wait for side runs (including woken respondents) in the queue instead of skipping them. */
   busyAgents(sides = true): Set<AgentId> {
     const busy = new Set<AgentId>();
-    for (const m of this.conversation.messages) if (m.agent && (m.status === 'streaming' || m.status === 'routing') && (sides || !m.side)) busy.add(m.agent);
+    for (const m of this.conversation.messages) if (m.agent && (m.status === 'streaming' || m.status === 'routing') && (sides || (!m.side && !m.answering))) busy.add(m.agent);
     return busy;
   }
 
@@ -256,6 +281,7 @@ export class Orchestrator {
   stop(closing = false): void {
     if (!closing) this.takeBack(this.conversation);
     this.questions.close();
+    this.members.stop();
     for (const ac of this.controllers.keys()) ac.abort();
     for (const m of this.conversation.messages) if (m.status === 'routing') m.status = 'stopped';
     this.deps.onChange();
@@ -594,7 +620,7 @@ export class Orchestrator {
    */
   async rerun(messageId: string, prefs: Prefs, stronger: boolean): Promise<void> {
     const target = this.find(messageId);
-    if (!target?.agent) return;
+    if (!target?.agent || target.answering) return;
     const question = this.find(target.replyTo ?? '');
     // A run the CEO stopped is carried on, not redone as if it had failed (P01S14).
     const stopped = target.status === 'stopped';
@@ -1161,6 +1187,7 @@ export class Orchestrator {
       prompt: o.prompt,
       side: o.side,
       readAhead: o.readAhead,
+      answering: o.answering,
       status: 'streaming' as const,
       createdAt: Date.now(),
     });
@@ -1173,6 +1200,8 @@ export class Orchestrator {
     // call reads it after, as before.
     const inbox: RunInbox | undefined = o.ephemeral || o.side ? undefined : {};
     if (inbox) this.inboxes.set(msg.id, inbox);
+    const interactive = (route.agent === 'claude' || route.agent === 'codex') && acceptsQuestions(o) && !this.deps.fromPhone?.() && inbox;
+    const member = interactive && o.kind !== 'review' ? this.members.open(route.agent, msg, interactive) : undefined;
     try {
       let session = o.ephemeral ? undefined : o.side ? o.resume : conv.sessions[route.agent];
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -1189,8 +1218,9 @@ export class Orchestrator {
             systemPrompt: o.ephemeral ? undefined : teamBrief(route.agent, this.deps.cwd()),
             ephemeral: o.ephemeral,
             inbox,
-            askUser: (route.agent === 'claude' || route.agent === 'codex') && inbox && acceptsQuestions(o) && !this.deps.fromPhone?.()
-              ? this.questions.forRun(msg, ac.signal) : undefined,
+            askUser: interactive ? this.questions.forRun(msg, ac.signal) : undefined,
+            memberTool: member?.tool,
+            answering: o.answering,
           },
           (ev) => this.apply(msg, ev),
           ac.signal,
@@ -1198,7 +1228,7 @@ export class Orchestrator {
 
         // A stale native session (deleted, other machine): start fresh once.
         const lost = outcome.sessionLost ?? /session|conversation|thread|not found|no such/i.test(outcome.error ?? '');
-        if (!outcome.ok && !outcome.stopped && session && !ac.signal.aborted && !msg.parts.length && !msg.questions?.length && lost) {
+        if (!outcome.ok && !outcome.stopped && session && !ac.signal.aborted && !msg.parts.length && !msg.questions?.length && !msg.incoming?.length && !o.answering && lost) {
           this.deps.log.info(`${route.agent}: session ${session.id} unusable (${outcome.error}); starting a new one`);
           if (!o.side) delete conv.sessions[route.agent];
           session = undefined;
@@ -1232,6 +1262,7 @@ export class Orchestrator {
       msg.error = errorText(e);
       this.deps.log.error(`${route.agent} run failed: ${errorText(e)}`);
     } finally {
+      member?.close();
       this.questions.close(msg);
       this.controllers.delete(ac);
       this.inboxes.delete(msg.id);

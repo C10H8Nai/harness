@@ -76,7 +76,17 @@ export interface Selection {
 
 export type QuestionReply = { cancel: true } | { answers: Record<string, Selection> };
 
+export type MemberFailure = 'unsupported' | 'unavailable' | 'quota' | 'busy' | 'missed' | 'unconfirmed' | 'unanswered' | 'failed' | 'stopped';
+export interface MemberQuestion {
+  target: AgentId;
+  work?: string;
+  clarifies?: string;
+  proxy?: boolean;
+  failure?: MemberFailure;
+}
+
 export interface QuestionCard {
+  member?: MemberQuestion;
   id: string;
   questions: Question[];
   status: 'waiting' | 'sending' | 'answered' | 'cancelled' | 'interrupted';
@@ -85,10 +95,15 @@ export interface QuestionCard {
 }
 
 /** Each invocation binds one live transport request. Writing is not an acknowledgement. */
+export type MemberTool = (name: 'ask_member' | 'reply_member', args: unknown, send: (result: object) => boolean) =>
+  (accepted: boolean) => void;
 export type AskUser = (questions: Question[], send: (reply: QuestionReply) => boolean) => (accepted: boolean) => void;
 
 /** A single call into an agent CLI. */
 export interface RunRequest {
+  memberTool?: MemberTool;
+  /** A wake is useless without reply_member. Never degrade it to an ordinary prompt. */
+  answering?: boolean;
   askUser?: AskUser;
   prompt: string;
   cwd: string;
@@ -116,6 +131,8 @@ export type SteerResult = 'adopted' | 'late' | 'missed' | 'unconfirmed';
  * before emitting subsequent output, so the view can split the run there (P01S04C06).
  */
 export interface RunInbox {
+  /** A running CLI can accept ordinary steering before its private return channel is ready. */
+  memberReady?: Promise<boolean>;
   write?: (text: string, taken?: (late: boolean) => void) => Promise<SteerResult>;
   /**
    * Ends the turn in progress but not the run (P01S14C02): the CLI stops what it is doing in the foreground, its
@@ -288,6 +305,9 @@ export type MessageStatus = 'routing' | 'streaming' | 'done' | 'error' | 'stoppe
 
 export interface ChatMessage {
   questions?: QuestionCard[];
+  /** IDs only: the original card owns the text, answer and delivery status. */
+  incoming?: { id: string; source: string; from: AgentId }[];
+  answering?: boolean;
   id: string;
   role: 'user' | 'agent' | 'system';
   agent?: AgentId;
@@ -383,7 +403,7 @@ export interface AgentSession {
 }
 
 export function waitingForUser(conv: Pick<Conversation, 'messages'>): boolean {
-  return conv.messages.some((m) => m.status === 'streaming' && m.questions?.some((c) => c.status === 'waiting'));
+  return conv.messages.some((m) => m.status === 'streaming' && m.questions?.some((c) => !c.member && c.status === 'waiting'));
 }
 
 export interface Conversation {
