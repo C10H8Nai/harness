@@ -78,17 +78,16 @@ export interface RunRequest {
   inbox?: RunInbox;
 }
 
+export type SteerResult = 'adopted' | 'late' | 'missed' | 'unconfirmed';
+
 /**
- * Messages written into a run while it works (P01S04C03). The adapter sets `write` once its CLI can take them and
- * clears it when the run ends: `adopted` when the CLI took the message into this turn, `missed` when the turn ended
- * first (resolved only once the process is gone, so nothing of it still runs). `late`: the turn ended first, but the
- * process went on (background tasks) and read the message in a later turn of the same run (P01S14): read once, so not
- * sent again, yet not part of the turn it was written into. `taken` runs the moment the CLI takes the message in,
- * before any event read after it (P01S04C06), `late` telling which of the two: the promise settles only after the rest
- * of that read.
+ * The adapter installs write while the run can take messages, and settles every write before returning. The CLI
+ * read the message in this turn (adopted) or a later turn of the same run (late), definitely missed it (read once
+ * after the run), or may have read it (unconfirmed: never resend automatically). Call taken at the read boundary,
+ * before emitting subsequent output, so the view can split the run there (P01S04C06).
  */
 export interface RunInbox {
-  write?: (text: string, taken?: (late: boolean) => void) => Promise<'adopted' | 'late' | 'missed'>;
+  write?: (text: string, taken?: (late: boolean) => void) => Promise<SteerResult>;
   /**
    * Ends the turn in progress but not the run (P01S14C02): the CLI stops what it is doing in the foreground, its
    * background tasks go on and wake it with how they ended. Set while the turn can still be stopped this way.
@@ -338,6 +337,8 @@ export interface Followup {
    * (P01S04C03). Can't be taken back meanwhile: the CLI may be reading it.
    */
   steering?: boolean;
+  /** Delivery may have succeeded. Only an explicit take-back can return this copy to the input. */
+  unconfirmed?: boolean;
   /**
    * Taken back unread (D7 b): only its text is left, waiting for the input. Kept with the chat until the view says it
    * has it, so a reload in between doesn't lose it.

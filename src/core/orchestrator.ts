@@ -21,6 +21,7 @@ import {
   type Domain,
   type Exhaustion,
   type Followup,
+  type SteerResult,
   type MessageKind,
   type PlanTask,
   type Prefs,
@@ -457,14 +458,10 @@ export class Orchestrator {
   }
 
   /**
-   * Writes a message sent ahead and hanging under `agent`'s run into that run's turn (P01S04C03): the agent reads it
-   * after the step it is on. `adopted`: it did, so the message joins the chat as part of that turn and isn't read
-   * again. `late`: the turn ended first, but the process read it in a later turn of the run (P01S14): it joins the chat
-   * all the same, marked as read late. `missed`: the turn ended first, and the run's process is gone; the message
-   * hangs on, to be read right after the run (D6). `unsupported`: this run can't take messages mid-turn; it is read
-   * after the run, as before.
+   * Try this run's inbox. Only a definite miss or a run with no inbox should read the copy after the turn.
+   * Keep uncertain delivery visible on the original work until the user takes it back.
    */
-  async steer(id: string, agent: AgentId): Promise<'adopted' | 'late' | 'missed' | 'unsupported'> {
+  async steer(id: string, agent: AgentId): Promise<SteerResult | 'unsupported'> {
     const conv = this.conversation;
     const f = conv.followups?.find((g) => g.id === id && g.agent === agent && !g.back);
     const write = f?.work ? this.inboxes.get(f.work)?.write : undefined;
@@ -487,7 +484,10 @@ export class Orchestrator {
     };
     const how = await write(ceoTask(f.text, false) + prompts().steerNote, take);
     if (how === 'adopted' || how === 'late') take(how === 'late');
-    else if (conv.followups?.includes(f)) delete f.steering;
+    else if (conv.followups?.includes(f)) {
+      delete f.steering;
+      if (how === 'unconfirmed') f.unconfirmed = true;
+    }
     this.deps.onChange();
     return how;
   }
@@ -1272,7 +1272,7 @@ export class Orchestrator {
    * stays in the chat for the others, and this member is named under it as sitting it out.
    */
   private unreadable(conv: Conversation, agent: AgentId, list: Followup[]): void {
-    const writing = new Set((conv.followups ?? []).filter((f) => f.steering).map((f) => f.id));
+    const writing = new Set((conv.followups ?? []).filter((f) => f.steering || f.unconfirmed).map((f) => f.id));
     for (const f of list.filter((g) => writing.has(g.id))) this.notice(t().notices.sittingOut(AGENT_LABELS[agent]), this.post(f, agent).id);
     this.giveBack(conv, list.filter((g) => !writing.has(g.id)));
   }
@@ -1283,9 +1283,13 @@ export class Orchestrator {
     return running.filter((m) => !m.side).at(-1) ?? running.at(-1);
   }
 
-  /** Everything sent ahead to this chat and not read yet goes back to the input. */
+  /** Never implicitly return an uncertain message, even via another recipient's copy of the same ID. */
   private takeBack(conv: Conversation): void {
-    this.giveBack(conv, (conv.followups ?? []).filter((f) => !f.back));
+    const copies = conv.followups ?? [];
+    const uncertain = new Set(copies.filter((f) => f.unconfirmed).map((f) => f.id));
+    // Discard stopped siblings rather than leaving a stale, locked card on a completed run.
+    if (uncertain.size) conv.followups = copies.filter((f) => f.unconfirmed || !uncertain.has(f.id));
+    this.giveBack(conv, copies.filter((f) => !f.back && !uncertain.has(f.id)));
   }
 
   /**
@@ -1549,9 +1553,9 @@ export function teamBrief(agent: AgentId, cwd: string): string {
 
 /** Removes the follow-ups hanging under this run from the chat and returns them, in the order sent. */
 function takeFollowups(conv: Conversation, work: string): Followup[] {
-  const mine = (conv.followups ?? []).filter((f) => f.work === work);
+  const mine = (conv.followups ?? []).filter((f) => f.work === work && !f.unconfirmed);
   if (mine.length) {
-    conv.followups = conv.followups!.filter((f) => f.work !== work);
+    conv.followups = conv.followups!.filter((f) => f.work !== work || f.unconfirmed);
     tidy(conv);
   }
   return mine;

@@ -139,6 +139,8 @@ export const ru: Strings = {
     readAfterStep: 'Прочтёт после этого шага',
     steered: 'Принято в этом ходе',
     steeredLate: 'Прочитано в следующем ходе',
+    unconfirmed: 'Доставка не подтверждена',
+    retractUnconfirmed: 'Возможно, уже прочитано. Верните в поле ввода, чтобы решить, отправлять ли снова.',
     readAfterTurn: 'Прочтёт после этого хода',
     aheadRouting: 'выбираем, кто ответит…',
     retract: 'Вернуть',

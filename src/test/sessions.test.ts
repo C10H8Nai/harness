@@ -17,8 +17,10 @@ async function snapshot(web: Web) {
   return latest(web);
 }
 async function moveSidebar(sidebar: Web, draft = '') {
+  const before = sidebar.posted.length;
   const opening = mock.commands.get('harness.openInEditor')!();
-  await until(() => sidebar.posted.at(-1)?.type === 'takeDraft' || undefined, 'draft requested');
+  // A state update can follow this move's draft request before the next poll.
+  await until(() => sidebar.posted.slice(before).some((m) => m.type === 'takeDraft') || undefined, 'draft requested');
   await sidebar.send({ type: 'sidebarDraft', draft });
   await opening;
   return mock.panels.at(-1)!;
