@@ -23,7 +23,7 @@ export class ChatSession {
   private fromPhone = false;
 
   constructor(
-    public kind: 'sidebar' | 'panel',
+    public kind: 'sidebar' | 'panel' | 'background',
     public prefs: Prefs,
     deps: SharedDeps,
     private readonly store: ConversationStore,

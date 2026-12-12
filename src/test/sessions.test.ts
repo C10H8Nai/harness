@@ -445,3 +445,36 @@ test('tabs: a title tells the task and how its latest work ended; a second tab c
   assert.equal(b.title, '@codex @gemini ideas · Done');
   assert.equal(started(), runs, 'nothing reran');
 });
+
+test('sidebar: new chat and history switch leave the live chat, queued sends and permissions together', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-hidden-'));
+  const calls = join(dir, 'calls'), release = join(dir, 'release');
+  const y = chat('another chat');
+  const { sidebar, dispose, onDisk, context } = startHost({ saved: [y], settings: { 'harness.agents.claude.path': silentCli({ calls, release }) } });
+  t.after(dispose);
+  await snapshot(sidebar);
+  await until(() => latest(sidebar)?.agents.find((a) => a.id === 'claude' && a.installed), 'Claude ready');
+  const id = latest(sidebar).conversation.id;
+  const prefs: Prefs = { ...PREFS, autonomy: 'full' };
+  const first = sidebar.send({ type: 'send', text: '@claude first', prefs });
+  await until(() => existsSync(calls) && onDisk(id), 'first started');
+  await sidebar.send({ type: 'send', text: '@claude queued', prefs });
+  await sidebar.send({ type: 'newChat' });
+  assert.equal((await snapshot(sidebar)).running, false);
+  assert.ok(latest(sidebar).history.find((e) => e.id === id)?.running);
+  await sidebar.send({ type: 'prefs', prefs: PREFS });
+  await sidebar.send({ type: 'openChat', id });
+  const back = await snapshot(sidebar);
+  assert.deepEqual([back.conversation.id, back.running, back.prefs.autonomy, back.queue.length], [id, true, 'full', 1]);
+  await sidebar.send({ type: 'openChat', id: y.id });
+  assert.equal((await snapshot(sidebar)).conversation.id, y.id);
+  writeFileSync(release, 'ok');
+  await first;
+  await until(() => onDisk(id)?.messages.filter((m) => m.role === 'agent' && m.status === 'done').length === 2, 'both replies saved to first chat');
+  assert.equal((await snapshot(sidebar)).conversation.messages.length, 1);
+  assert.equal(context.workspaceState.get('harness.lastConversation'), y.id);
+  assert.equal(mock.panels.length, 0);
+  await sidebar.send({ type: 'openChat', id });
+  assert.equal((await snapshot(sidebar)).conversation.messages.filter((m) => m.role === 'agent').length, 2);
+  assert.equal(readFileSync(calls, 'utf8').trim().split('\n').length, 2);
+});

@@ -233,7 +233,7 @@ export class Controller implements vscode.Disposable {
   }
 
   private releaseIdle(session: ChatSession): void {
-    const idle = () => session.kind === 'panel' && !session.panel && session !== this.target && !session.orch.running && !session.queue.length;
+    const idle = () => session.kind !== 'sidebar' && !session.panel && session !== this.target && !session.orch.running && !session.queue.length;
     if (!idle() || !this.sessions.has(session) || this.releasing.has(session)) return;
     this.releasing.add(session);
     void session.flush().then(() => {
@@ -305,6 +305,7 @@ export class Controller implements vscode.Disposable {
   }
 
   private bindPanel(session: ChatSession, panel: vscode.WebviewPanel): void {
+    session.kind = 'panel';
     session.panel = panel;
     panel.iconPath = vscode.Uri.joinPath(this.context.extensionUri, 'media', 'icon.svg');
     panel.onDidChangeViewState(() => {
@@ -428,18 +429,46 @@ export class Controller implements vscode.Disposable {
 
   newSidebarChat(): void {
     this.sidebarTouched = true;
-    void this.sidebar.load();
+    const next = this.createSession('sidebar', this.sidebar.prefs);
+    this.displaySidebar(next);
+    void this.store.setLast(undefined);
+  }
+
+  /** Move the view, not the live work. A hidden chat still owns its queue, settings and CLI sessions. */
+  private displaySidebar(next: ChatSession): void {
+    const previous = this.sidebar;
+    previous.kind = 'background';
+    next.kind = 'sidebar';
+    next.webview = previous.webview;
+    previous.webview = undefined;
+    this.sidebar = next;
+    this.sidebarTouched = true;
+    void this.context.workspaceState.update('harness.sidebarPrefs', next.prefs);
+    if (this.target === previous) this.focused(next);
+    else this.releaseIdle(previous);
+    this.scheduleEmit();
   }
 
   private async openChat(session: ChatSession, id: string, inPlace: boolean): Promise<void> {
     if (session.orch.conversation.id === id) return;
     const conv = !this.owner(id) ? await this.store.load(id) : undefined;
+    // A second selection can replace the sidebar while the history file is being read.
+    if (!inPlace && session.kind === 'background') return;
     const owner = this.owner(id);
+    if (!inPlace && session === this.sidebar && owner?.kind === 'background') {
+      this.displaySidebar(owner);
+      return this.store.setLast(id);
+    }
     if (owner) {
       if (owner !== session) await this.reveal(owner, session.panel?.viewColumn);
       return;
     }
     if (!conv) return void vscode.window.showWarningMessage(t().host.chatNotFound);
+    if (!inPlace && session === this.sidebar) {
+      const next = this.createSession('sidebar', session.prefs);
+      this.displaySidebar(next);
+      return next.load(conv);
+    }
     if (!inPlace && session.kind === 'panel' && (session.orch.running || keptChat(session.orch.conversation))) {
       const next = this.createSession('panel');
       await next.load(conv);
@@ -560,7 +589,7 @@ export class Controller implements vscode.Disposable {
       ...(session.chatMissing && { chatMissing: true }),
       ...(session.incomingDraft && { incomingDraft: session.incomingDraft }),
       conversation: session.orch.conversation,
-      history: this.store.list(),
+      history: this.store.list().map((e) => this.owner(e.id)?.orch.running ? { ...e, running: true } : e),
       agents: AGENT_IDS.map((id) => ({
         id,
         label: AGENT_LABELS[id],
