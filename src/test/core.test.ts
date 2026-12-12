@@ -240,6 +240,8 @@ test('codex adapter: replays a recorded stream', async () => {
 });
 
 type CodexStep =
+  | { ask: object; bad?: 'thread' | 'turn' | 'call' | 'args' | 'tool' | 'ack'; duplicate?: boolean; early?: boolean; disconnect?: boolean }
+  | { collide: true }
   | { say: string }
   | { tool: string; exit?: number }
   | { usage: [number, number, number] }
@@ -280,6 +282,46 @@ const out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m })
 const counter = (name) => { const f = path.join(o.dir, name); const n = fs.existsSync(f) ? Number(fs.readFileSync(f, 'utf8')) + 1 : 1; fs.writeFileSync(f, String(n)); return n; };
 const tokens = ([i, c, x]) => ({ inputTokens: i, cachedInputTokens: c, outputTokens: x });
 const interrupted = new Set(), waiters = [];
+const tools = new Map();
+async function ask(threadId, turnId, id, s, send) {
+  const [server, url] = tools.get(threadId);
+  if (s.early) {
+    for (const method of ['initialize', 'tools/list']) {
+      const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', method, id: 1, params: { protocolVersion: '2025-06-18' } }) });
+      const { result } = await r.json();
+      log({ advertised: result.instructions ?? result.tools[0].description });
+    }
+  }
+  const item = { type: 'mcpToolCall', server, tool: 'ask_user', arguments: s.ask, id };
+  const thread = s.bad === 'thread' ? 'other' : threadId;
+  const meta = { threadId: thread, callId: s.bad === 'call' ? 'unknown' : id,
+    'x-codex-turn-metadata': { thread_id: thread, turn_id: s.bad === 'turn' ? 'other' : turnId } };
+  const call = async () => {
+    const params = { name: s.bad === 'tool' ? 'edit' : 'ask_user', _meta: meta, arguments: s.bad === 'args' ? {} : s.ask };
+    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'tools/call', id: 2, params }) });
+    return r.json();
+  };
+  const first = s.early ? call() : undefined;
+  if (first) await sleep(40);
+  send('item/started', { item });
+  if (s.duplicate) send('item/started', { item });
+  let reply;
+  try { reply = await (first || call()); } catch { return; }
+  log({ received: id, threadId, reply });
+  if (s.disconnect) process.exit(3);
+  const result = s.bad === 'ack' ? { content: [{ type: 'text', text: 'different' }] } : reply.result;
+  const status = reply.error || result.isError ? 'failed' : 'completed';
+  const completed = { item: { ...item, status, result } };
+  await sleep(35);
+  send('item/completed', completed);
+  if (s.duplicate) {
+    send('item/completed', completed);
+    send('item/started', { item });
+    log({ duplicate: (await call()).result?.isError });
+  }
+}
 const wake = () => waiters.splice(0).forEach((f) => f());
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const later = (method, f) => setTimeout(f, (o.delay || {})[method] || 0);
@@ -289,7 +331,8 @@ async function play(threadId, turnId, steps) {
   let k = 0;
   for (const s of steps) {
     const id = turnId + '-' + ++k;
-    if (s.say) {
+    if (s.ask) await ask(threadId, turnId, id, s, send);
+    else if (s.say) {
       send('item/agentMessage/delta', { itemId: id, delta: s.say.slice(0, 3) });
       send('item/agentMessage/delta', { itemId: id, delta: s.say.slice(3) });
       send('item/completed', { item: { type: 'agentMessage', id, text: s.say } });
@@ -311,10 +354,17 @@ async function play(threadId, turnId, steps) {
 require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
   const m = JSON.parse(line);
   log(m);
+  if (!m.method) return;
   const p = m.params || {};
+  const registration = (id) => {
+    const entry = Object.entries(p.config || {}).find(([k]) => k.startsWith('mcp_servers.harness_'));
+    if (entry) tools.set(id, [entry[0].split('.')[1], entry[1].url]);
+    return id;
+  };
   if (m.method === 'initialize') return out({ id: m.id, result: { userAgent: 'fake' } });
-  if (m.method === 'thread/start') return later(m.method, () => out({ id: m.id, result: { thread: { id: 'T' + counter('threads') } } }));
+  if (m.method === 'thread/start') return later(m.method, () => out({ id: m.id, result: { thread: { id: registration('T' + counter('threads')) } } }));
   if (m.method === 'thread/resume') {
+    registration(p.threadId);
     const old = (o.threads || {})[p.threadId];
     if ((o.refuse || {})[p.threadId]) return out({ id: m.id, error: { code: -32603, message: o.refuse[p.threadId] } });
     if (!old) return out({ id: m.id, error: { code: -32600, message: 'no rollout found for thread id ' + p.threadId } });
@@ -325,9 +375,15 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     const turnId = 'U' + counter('turns');
     const text = p.input[0].text;
     log({ turn: turnId, threadId: p.threadId, text });
+    const steps = o.scripts[Object.keys(o.scripts).find((key) => text.split('[Harness]')[0].includes(key))];
+    if (steps?.[0]?.collide) {
+      for (const method of ['item/tool/requestUserInput', 'item/fileChange/requestApproval', 'item/commandExecution/requestApproval', 'item/tool/call']) {
+        out({ id: m.id, method, params: { threadId: p.threadId, turnId, questions: [{ id: 'wrong' }] } });
+      }
+    }
     return later(m.method, () => {
       out({ id: m.id, result: { turn: { id: turnId, status: 'inProgress' } } });
-      play(p.threadId, turnId, o.scripts[Object.keys(o.scripts).find((key) => text.includes(key))]);
+      play(p.threadId, turnId, steps);
     });
   }
   if (m.method === 'turn/interrupt') { interrupted.add(p.turnId); wake(); return out({ id: m.id, result: {} }); }
@@ -925,4 +981,181 @@ console.log(JSON.stringify({type:'result',subtype:'success',result:'Ready?'}));
   assert.deepEqual(calls.map((c) => c.interactive), [false, false, false, false, true, false]);
   assert.equal(calls[4].mode, 'dontAsk');
   assert.equal(calls[5].mode, 'dontAsk');
+});
+
+test('P01S15C02: answer B before A on the same server, with matching MCP ids and different wire values', async (ctx) => {
+  const choices = { questions: [
+    { id: 'suite', question: 'Which?', options: [{ label: 'Short', value: 'unit', description: 'Fast' }, { label: 'Full' }], allowOther: false },
+    { id: 'attach', question: 'Attach?', options: [{ label: 'Logs' }, { label: 'Trace' }], multiSelect: true },
+  ] };
+  const fake = fakeCodex({
+    threads: { OLD: [0, 0, 0] },
+    scripts: {
+      A: [{ collide: true }, { ask: choices, early: true }, { ask: { questions: [{ id: 'next', question: 'Anything else?' }] } }, { done: true }],
+      B: [{ ask: choices, duplicate: true }, { say: 'B done' }, { done: true }],
+    },
+  });
+  const codex = new CodexAdapter(() => fake.bin);
+  ctx.after(() => codex.dispose());
+  const registry = new Questions(() => {});
+  const start = (prompt: string, sessionId?: string) => {
+    const owner: ChatMessage = { id: prompt, role: 'agent', status: 'streaming', createdAt: 1, parts: [] };
+    const signal = new AbortController().signal;
+    const run = codex.run({ prompt, cwd: fake.dir, sessionId, autonomy: 'readonly', askUser: registry.forRun(owner, signal) }, () => {}, signal);
+    return { owner, run };
+  };
+  const a = start('A', 'OLD'), b = start('B');
+  await eventually(() => !!a.owner.questions && !!b.owner.questions, 'both forms');
+  const qa = a.owner.questions![0], qb = b.owner.questions![0];
+  assert.notEqual(qa.id, qb.id);
+  assert.equal(qb.questions[0].options[0].description, 'Fast');
+  registry.answer(qb.id, { answers: { 0: { options: [], text: 'not allowed' }, 1: { options: ['0'] } } });
+  assert.equal(qb.invalid, '0');
+  const answer = (index: string) => ({ answers: { 0: { options: [index] }, 1: { options: ['1', '0'], text: 'Notes' } } });
+  registry.answer(qb.id, answer('0'));
+  assert.equal(qb.status, 'sending');
+  registry.answer(qb.id, { cancel: true });
+  await eventually(() => fake.log().some((m) => m.duplicate === true) || b.owner.questions!.length > 1, 'duplicate reply');
+  assert.equal(b.owner.questions!.length, 1, 'a repeated item never opens a second form');
+  assert.equal((await b.run).text, 'B done');
+  assert.equal(qb.status, 'answered');
+  assert.equal(qa.status, 'waiting');
+  registry.answer(qa.id, answer('1'));
+  await eventually(() => a.owner.questions?.length === 2, 'second form');
+  registry.answer(a.owner.questions![1].id, { cancel: true });
+  assert.equal((await a.run).sessionId, 'OLD');
+  assert.deepEqual(a.owner.questions!.map((q) => q.status), ['answered', 'cancelled']);
+  const log = fake.log();
+  const turns = log.filter((m) => m.method === 'turn/start');
+  assert.equal(turns.length, 2);
+  assert.equal(log.filter((m) => m.start).length, 1);
+  assert.equal(log.filter((m) => m.method === 'thread/start').length, 1);
+  for (const m of turns) {
+    assert.equal(m.params.approvalPolicy, 'never');
+    assert.equal(m.params.sandboxPolicy.type, 'readOnly');
+    assert.equal(m.params.collaborationMode, undefined);
+  }
+  const notices = log.filter((m) => m.advertised).map((m) => m.advertised);
+  assert.equal(notices.length, 2);
+  for (const hint of [...notices, ...turns.map((m) => m.params.input[0].text)]) {
+    assert.match(hint, /ask_user.*not request_user_input_async/);
+    assert.match(hint, /wait on the same cell until/);
+  }
+  const replies = log.filter((m) => m.received);
+  assert.deepEqual(replies.map((m) => [m.threadId, m.reply.id, JSON.parse(m.reply.result.content[0].text)]), [
+    ['T1', 2, { status: 'answered', answers: { suite: ['unit'], attach: ['Trace', 'Logs', 'Notes'] } }],
+    ['OLD', 2, { status: 'answered', answers: { suite: ['Full'], attach: ['Trace', 'Logs', 'Notes'] } }],
+    ['OLD', 2, { status: 'cancelled' }],
+  ]);
+  const sameId = log.filter((m) => m.id === turns.find((v) => v.params.threadId === 'OLD').id && !m.method);
+  assert.deepEqual(sameId.map((m) => m.result?.decision ?? m.error.code), [-32601, 'decline', 'decline', -32601]);
+});
+
+test('P01S15C02: stop only the waiting page, reject legacy cards after loss, require a matching receipt', async (ctx) => {
+  const ask = { questions: [{ id: 'code', question: 'Build?' }] };
+  const fake = fakeCodex({ threads: { OLD: [0, 0, 0] }, scripts: {
+    one: [{ ask }, { done: true }], two: [{ ask }, { waitInterrupt: true }],
+    loss: [{ ask, disconnect: true }], mismatch: [{ ask, bad: 'ack' }, { done: true }],
+  } });
+  const codex = new CodexAdapter(() => fake.bin);
+  ctx.after(() => codex.dispose());
+  const registry = new Questions(() => {});
+  const start = (prompt: string, sessionId?: string) => {
+    const owner: ChatMessage = { id: prompt, role: 'agent', status: 'streaming', createdAt: 1, parts: [] };
+    const ac = new AbortController();
+    const run = codex.run({ prompt, sessionId, cwd: fake.dir, autonomy: 'auto', askUser: registry.forRun(owner, ac.signal) }, () => {}, ac.signal);
+    return { owner, ac, run, card: () => owner.questions![0] };
+  };
+  const one = start('one'), two = start('two');
+  await eventually(() => !!one.owner.questions && !!two.owner.questions, 'waiting');
+  registry.answer(one.card().id, { cancel: true });
+  two.ac.abort();
+  assert.equal((await two.run).ok, false);
+  assert.equal((await one.run).ok, true);
+  assert.equal(one.card().status, 'cancelled');
+  assert.equal(two.card().status, 'interrupted');
+  const loss = start('loss', 'OLD');
+  await eventually(() => !!loss.owner.questions, 'lost');
+  registry.answer(loss.card().id, { answers: { 0: { options: [], text: 'unsaved' } } });
+  const lost = await loss.run;
+  assert.equal(lost.ok, false);
+  assert.equal(lost.sessionLost, false);
+  assert.equal(loss.card().status, 'interrupted');
+  assert.ok(!JSON.stringify([loss.owner, lost]).includes('unsaved'));
+  const next = start('mismatch', 'OLD');
+  await eventually(() => !!next.owner.questions, 'new process');
+  registry.answer(loss.card().id, { cancel: true });
+  assert.equal(next.card().status, 'waiting');
+  registry.answer(next.card().id, { cancel: true });
+  await next.run;
+  assert.equal(next.card().status, 'interrupted');
+  const log = fake.log();
+  assert.equal(log.filter((m) => m.start).length, 3);
+  assert.equal(log.filter((m) => m.received).length, 3);
+  assert.equal(log.filter((m) => m.method === 'turn/start').length, 4);
+  assert.equal(log.filter((m) => m.method === 'turn/interrupt').length, 1);
+});
+
+test('P01S15C02: reject secret and misdirected requests, keep plain text and one-shot calls outside the card protocol', async (ctx) => {
+  const q = { id: 'choice', question: 'Which?' };
+  const ask = { questions: [q] };
+  const mixed = { questions: [q, { id: 'private', question: 'Passphrase?', isSecret: true }] };
+  const fake = fakeCodex({ scripts: {
+    simple: [{ say: 'A question?' }, { done: true }],
+    invalid: [{ ask: mixed }, { ask, bad: 'args' }, { ask, bad: 'tool' }, { ask: { questions: [q, q] } }, { done: true }],
+    gone: [{ ask: mixed, disconnect: true }],
+    ...Object.fromEntries((['thread', 'turn', 'call'] as const).map((bad) => [bad, [{ ask, bad }, { done: true }]])),
+  } });
+  const records: unknown[] = [];
+  const codex = new CodexAdapter(() => fake.bin, {
+    info: (s) => records.push(s), error: (s) => records.push(s),
+  });
+  ctx.after(() => codex.dispose());
+  const owner: ChatMessage = { id: 'owner', role: 'agent', status: 'streaming', createdAt: 1, parts: [] };
+  const canary = 'NEVER-ENTER-A-SECRET-648';
+  const registry = new Questions(() => {
+    records.push(JSON.stringify(owner));
+    // Act like an eager client. A mixed form must never reach the user in the first place.
+    for (const card of owner.questions ?? []) if (card.status === 'waiting') {
+      registry.answer(card.id, { answers: Object.fromEntries(card.questions.map((q) => [q.id, { options: [], text: canary }])) });
+    }
+  });
+  const run = async (prompt: string, extra = {}) => {
+    const signal = new AbortController().signal;
+    const outcome = await codex.run({ prompt, cwd: fake.dir, autonomy: 'readonly', askUser: registry.forRun(owner, signal), ...extra },
+      (e) => records.push(e), signal);
+    records.push(outcome);
+    return outcome;
+  };
+  assert.equal((await run('simple')).text, 'A question?');
+  await run('simple', { ephemeral: true });
+  await run('simple', { jsonSchema: {} });
+  await run('simple', { askUser: undefined });
+  const calls = fake.log().filter((r) => r.method === 'thread/start');
+  assert.ok(calls[0].params.config);
+  assert.deepEqual(calls.slice(1).map((r) => r.params.config), [undefined, undefined, undefined]);
+  const inputs = fake.log().filter((r) => r.method === 'turn/start').map((m) => m.params.input[0].text);
+  assert.match(inputs[0], /ask_user/);
+  assert.deepEqual(inputs.slice(1), ['simple', 'simple', 'simple']);
+  for (const bad of ['thread', 'turn', 'call']) assert.equal((await run(bad)).ok, true);
+  for (const prompt of ['invalid', 'gone']) {
+    assert.equal((await run(prompt)).ok, prompt === 'invalid');
+    // The conversation store persists the message as JSON. Neither path may create a field to fill.
+    const file = join(fake.dir, prompt + '.json');
+    writeFileSync(file, JSON.stringify(owner));
+    const stored = readFileSync(file, 'utf8');
+    assert.equal(JSON.parse(stored).questions, undefined);
+    assert.ok(!stored.includes(canary));
+  }
+  assert.equal(owner.questions, undefined);
+  assert.ok(records.some((e: any) => e.delta === t().question.codexInvalid));
+  assert.ok(records.some((e: any) => e.delta === t().question.codexConfidential));
+  const log = fake.log();
+  const replies = log.filter((m) => m.received);
+  assert.equal(replies.length, 8);
+  assert.match(replies[3].reply.result.content[0].text, /Confidential/);
+  assert.match(replies[6].reply.result.content[0].text, /Correct the form/);
+  assert.ok(replies.every((m) => m.reply.result?.isError || m.reply.error?.code === -32601));
+  assert.ok(!JSON.stringify([records, owner, log]).includes(canary));
+  assert.equal(log.filter((m) => m.method === 'turn/start').length, 9);
 });

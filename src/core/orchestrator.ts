@@ -804,7 +804,7 @@ export class Orchestrator {
             sessionId: session?.id,
             systemPrompt: o.ephemeral ? undefined : teamBrief(route.agent, this.deps.cwd()),
             ephemeral: o.ephemeral,
-            askUser: route.agent === 'claude' && acceptsQuestions(o) && this.deps.canAskUser?.()
+            askUser: (route.agent === 'claude' || route.agent === 'codex') && acceptsQuestions(o) && this.deps.canAskUser?.()
               ? this.questions.forRun(msg, ac.signal) : undefined,
           },
           (ev) => this.apply(msg, ev),

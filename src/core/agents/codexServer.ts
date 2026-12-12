@@ -5,6 +5,8 @@ import { t } from '../../i18n';
 import type { AgentEvent, Autonomy, RunOutcome, RunRequest, Usage } from '../types';
 import { type Logger, nullLogger, truncate, tryParseJson } from '../proc';
 import { shortPath } from './claude';
+import { acceptsQuestions } from '../questions';
+import { CodexQuestions } from './codexQuestions';
 
 /** An error reply from the app server, or (code `GONE`) no reply: the server went away, was closed or kept silent. */
 export class CodexRpcError extends Error {
@@ -42,6 +44,8 @@ const STOP_GRACE_MS = 5000;
  */
 export class CodexServer {
   private child?: ChildProcess;
+  private cards?: CodexQuestions;
+
   private ready?: Promise<void>;
   private users = 0;
   /** Runs among the users whose stop the server hasn't confirmed. */
@@ -55,6 +59,16 @@ export class CodexServer {
     private readonly binary: () => Promise<string>,
     private readonly log: Logger = nullLogger,
   ) {}
+
+  // Sharing the endpoint keeps the same registration valid on a live thread/resume.
+  questions(): CodexQuestions {
+    return this.cards ??= new CodexQuestions();
+  }
+
+  private closeQuestions(): void {
+    this.cards?.close();
+    this.cards = undefined;
+  }
 
   /** Joins the shared server, starting and initializing one when no run has it open. Released even if it fails. */
   async acquire(): Promise<void> {
@@ -140,6 +154,7 @@ export class CodexServer {
       this.stderr += extra;
       if (this.stderr.trim()) this.log.info(`[codex app-server stderr] ${this.stderr.trim().slice(-2000)}`);
       const reason = this.lostText(code);
+      this.closeQuestions();
       const diagnostic = this.tail();
       this.child = undefined;
       this.ready = undefined;
@@ -169,6 +184,7 @@ export class CodexServer {
 
   /** Closes stdin (the server quits on EOF) and ends the process tree if it lingers. */
   private shutdown(graceMs = 3000): void {
+    this.closeQuestions();
     const child = this.child;
     this.child = undefined;
     this.ready = undefined;
@@ -255,11 +271,12 @@ export function sandboxFor(autonomy: Autonomy): { mode: string; policy: object }
 /**
  * One turn on the app server: resumes the request's thread (or starts one), starts a turn with this request's model,
  * effort, folder, sandbox and schema, and turns the thread's notifications into Harness events until the turn ends.
- * Approval is always "never", as with `codex exec`: nothing escalates, and nothing waits on a person.
+ * Approval is always "never", as with `codex exec`: tools cannot escalate their permissions. Only the private question tool accepts input.
  */
 export async function runCodexTurn(server: CodexServer, req: RunRequest, autonomy: Autonomy, prompt: string, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
   if (signal.aborted) return { ok: false, text: '', sessionId: req.sessionId, error: t().cli.stopped, sessionLost: false };
-  const turn = new CodexTurn(req.cwd, onEvent);
+  const ask = acceptsQuestions(req) ? req.askUser : undefined;
+  const turn = new CodexTurn(req.cwd, onEvent, ask);
   let threadId = req.sessionId;
   let unlisten = () => {};
   let interrupted = false;
@@ -272,6 +289,7 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
   };
   const onAbort = () => {
     turn.stopping = true;
+    turn.closeForms();
     interrupt();
     setTimeout(() => {
       if (turn.over || unconfirmed) return;
@@ -290,7 +308,18 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
   }
   try {
     const sandbox = sandboxFor(autonomy);
-    const thread = { model: req.model ?? null, cwd: req.cwd, approvalPolicy: 'never', sandbox: sandbox.mode };
+    let config;
+    if (ask) {
+      const cards = server.questions();
+      try {
+        config = await cards.config();
+        turn.cards = cards;
+      } catch {
+        onEvent({ kind: 'text', delta: t().question.codexUnavailable, newBlock: true });
+      }
+      if (signal.aborted) return turn.outcome(threadId);
+    }
+    const thread = { model: req.model ?? null, cwd: req.cwd, approvalPolicy: 'never', sandbox: sandbox.mode, config };
     if (threadId) {
       // Listen first: a resumed thread reports its running token count, which this turn's usage counts from.
       unlisten = server.listen(threadId, turn);
@@ -311,7 +340,7 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
     if (signal.aborted) return turn.outcome(threadId);
     const reply = await server.request('turn/start', {
       threadId,
-      input: [{ type: 'text', text: prompt, text_elements: [] }],
+      input: [{ type: 'text', text: turn.cards ? prompt + '\n\n[Harness] ' + turn.cards.instructions : prompt, text_elements: [] }],
       cwd: req.cwd,
       approvalPolicy: 'never',
       sandboxPolicy: sandbox.policy,
@@ -330,6 +359,7 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
     signal.removeEventListener('abort', onAbort);
     turn.over = true;
     unlisten();
+    turn.closeForms();
     server.release(unconfirmed);
   }
 }
@@ -355,10 +385,18 @@ class CodexTurn implements ThreadListener {
   private readonly said = new Map<string, string>();
   private readonly startedTools = new Set<string>();
   private plan?: string;
+  cards?: CodexQuestions;
+  private readonly forms = new Map<string, () => void>();
+
+  closeForms(): void {
+    for (const close of this.forms.values()) close();
+    this.forms.clear();
+  }
 
   constructor(
     private readonly cwd: string,
     private readonly emit: (e: AgentEvent) => void,
+    private readonly ask?: RunRequest['askUser'],
   ) {
     this.ended = new Promise((resolve) => (this.end = resolve));
   }
@@ -378,8 +416,22 @@ class CodexTurn implements ThreadListener {
       case 'item/agentMessage/delta':
         return this.say(String(p.itemId ?? ''), String(p.delta ?? ''), false);
       case 'item/started':
-      case 'item/completed':
-        return this.item(p.item ?? {}, method === 'item/completed');
+      case 'item/completed': {
+        const item = p.item;
+        if (item?.type === 'mcpToolCall' && this.cards && item.server === this.cards.name && item.tool === 'ask_user') {
+          if (this.stopping || this.status || !this.ask || typeof item.id !== 'string' || !item.id) return;
+          if (method === 'item/started' && !this.forms.has(item.id)) {
+            const close = this.cards.start(p.threadId, this.turnId, item, this.ask, (delta) => this.emit({ kind: 'text', delta, newBlock: true }));
+            this.forms.set(item.id, close);
+          } else if (method === 'item/completed') {
+            if (!this.cards.completed(p.threadId, this.turnId, item)) {
+              this.emit({ kind: 'text', delta: t().question.codexUnavailable, newBlock: true });
+            }
+          }
+          return;
+        }
+        return this.item(item ?? {}, method === 'item/completed');
+      }
       case 'turn/plan/updated': {
         const steps = Array.isArray(p.plan) ? p.plan.length : 0;
         if (!this.plan) this.tool((this.plan = `plan:${this.turnId}`), 'Plan', t().cli.items(steps));
@@ -392,6 +444,7 @@ class CodexTurn implements ThreadListener {
         return;
       }
       case 'turn/completed': {
+        this.closeForms();
         const turn = p.turn ?? {};
         this.status = String(turn.status ?? 'failed');
         if (this.status === 'failed') this.failure = String(turn.error?.message ?? this.failure ?? t().cli.turnFailed);
