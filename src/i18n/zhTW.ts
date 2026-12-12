@@ -245,6 +245,14 @@ export const zhTW: Strings = {
     },
   },
 
+  question: {
+    unsupported: '這版 Claude CLI 不支援互動提問。重載之前，後續工作會使用一般對話。',
+    waiting: '等你回答', sending: '送出中…', answered: '已回答', cancelled: '已取消', interrupted: '已中斷',
+    multiple: '可複選', other: '其他', text: '你的回答', hidden: '未儲存回答',
+    invalid: '請確認這一題的答案。', submit: '送出答案', cancel: '取消提問',
+    queued: '訊息已排隊，請在提問卡回答。',
+  },
+
   message: {
     kinds: {
       brainstorm: '腦力激盪',
