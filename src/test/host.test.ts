@@ -1061,6 +1061,8 @@ if (args[0] === 'app-server') {
       const lines = p.input.map((x) => x.text).join('\\n').replace(/\\n+$/, '').split('\\n');
       fs.appendFileSync(${JSON.stringify(log)}, 'codex exec ' + (threads.get(tid) ? 'resume ' + tid + ' ' : '') + '-c sandbox_mode="' + sandbox + '"\\t' + lines[lines.length - 1] + '\\n');
       say({ id: m.id, result: { turn: { id: 'u-' + tid, status: 'inProgress' } } });
+      // Publish the ID before item events even when stdout delivers the whole turn in one read.
+      say({ method: 'turn/started', params: { threadId: tid, turn: { id: 'u-' + tid, status: 'inProgress' } } });
       say({ method: 'item/completed', params: { threadId: tid, turnId: 'u-' + tid, item: { type: 'agentMessage', id: 'm', text: 'OK ' + tid } } });
       const u = { inputTokens: 1, cachedInputTokens: 0, outputTokens: 1 };
       say({ method: 'thread/tokenUsage/updated', params: { threadId: tid, turnId: 'u-' + tid, tokenUsage: { total: u, last: u } } });
