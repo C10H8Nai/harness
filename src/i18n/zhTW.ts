@@ -259,6 +259,8 @@ export const zhTW: Strings = {
       unconfirmed: '送達未確認。', unanswered: '工作結束，沒有作答。', failed: '無法完成這次提問。',
       stopped: '提問已中斷。',
     },
+    opencodeUnavailable: '這一輪無法使用 OpenCode 提問卡。',
+    opencodeLost: 'OpenCode 提問連線已中斷，無法確認是否送達。沒有重送。',
     codexUnavailable: '這一輪無法使用 Codex 提問卡。',
     codexInvalid: 'Codex 提問格式有誤，請檢查題目代號、選項名稱與值。',
     codexConfidential: '工具結果會留在 Codex 對話紀錄中，無法接收含保密題的表單。',
