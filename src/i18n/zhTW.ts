@@ -368,6 +368,7 @@ export const zhTW: Strings = {
   },
 
   host: {
+    shared: { busy: '其他視窗使用中', conflict: '衝突副本，僅供檢視', broken: '部分歷史紀錄無法讀取。', removed: '這段對話已刪除。', occupied: '這段對話正在另一個視窗使用中', retry: '重試存檔' },
     chatNotFound: '找不到這個對話。',
     fileNotFound: (file) => `找不到檔案：${file}`,
     attachSkipped: (name) => `無法附加 ${name}：檔案是空的、超過 25 MB，或無法儲存`,
