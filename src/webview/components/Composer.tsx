@@ -149,11 +149,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     setText('');
     setMention(null);
   };
-  /** Picks the send mode from the menu; a draft goes out with it right away. */
   const pick = (priority: boolean) => {
     setAhead(priority);
     saveUiState({ sendAhead: priority });
-    send(priority);
+    setSendMenu(false);
+    area.current?.focus();
   };
   const nameOf = (id: string) => agents.find((a) => a.id === id)?.label ?? id;
 
