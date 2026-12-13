@@ -229,7 +229,10 @@ test('restore: a chat that is running keeps the screen; the run is on disk befor
   const id = running.conversation.id;
 
   // Claude hasn't said a word, and the chat is already written: the CEO's message and Claude's bubble.
-  const saved = await until(() => onDisk(id), 'saved before the first token');
+  const saved = await until(() => {
+    const checkpoint = onDisk(id);
+    return checkpoint?.messages[1] ? checkpoint : undefined;
+  }, 'saved before the first token');
   assert.equal(saved.messages[0].role, 'user');
   assert.equal(saved.messages[1].agent, 'claude');
   assert.equal(saved.messages[1].status, 'streaming');

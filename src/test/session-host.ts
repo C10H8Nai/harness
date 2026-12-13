@@ -102,7 +102,7 @@ export function startHost(
   const context: any = {
     subscriptions: [],
     extensionUri: vscode.Uri.file(resolve(__dirname, '..')),
-    globalStorageUri: vscode.Uri.file(join(root, 'global')),
+    globalStorageUri: Object.assign(vscode.Uri.file(join(root, 'global')), { scheme: 'vscode-userdata' }),
     storageUri: vscode.Uri.file(join(root, 'workspace')),
     globalState: opts.globalState ?? vscode.memento(),
     workspaceState,
