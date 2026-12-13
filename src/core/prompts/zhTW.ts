@@ -61,6 +61,8 @@ export const zhTW: Prompts = {
   namesChanged: (roster) =>
     `（這個對話裡的名字改了。現在是：${roster}。同事的訊息用這些名字標示，用其中任何一個 @ 名字都能叫到那位同事。）`,
 
+  sideNote: '\n\n[Harness] 這是唯讀旁答。在這裡點名不會通知同事，請勿聲稱已交棒或會替對方執行。',
+
   handoff: (single, quoted) =>
     [
       single ? `${single} 在團隊對話中找你：` : '同事在團隊對話中找你：',

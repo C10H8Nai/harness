@@ -320,6 +320,7 @@ export const zhTW: Strings = {
     expand: '顯示全部',
     thinking: '思考中',
     error: '錯誤',
+    sideMention: '旁答裡的點名不會通知同事。要交辦，請在輸入框點名並選「排進序列」。',
     stopped: '已停止',
     interrupted: '已中斷',
     background: '背景工作',
