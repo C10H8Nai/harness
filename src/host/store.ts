@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { rename } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
 import * as vscode from 'vscode';
 import type { Conversation } from '../core/types';
 import { SharedHistory, summary, type HistoryEntry } from './sharedHistory';
@@ -31,7 +32,10 @@ export class ConversationStore {
   constructor(private readonly context: vscode.ExtensionContext, private readonly changed?: () => void,
     private readonly external?: () => void, base?: string) {
     const first = vscode.workspace.workspaceFolders?.[0]?.uri;
-    if (!vscode.env.remoteName && first?.scheme === 'file' && context.globalStorageUri?.scheme === 'file') {
+    // Desktop VS Code exposes local profile storage as vscode-userdata, including in the Node extension host.
+    const profile = context.globalStorageUri;
+    if (!vscode.env.remoteName && first?.scheme === 'file' &&
+      (profile?.scheme === 'file' || profile?.scheme === 'vscode-userdata') && isAbsolute(profile.fsPath)) {
       this.shared = SharedHistory.local(first.fsPath, context.globalStorageUri.fsPath, () => this.external?.(), base);
     }
     this.ready = this.shared?.init(context.storageUri?.scheme === 'file' ? this.dir.fsPath : undefined) ?? Promise.resolve();

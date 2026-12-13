@@ -1628,7 +1628,8 @@ test('shared history: physical first folder, isolated profiles, no claim by an i
   const open = async (path: string, where: string, profile = 'profile') => {
     vscode.mock.workspaceDir = path;
     const store = new ConversationStore({
-      globalStorageUri: vscode.Uri.file(join(root, profile)), storageUri: vscode.Uri.file(join(root, where)),
+      globalStorageUri: { scheme: where === 'untitled' ? 'vscode-userdata' : 'file', fsPath: join(root, profile) },
+      storageUri: vscode.Uri.file(join(root, where)),
       workspaceState: vscode.memento(),
     } as any, undefined, undefined, join(root, 'private'));
     stores.push(store);
