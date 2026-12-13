@@ -17,7 +17,7 @@ type Queued = SendRequest & { id: string; recipients?: QueuedView['recipients'];
 export class ChatSession {
   readonly orch: Orchestrator;
   readonly queue: Queued[] = [];
-  historyPages = 1;
+  readonly historyPages = { pinned: 1, recent: 1, archived: 1 };
   panel?: vscode.WebviewPanel;
   webview?: vscode.Webview;
   chatMissing = false;

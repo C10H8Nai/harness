@@ -132,7 +132,19 @@ test('tabs: focus, commands, history ownership, deletion and new-tab defaults', 
   const c = mock.panels.at(-1)!;
   assert.equal((await snapshot(c.webview)).conversation.id, z.id);
   assert.equal((await snapshot(b.webview)).conversation.id, y.id);
-  await c.webview.send({ type: 'deleteChat', id: y.id });
+  const project = (await snapshot(c.webview)).historyProject;
+  const manage = (action: string) => c.webview.send({ type: 'historyAction', action, project, id: y.id });
+  const input = window.showInputBox;
+  window.showInputBox = async () => { await c.webview.send({ type: 'focus' }); return '  Across tabs  '; };
+  try { await manage('rename'); } finally { window.showInputBox = input; }
+  assert.equal((await snapshot(b.webview)).conversation.name, 'Across tabs');
+  assert.ok(b.title?.startsWith('Across tabs'));
+  assert.equal((await snapshot(c.webview)).history.find(row => row.id === y.id)?.name, 'Across tabs');
+  await manage('delete');
+  assert.equal((await snapshot(b.webview)).conversation.id, y.id);
+  assert.ok(mock.warnings.at(-1)?.includes('Across tabs'));
+  mock.confirmNextWarning = true;
+  await manage('delete');
   assert.equal((await snapshot(b.webview)).conversation.messages.length, 0);
   assert.equal((await snapshot(c.webview)).conversation.id, z.id);
   const sidebarId = (await snapshot(sidebar)).conversation.id;
@@ -338,7 +350,8 @@ test('tabs: a named blank chat reopens from the side bar after a reload; a name 
     assert.deepEqual([shown.conversation.id, shown.conversation.name, b.title], [y.id, undefined, 'Y']);
     // A chat deleted while its box is open stays deleted.
     (window as any).showInputBox = async () => {
-      await b.webview.send({ type: 'deleteChat', id: y.id });
+      mock.confirmNextWarning = true;
+      await b.webview.send({ type: 'historyAction', action: 'delete', project: (await snapshot(b.webview)).historyProject, id: y.id });
       return 'too late';
     };
     await mock.commands.get('harness.renameTab')!();

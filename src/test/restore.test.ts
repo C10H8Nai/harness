@@ -277,7 +277,8 @@ test('history: a chat deleted right after its run stays deleted', async () => {
   }, 'run settled');
   const id = s.conversation.id;
   // The local path flushes immediately. Deletion must win on either side of that flush.
-  await sidebar.send({ type: 'deleteChat', id });
+  vscode.mock.confirmNextWarning = true;
+  await sidebar.send({ type: 'historyAction', action: 'delete', project: s.historyProject, id });
   // Past the legacy write's 300 ms delay.
   await new Promise((r) => setTimeout(r, 400));
   assert.equal(onDisk(id), undefined);
