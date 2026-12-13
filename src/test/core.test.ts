@@ -2041,7 +2041,7 @@ test('P01S15: scope equal CLI ids to a run, validate all fields, acknowledge exa
   assert.equal(other.lines[0].response.updatedInput.answers['Which?'], 'GREEN-77');
   other.ack('1');
   assert.equal(other.card.status, 'answered');
-  const valid = { answers: { 0: { options: ['0'] }, 1: { options: ['0', '1'], text: 'C' } } };
+  const valid = { answers: { 0: { options: ['0'], text: 'Only API' }, 1: { options: ['0', '1'], text: 'C' } } };
   b.registry.answer(a.card.id, valid);
   assert.equal(b.lines.length, 0);
   a.ask('1');
@@ -2049,7 +2049,7 @@ test('P01S15: scope equal CLI ids to a run, validate all fields, acknowledge exa
   a.ask('write', 'Write');
   assert.equal(a.owner.questions!.length, 2);
   assert.equal(a.lines.shift().response.behavior, 'deny');
-  for (const bad of [{ options: ['0', '1'] }, { options: ['0'], text: 'Full' }, { options: ['x'] }, { options: [] }]) {
+  for (const bad of [{ options: ['0', '1'] }, { options: ['0'], text: '   ' }, { options: ['x'] }, { options: [] }]) {
     a.registry.answer(a.card.id, { answers: { ...valid.answers, 0: bad } });
     assert.equal(a.card.invalid, '0');
   }
@@ -2064,7 +2064,7 @@ test('P01S15: scope equal CLI ids to a run, validate all fields, acknowledge exa
   const r = a.lines[0];
   assert.equal(r.request_id, '1');
   assert.equal(r.response.toolUseID, 'tool-1');
-  assert.deepEqual(r.response.updatedInput.answers, { 'Which?': 'Unit', 'Suites?': 'A, B, C' });
+  assert.deepEqual(r.response.updatedInput.answers, { 'Which?': 'Unit, Only API', 'Suites?': 'A, B, C' });
   assert.equal(a.card.status, 'sending');
   assert.equal(a.card.answers, undefined);
   a.ack('unrelated');
@@ -3661,4 +3661,28 @@ test('P01S15C05: automatic routing never assigns an accepted answer to a substit
   await run;
   assert.equal(msg.outOfQuota, true);
   assert.equal(msg.questions![0].status, 'answered');
+});
+
+test('P01S15C07: one radio and a note are a single answer, including a note matching a label', () => {
+  const owner: ChatMessage = { id: 'work', role: 'agent', status: 'streaming', createdAt: 0, parts: [] };
+  const registry = new Questions(() => {});
+  const replies: QuestionReply[] = [];
+  const finish = registry.forRun(owner, new AbortController().signal)([
+    { id: 'x', prompt: 'Choice?', multiple: false, allowOther: true, options: [{ id: 'x1', label: 'Unit' }, { id: 'x2', label: 'Full' }] },
+  ], (r) => { replies.push(r); return true; });
+  const card = owner.questions![0];
+  const answers = { x: { options: ['x1'], text: 'Full' } };
+  registry.answer(card.id, { answers });
+  assert.deepEqual(replies, [{ answers }]);
+  finish(true);
+  assert.deepEqual(JSON.parse(JSON.stringify(card)).answers, answers);
+});
+
+test('P01S15C07: OpenCode receives the choice value and complete note in its single string field', () => {
+  const form = { sessionID: 'A', id: 'frm_1', metadata: { kind: 'question', tool: { messageID: 'm', id: 'c' } },
+    fields: [{ key: 'q0', type: 'string', title: 'Color', options: [{ label: 'Blue', value: 'B' }], custom: true }] };
+  const msg = { id: 'm', content: [{ id: 'c', type: 'tool', name: 'question', state: { status: 'running' } }] };
+  const { answer } = openCodeForm(form, 'A', msg)!;
+  assert.deepEqual(answer({ answers: { 0: { options: ['0'], text: 'light blue' } } }), { answer: { q0: 'B, light blue' } });
+  assert.deepEqual(answer({ answers: { 0: { options: [], text: 'indigo' } } }), { answer: { q0: 'indigo' } });
 });
