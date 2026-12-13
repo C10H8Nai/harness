@@ -102,7 +102,7 @@ export function openCodeForm(form: any, session: string, message: any) {
       const a = reply.answers[q.id];
       const values = a.options.map((key) => f.options[Number(key)].value);
       if (a.text) values.push(a.text);
-      return [f.key, q.multiple ? values : values[0]];
+      return [f.key, q.multiple ? values : values.join(', ')];
     })) };
   };
   return { questions, answer };

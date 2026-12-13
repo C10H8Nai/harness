@@ -19,8 +19,8 @@ export function invalid(questions: Question[], reply: QuestionReply): string | u
         if (choices.size !== a.options.length || a.options.some((id) => !q.options.some((o) => o.id === id))) return q.id;
         const custom = !!a.text?.trim();
         if (a.text !== undefined && (!custom || (q.options.length && !q.allowOther))) return q.id;
-        const count = choices.size + Number(custom);
-        if (!count || (!q.multiple && count !== 1)) return q.id;
+        // A note supplements the selection without occupying a second radio slot.
+        if ((!choices.size && !custom) || (!q.multiple && choices.size > 1)) return q.id;
       }
       return;
     }

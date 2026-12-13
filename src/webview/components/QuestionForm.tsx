@@ -74,15 +74,17 @@ export function QuestionForm({ card }: { card: QuestionCard }) {
     <form id={'question-' + card.id} tabIndex={-1} className="question-card" data-status={card.status} onSubmit={(event) => {
       event.preventDefault();
       if (!waiting) return;
+      const answers: Record<string, Selection> = Object.create(null);
       for (const q of card.questions) {
         const answer = draft[q.id];
-        if (!answer?.text?.trim() && (!answer?.options.length || answer.text !== undefined)) {
+        if (!answer?.text?.trim() && !answer?.options.length) {
           setError(q.id);
           event.currentTarget.querySelectorAll('fieldset')[card.questions.indexOf(q)].querySelector('input')?.focus();
           return;
         }
+        answers[q.id] = answer.text?.trim() ? answer : { options: answer.options };
       }
-      send({ answers: draft });
+      send({ answers });
     }}>
       <div className="question-status" ref={status} role="status" tabIndex={-1}>{label(card)}</div>
       {card.member?.work && <button className="link-button" type="button" onClick={() => jump('incoming-' + card.id)}>
@@ -103,7 +105,10 @@ export function QuestionForm({ card }: { card: QuestionCard }) {
                 <label className="question-option" key={o.id}>
                   <input type={q.multiple ? 'checkbox' : 'radio'} name={card.id + '-' + q.id}
                     checked={value.options.includes(o.id)}
-                    onChange={(e) => change(q.id, !q.multiple ? { options: [o.id] } : {
+                    onClick={() => {
+                      if (!q.multiple && value.options.includes(o.id)) change(q.id, { ...value, options: [] });
+                    }}
+                    onChange={(e) => change(q.id, !q.multiple ? { ...value, options: [o.id] } : {
                       ...value, options: e.target.checked ? [...value.options, o.id] : value.options.filter((id) => id !== o.id),
                     })} />
                   <span>{o.label}{o.description && <small>{o.description}</small>}</span>
@@ -111,10 +116,11 @@ export function QuestionForm({ card }: { card: QuestionCard }) {
               ))}
               {(!q.options.length || q.allowOther) && (
                 <label>
-                  {q.options.length ? s.other : s.text}
+                  {!q.options.length ? s.text : value.options.length ? s.note : s.other}
                   <input className="question-text" type={q.secret ? 'password' : 'text'} autoComplete="off"
+                    placeholder={q.options.length && !value.options.length ? s.otherPlaceholder : undefined}
                     value={value.text ?? ''} onChange={(e) => change(q.id, {
-                      options: q.multiple ? value.options : [], text: e.target.value || undefined,
+                      ...value, text: e.target.value || undefined,
                     })} />
                 </label>
               )}
