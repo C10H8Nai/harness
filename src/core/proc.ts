@@ -1,3 +1,4 @@
+import { trackChild } from '../host/historyLock';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { access, constants } from 'node:fs/promises';
@@ -66,6 +67,7 @@ export function runJsonl(
       detached: process.platform !== 'win32',
     });
 
+    trackChild(child);
     let stderr = '';
     let aborted = false;
     let settled = false;

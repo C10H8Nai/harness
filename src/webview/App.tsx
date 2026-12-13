@@ -104,12 +104,15 @@ export function App() {
         setCommands((c) => ({ ...c, [agent as AgentId]: { list, error } }));
       }
     };
+    const refreshHistory = () => post({ type: 'syncHistory' });
+    window.addEventListener('focus', refreshHistory);
     window.addEventListener('message', onMessage);
     document.addEventListener('visibilitychange', sync);
     const onFocus = () => post({ type: 'focus' });
     window.addEventListener('focus', onFocus);
     post({ type: 'ready' });
     return () => {
+      window.removeEventListener('focus', refreshHistory);
       window.removeEventListener('message', onMessage);
       document.removeEventListener('visibilitychange', sync);
       window.removeEventListener('focus', onFocus);
@@ -167,7 +170,8 @@ export function App() {
 
   const pick = useCallback((text: string, mode: Mode) => composer.current?.fill(text, mode), []);
 
-  const busy = !!state?.running || !state?.trusted;
+  const blocked = !!state?.historyBlock;
+  const busy = blocked || !!state?.running || !state?.trusted;
   const agents = useMemo(() => (state && prefs ? withMembers(state.agents, prefs) : []), [state?.agents, prefs]);
   // Quotas can expire during a stream, even if the agent data itself has not changed.
   const spent = spentUntil(agents.find((a) => a.id === prefs?.reviewer)?.limits);
@@ -206,6 +210,7 @@ export function App() {
   const view = (m: ChatMessage, piece?: Piece) => (
     <MessageView
       message={m}
+      blocked={blocked && !!m.questions?.length}
       incoming={linkedCards(m, byId)}
       handOver={handOver(m)}
       piece={piece}
@@ -220,10 +225,13 @@ export function App() {
     <div className="app">
       <LookStyles looks={state.looks} />
       <Header state={{ ...state, agents }} prefs={prefs} onPrefs={updatePrefs} />
+      {(state.historyBlock || state.historyProblem) && (
+        <div className="save-warning" role="status">{t().host.shared[state.historyBlock ?? 'broken']}</div>
+      )}
       {state.saveStatus && (
         <div className="save-warning" role="status" title={t().save.hint}>
           <span>{t().save[state.saveStatus]}</span>
-          <button disabled={state.saveStatus === 'retrying'} onClick={() => post({ type: 'retrySave', id: state.conversation.id })}>
+          <button disabled={blocked || state.saveStatus === 'retrying'} onClick={() => post({ type: 'retrySave', id: state.conversation.id })}>
             {t().save.retry}
           </button>
         </div>
@@ -260,12 +268,13 @@ export function App() {
       )}
       {state.trusted ? (
         <Composer
+          blocked={!!state.historyBlock}
           ref={composer}
           prefs={prefs}
           onPrefs={updatePrefs}
           agents={agents}
           running={state.running}
-          pending={<QueueList key={conversationId} queue={state.queue} followups={state.conversation.followups} />}
+          pending={<QueueList key={conversationId} queue={state.queue} followups={state.historyBlock ? undefined : state.conversation.followups} />}
           discussionAutonomy={state.discussionAutonomy}
           chatMissing={state.chatMissing}
           incomingDraft={state.incomingDraft}

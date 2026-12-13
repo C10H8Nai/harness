@@ -456,6 +456,15 @@ export class TelegramBridge {
 
   // ---------- Mirroring ----------
 
+  async historyBusy(): Promise<void> {
+    if (this.paired) await this.reply(t().host.shared.occupied, { silent: true });
+  }
+
+  imported(ids: string[], chat: string): void {
+    if (chat !== this.conversationId) return;
+    for (const id of ids) if (!this.sent.has(id)) this.sent.set(id, { ids: [], sig: '', history: true });
+  }
+
   /**
    * Only what happens from now on is mirrored: a chat's history stays in VS Code. Taken at once, not at the
    * next sync, or a run that finishes in between would count as history.
@@ -473,8 +482,13 @@ export class TelegramBridge {
     const conv = state.conversation;
     if (conv.id !== this.conversationId) {
       this.baseline();
+      if (state.externalHistory) return this.imported(conv.messages.map(m => m.id), conv.id);
       const s = t().telegram;
       this.push(undefined, [conv.messages.length ? s.opened(escapeHtml(conv.title), conv.messages.length) : s.newChat], { silent: true });
+    }
+    if (state.externalHistory) {
+      this.imported(conv.messages.map((m) => m.id), conv.id);
+      return;
     }
     for (const m of conv.messages) this.mirror(m, state);
     this.syncStatus(state);

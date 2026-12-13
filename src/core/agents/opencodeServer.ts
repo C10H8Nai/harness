@@ -1,3 +1,4 @@
+import { trackChild } from '../../host/historyLock';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -47,6 +48,7 @@ class PrivateServer {
       cwd, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
     });
     const end = () => this.ended.abort(lost());
+    trackChild(child);
     child.once('error', end);
     child.once('exit', end);
     const line = (s: string) => {

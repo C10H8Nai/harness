@@ -331,8 +331,17 @@ export class Orchestrator {
     return counts;
   }
 
-  load(conv: Conversation): void {
-    this.stop();
+  private preview = false;
+  get snapshot(): boolean { return this.preview; }
+
+  load(conv: Conversation, snapshot = false): void {
+    if (!this.preview) this.stop();
+    this.preview = snapshot;
+    if (snapshot) {
+      this.conversation = conv;
+      this.deps.onChange();
+      return;
+    }
     // Runs cut off by a crash or a reload can't be resumed: they keep what they wrote, marked interrupted (P01S13);
     // the agent's session was kept when it started, so the next prompt carries on from there.
     for (const m of conv.messages) {
@@ -361,6 +370,7 @@ export class Orchestrator {
    * interrupted, saved as such and shown that way when the chat is opened again (P01S13).
    */
   stop(closing = false): void {
+    if (this.preview) return;
     this.questions.close();
     if (!closing) this.takeBack(this.conversation);
     if (closing) for (const m of this.conversation.messages) if (m.status === 'streaming' || m.status === 'routing') m.interrupted = true;

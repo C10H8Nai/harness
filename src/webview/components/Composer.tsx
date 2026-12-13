@@ -29,6 +29,7 @@ export interface ComposerHandle {
 export type CommandLists = Partial<Record<AgentId, { list?: NativeCommand[]; error?: string }>>;
 
 interface Props {
+  blocked?: boolean;
   prefs: Prefs;
   onPrefs: (p: Prefs, picked?: PreferencePick) => void;
   agents: AgentView[];
@@ -123,7 +124,7 @@ function attach(data: DataTransfer): boolean {
   return true;
 }
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, pending, discussionAutonomy, chatMissing, incomingDraft, suggestion, returned, commands, sessions, chat, onStop, above }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ blocked, prefs, onPrefs, agents, running, pending, discussionAutonomy, chatMissing, incomingDraft, suggestion, returned, commands, sessions, chat, onStop, above }, ref) {
   const stop = onStop ?? (() => post({ type: 'stop' }));
   const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
   // The missing-chat note travels with the draft in the view's state (read before the first render, like the draft).
@@ -149,6 +150,17 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   const taken = useRef(new Set<string>());
 
   const [handoffRequested, setHandoffRequested] = useState(false);
+
+  useEffect(() => {
+    const restore = ({ data }: MessageEvent) => {
+      if (data?.type !== 'historyRejected' || typeof data.text !== 'string') return;
+      const back = draftOf(data.text);
+      setText((current) => appendDraft(current, back.text));
+      setAttachments((current) => [...new Set([...current, ...back.attachments])]);
+    };
+    window.addEventListener('message', restore);
+    return () => window.removeEventListener('message', restore);
+  }, []);
 
   useImperativeHandle(ref, () => ({
     takeDraft() {
@@ -396,6 +408,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
 
   /** `priority`: "Send ahead" for this message (P01S04); the mode Enter uses is `ahead`. */
   const send = (priority = false) => {
+    if (blocked) return;
     setSendMenu(false);
     if (attaching) return;
     const cmd = parseNativeCommand(text);
@@ -625,7 +638,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
             <button
               className={cx('send-button', ahead && 'ahead')}
               title={ahead ? c.sendAheadNow : running ? c.queue : c.send}
-              disabled={(!text.trim() && !attachments.length) || attaching > 0}
+              disabled={blocked || (!text.trim() && !attachments.length) || attaching > 0}
               onClick={() => send(ahead)}
             >
               <i className={cx('codicon', ahead ? 'codicon-arrow-up' : running ? 'codicon-history' : 'codicon-send')} />

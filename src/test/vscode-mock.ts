@@ -232,6 +232,7 @@ export const workspace = {
 const outputChannel = () => ({ info: () => {}, error: () => {}, show: () => {}, dispose: () => {} });
 
 export const window = {
+  onDidChangeWindowState: () => new Disposable(() => {}),
   tabGroups: { activeTabGroup: { viewColumn: 1 } },
   createOutputChannel: outputChannel,
   createStatusBarItem: () => ({ text: '', tooltip: '', command: '', show: () => {}, dispose: () => {} }),
@@ -282,6 +283,7 @@ export const commands = {
 };
 
 export const env = {
+  remoteName: 'mock' as string | undefined,
   language: 'en',
   clipboard: {
     writeText: async (t: string) => {

@@ -2,18 +2,29 @@
 // on disk even if the reload came mid-run. `vscode` is mocked; stand-in CLIs never spend quota.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { chatMissingNote, panelMemory, readPanelMemory } from '../core/restore';
 import { deactivate } from '../extension';
+import { SharedHistory } from '../host/sharedHistory';
 import { ConversationStore } from '../host/store';
 import { fakeCli } from './helpers';
 import { chat, gate, PREFS, silentCli, startHost, until } from './session-host';
 import * as vscode from './vscode-mock';
 
+// Exercise local history in a private home, never in the developer's profile.
+process.env.HOME = process.env.USERPROFILE = mkdtempSync(join(tmpdir(), 'harness-home-'));
+vscode.env.remoteName = undefined;
 process.env.CODEX_HOME = mkdtempSync(join(tmpdir(), 'harness-codex-'));
+
+// Keep the read barriers at the user-initiated read, not the background directory scan.
+const load = SharedHistory.prototype.load;
+test.mock.method(SharedHistory.prototype, 'load', async function (this: SharedHistory, id: string) {
+  await vscode.mock.fsGate?.('read', join(this.dir, id + '.json'));
+  return load.call(this, id);
+});
 
 test('restore: the panel comes back on the chat it showed, even when the window last saved another', async () => {
   const x = chat('X');
@@ -262,9 +273,9 @@ test('history: a chat deleted right after its run stays deleted', async () => {
     return st && !st.running && st.conversation.messages.at(-1)?.status === 'done' ? st : undefined;
   }, 'run settled');
   const id = s.conversation.id;
-  assert.notEqual(onDisk(id)?.messages.at(-1)?.status, 'done', 'the write after the run is still waiting');
+  // The local path flushes immediately. Deletion must win on either side of that flush.
   await sidebar.send({ type: 'deleteChat', id });
-  // Past the write's 300 ms delay.
+  // Past the legacy write's 300 ms delay.
   await new Promise((r) => setTimeout(r, 400));
   assert.equal(onDisk(id), undefined);
   await sidebar.send({ type: 'ready' });
@@ -316,7 +327,7 @@ test('saving: mid-relay, the reply that handed over is on disk', async () => {
 
 test('saving: writes land in call order', async () => {
   const root = mkdtempSync(join(tmpdir(), 'harness-store-'));
-  const context: any = { storageUri: vscode.Uri.file(root), globalStorageUri: vscode.Uri.file(root), workspaceState: vscode.memento() };
+  const context: any = { storageUri: vscode.Uri.file(root), workspaceState: vscode.memento() };
   const store = new ConversationStore(context);
   const c = chat('first');
   // The first write is held: without the queue the second would pass it, and the older copy would land last.
@@ -339,7 +350,7 @@ test('saving: writes land in call order', async () => {
 
 test('saving: a chat left while its write waits does not come back as the last chat', async () => {
   const root = mkdtempSync(join(tmpdir(), 'harness-store-'));
-  const context: any = { storageUri: vscode.Uri.file(root), globalStorageUri: vscode.Uri.file(root), workspaceState: vscode.memento() };
+  const context: any = { storageUri: vscode.Uri.file(root), workspaceState: vscode.memento() };
   const store = new ConversationStore(context);
   const c = chat('left');
   const write = gate();
@@ -362,37 +373,74 @@ test('saving: a chat left while its write waits does not come back as the last c
   assert.equal(context.workspaceState.get('harness.lastConversation'), undefined);
 });
 
-test('closing: deactivate() waits for the write; disposing afterwards writes nothing more', async () => {
-  const x = chat('X');
-  const { context, states, sidebar, onDisk, dispose } = startHost({ saved: [x], last: x.id });
+test('shared history: a run begun during the last write retains ownership until its queue is saved', async t => {
+  if (process.platform !== 'win32' && process.platform !== 'linux') return t.skip();
+  const { sidebar, states, onDisk, dispose, historyDir } = startHost();
+  t.after(dispose);
   await sidebar.send({ type: 'ready' });
-  const shown = await until(() => {
-    const st = states(sidebar).at(-1);
-    return st?.conversation.id === x.id ? st : undefined;
-  }, 'X loaded');
-  // The last write is held: deactivate() must still be waiting for it.
+  await until(() => states(sidebar).at(-1)?.agents.every(a => a.installed), 'agents ready');
   const write = gate();
-  let writes = 0;
-  vscode.mock.fsGate = (op, p) => {
-    if (op !== 'write' || !p.endsWith(`${x.id}.json.tmp`)) return undefined;
-    writes++;
-    return write.held;
-  };
-  let closed = false;
-  const closing = Promise.resolve(deactivate()).then(() => {
-    closed = true;
+  let waiting = false;
+  const prepare = SharedHistory.prototype.prepare;
+  t.mock.method(SharedHistory.prototype, 'prepare', function (this: SharedHistory, ...args: Parameters<typeof prepare>) {
+    const publish = prepare.apply(this, args);
+    const done = args[0].messages.at(-1)?.status === 'done' && args[0].messages.at(-1)?.role === 'agent';
+    return publish && (async () => {
+      if (done && !waiting) {
+        waiting = true;
+        await write.held;
+      }
+      await publish();
+    });
   });
+  const send = (text: string) => sidebar.send({ type: 'send', text: '@claude ' + text, prefs: PREFS });
+  const first = send('first');
+  await until(() => waiting, 'first reply flushing');
+  const next = [send('second'), send('third')];
+  try { await until(() => states(sidebar).at(-1)?.queue.length === 1, 'third send queued'); }
+  finally { write.open(); }
+  await Promise.all([first, ...next]);
+  const id = states(sidebar).at(-1)!.conversation.id;
+  assert.equal(onDisk(id)?.messages.filter(m => m.role === 'agent' && m.status === 'done').length, 3);
+  assert.ok(!existsSync(join(historyDir!, id + '.active')));
+});
+
+test('closing: deactivate retries a failed shared save under the lock and waits for its release', async (t) => {
+  if (process.platform !== 'win32' && process.platform !== 'linux') return t.skip();
+  const { states, sidebar, onDisk, dispose, historyDir } = startHost();
+  await sidebar.send({ type: 'ready' });
+  await until(() => states(sidebar).at(-1)?.agents.every(a => a.installed), 'agents ready');
+  const write = gate();
+  let failed = true, retries = 0;
+  const prepare = SharedHistory.prototype.prepare;
+  t.mock.method(SharedHistory.prototype, 'prepare', function (this: SharedHistory, ...args: Parameters<typeof prepare>) {
+    const publish = prepare.apply(this, args);
+    return publish && (async () => {
+      if (failed) throw new Error('disk full');
+      retries++;
+      await write.held;
+      await publish();
+    });
+  });
+  await sidebar.send({ type: 'send', text: '@claude save this', prefs: PREFS });
+  await sidebar.send({ type: 'ready' });
+  const shown = states(sidebar).at(-1)!;
+  assert.equal(shown.saveStatus, 'failed');
+  const id = shown.conversation.id;
+  assert.equal(onDisk(id), undefined);
+  failed = false;
+  let closed = false;
+  const closing = Promise.resolve(deactivate()).then(() => { closed = true; });
   dispose();
-  await until(() => writes || undefined, 'last write started');
-  await new Promise((r) => setImmediate(r));
-  assert.equal(closed, false, 'deactivate() waits while the write is held');
-  write.open();
+  await until(() => retries || closed, 'shutdown save or early exit');
+  try {
+    assert.equal(closed, false);
+    assert.ok(existsSync(join(historyDir!, id + '.active')));
+  } finally { write.open(); }
   await closing;
-  assert.deepEqual(onDisk(x.id), shown.conversation, 'the chat as it was on screen');
-  // Nothing more comes from dispose(): it shares the write deactivate() started.
-  await new Promise((r) => setTimeout(r, 50));
-  assert.equal(writes, 1, 'one write, shared by deactivate() and dispose()');
-  assert.equal(context.workspaceState.get('harness.lastConversation'), x.id);
+  assert.deepEqual(onDisk(id), shown.conversation);
+  assert.equal(retries, 1);
+  assert.ok(!existsSync(join(historyDir!, id + '.active')));
 });
 
 test('panel memory: the webview keeps the chat id, with a flag while the chat looks empty', () => {

@@ -611,11 +611,14 @@ export interface QueuedView {
 }
 
 export interface ViewState {
+  historyBlock?: 'busy' | 'conflict' | 'broken' | 'removed';
+  historyProblem?: boolean;
+  externalHistory?: boolean;
   conversation: Conversation;
   /** `name` and `blank`: see the store's index (P01S01C04). */
   saveStatus?: 'failed' | 'retrying' | 'retryFailed';
   moreHistory?: boolean;
-  history: { id: string; title: string; updatedAt: number; name?: string; blank?: true; unsaved?: boolean; running?: boolean }[];
+  history: { id: string; blocked?: 'busy' | 'conflict' | 'broken' | 'removed'; title: string; updatedAt: number; name?: string; blank?: true; unsaved?: boolean; running?: boolean }[];
   agents: AgentView[];
   running: boolean;
   /** Messages the CEO sent while the team was busy, in the order they will run. */

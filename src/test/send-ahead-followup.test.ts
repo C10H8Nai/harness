@@ -222,7 +222,7 @@ test('followup: Stop while it is read: nobody the answer before it called takes 
 test('followup: across reloads it is kept with the chat, and goes back to the input instead of running', async () => {
   const t = team();
   let saved: Conversation | undefined;
-  const store = { save: async (conv: Conversation) => void (saved = JSON.parse(JSON.stringify(conv))), setLast: async () => {} };
+  const store = { save: async (conv: Conversation) => void (saved = JSON.parse(JSON.stringify(conv))), setLast: async () => {}, blocked: () => undefined };
   const a = t.chat(PREFS, store);
   t.hold('gemini');
   void send(a, '@gemini check the timeline');

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { newConversation } from '../core/orchestrator';
 import type { Conversation, ViewState } from '../core/types';
+import { SharedHistory } from '../host/sharedHistory';
 import { activate } from '../extension';
 import { fakeCli } from './helpers';
 import * as vscode from './vscode-mock';
@@ -111,9 +112,12 @@ export function startHost(
   const sidebar = vscode.fakeWebview();
   vscode.mock.viewProviders.get('harness.chat').resolveWebviewView({ webview: sidebar, onDidDispose: () => {} });
   const states = (w: ReturnType<typeof vscode.fakeWebview>) => w.posted.filter((m) => m.type === 'state').map((m) => m.state as ViewState);
+  const local = SharedHistory.local(vscode.mock.workspaceDir, context.globalStorageUri.fsPath, () => {});
   const onDisk = (id: string): Conversation | undefined => {
-    const f = join(chats, `${id}.json`);
-    return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : undefined;
+    const f = join(local?.dir ?? chats, `${id}.json`);
+    if (!existsSync(f)) return;
+    const data = JSON.parse(readFileSync(f, 'utf8'));
+    return local ? data.chat : data;
   };
   const restore = (state: unknown) => {
     const panel = vscode.fakePanel();
@@ -123,5 +127,5 @@ export function startHost(
   const dispose = () => {
     for (const d of context.subscriptions) d.dispose?.();
   };
-  return { context, sidebar, states, onDisk, restore, dispose };
+  return { context, sidebar, states, onDisk, restore, dispose, historyDir: local?.dir };
 }

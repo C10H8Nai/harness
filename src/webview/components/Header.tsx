@@ -56,7 +56,10 @@ export function Header({ state, prefs, onPrefs }: Props) {
     <header className="header">
       <div className="bar-inner">
       <div className="header-row">
-        <button className="title-button" onClick={() => setHistoryOpen((v) => !v)} title={s.header.history}>
+        <button className="title-button" onClick={() => {
+          if (!historyOpen) post({ type: 'syncHistory' });
+          setHistoryOpen((v) => !v);
+        }} title={s.header.history}>
           <span className="title-text">{chatName(conversation, s.newChat)}</span>
           <i className={cx('codicon', historyOpen ? 'codicon-chevron-up' : 'codicon-chevron-down')} />
         </button>
@@ -368,16 +371,16 @@ function HistoryMenu({ items, more, currentId, onClose }: { items: ViewState['hi
       {items.map((h) => (
         <div key={h.id} className={cx('history-item', h.id === currentId && 'current')}>
           <button
-            className="history-open"
+            className="history-open" disabled={h.blocked === 'broken'}
             onClick={() => {
               post({ type: 'openChat', id: h.id });
               onClose();
             }}
           >
             <span className="history-title">{h.name || h.title}</span>
-            <span className="history-time">{h.unsaved ? s.save.failed : h.running ? s.host.tabStatus.running : relativeTime(h.updatedAt)}</span>
+            <span className="history-time">{h.blocked ? s.host.shared[h.blocked] : h.unsaved ? s.save.failed : h.running ? s.host.tabStatus.running : relativeTime(h.updatedAt)}</span>
           </button>
-          <button className="icon-button subtle" title={s.header.delete} onClick={() => post({ type: 'deleteChat', id: h.id })}>
+          <button className="icon-button subtle" title={s.header.delete} disabled={!!h.blocked} onClick={() => post({ type: 'deleteChat', id: h.id })}>
             <i className="codicon codicon-trash" />
           </button>
         </div>

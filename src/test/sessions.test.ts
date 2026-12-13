@@ -8,8 +8,11 @@ import { messageText, tabStatus, type AgentId, type ChatMessage, type Prefs, typ
 import { t as strings } from '../i18n';
 import { deactivate } from '../extension';
 import { chat, PREFS, silentCli, startHost, until } from './session-host';
-import { fakeWebview, memento, mock, window } from './vscode-mock';
+import { env, fakeWebview, memento, mock, window } from './vscode-mock';
 
+// Exercise local history in a private home, never in the developer's profile.
+process.env.HOME = process.env.USERPROFILE = mkdtempSync(join(tmpdir(), 'harness-home-'));
+env.remoteName = undefined;
 process.env.CODEX_HOME = mkdtempSync(join(tmpdir(), 'harness-sessions-'));
 type Web = ReturnType<typeof fakeWebview>;
 const latest = (web: Web) => web.posted.filter((m) => m.type === 'state').at(-1)?.state as ViewState;
@@ -519,7 +522,7 @@ test('sidebar: new chat and history switch leave the live chat, queued sends and
   await sidebar.send({ type: 'send', text: '@claude queued', prefs });
   await sidebar.send({ type: 'newChat' });
   assert.equal((await snapshot(sidebar)).running, false);
-  assert.ok(latest(sidebar).history.find((e) => e.id === id)?.running);
+  await until(() => latest(sidebar).history.find((e) => e.id === id)?.running, 'running chat indexed');
   await sidebar.send({ type: 'prefs', prefs: PREFS });
   await sidebar.send({ type: 'openChat', id });
   const back = await snapshot(sidebar);

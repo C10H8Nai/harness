@@ -40,7 +40,7 @@ export function IncomingQuestion({ card, from }: { card: QuestionCard; from: Age
   </section>;
 }
 
-export function QuestionForm({ card }: { card: QuestionCard }) {
+export function QuestionForm({ card, blocked }: { card: QuestionCard; blocked?: boolean }) {
   const s = t().question;
   const waiting = card.status === 'waiting';
   const status = useRef<HTMLDivElement>(null);
@@ -73,7 +73,7 @@ export function QuestionForm({ card }: { card: QuestionCard }) {
   return (
     <form id={'question-' + card.id} tabIndex={-1} className="question-card" data-status={card.status} onSubmit={(event) => {
       event.preventDefault();
-      if (!waiting) return;
+      if (!waiting || blocked) return;
       const answers: Record<string, Selection> = Object.create(null);
       for (const q of card.questions) {
         const answer = draft[q.id];
@@ -97,7 +97,7 @@ export function QuestionForm({ card }: { card: QuestionCard }) {
         const value = draft[q.id] ?? { options: [] };
         const invalidHere = waiting && invalid === q.id;
         return (
-          <fieldset key={q.id} aria-invalid={invalidHere}>
+          <fieldset disabled={blocked} key={q.id} aria-invalid={invalidHere}>
             <legend>{q.header && <small>{q.header}</small>}{q.prompt}</legend>
             {waiting && <>
               {q.multiple && <small>{s.multiple}</small>}
@@ -131,8 +131,8 @@ export function QuestionForm({ card }: { card: QuestionCard }) {
         );
       })}
       {waiting && <div className="question-actions">
-        <button type="submit">{card.member ? s.answerInstead : s.submit}</button>
-        <button type="button" onClick={() => send({ cancel: true })}>{s.cancel}</button>
+        <button type="submit" disabled={blocked}>{card.member ? s.answerInstead : s.submit}</button>
+        <button type="button" disabled={blocked} onClick={() => send({ cancel: true })}>{s.cancel}</button>
       </div>}
     </form>
   );

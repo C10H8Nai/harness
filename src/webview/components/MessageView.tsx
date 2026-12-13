@@ -47,6 +47,7 @@ const TASK_STATUS_ICONS: Record<TaskStatus, string> = {
 export const MessageActions = createContext<{ busy: boolean; review: ReviewChoice } | null>(null);
 
 interface Props {
+  blocked?: boolean;
   incoming?: (QuestionCard | undefined)[];
   message: ChatMessage;
   handOver: boolean;
@@ -56,7 +57,7 @@ interface Props {
 // The receiver keeps unchanged messages by reference. Include the inputs to module-level display helpers too.
 type Display = Pick<ViewState, 'locale' | 'looks' | 'extraMembers'> & { day: string };
 
-export const MessageView = memo(function MessageView({ message, incoming, handOver, piece }: Props & Display) {
+export const MessageView = memo(function MessageView({ blocked, message, incoming, handOver, piece }: Props & Display) {
   if (message.role === 'user') return <UserMessage message={message} />;
   if (message.role === 'system') {
     return (
@@ -65,7 +66,7 @@ export const MessageView = memo(function MessageView({ message, incoming, handOv
       </div>
     );
   }
-  return <AgentMessage message={message} incoming={incoming} handOver={handOver} piece={piece} />;
+  return <AgentMessage blocked={blocked} message={message} incoming={incoming} handOver={handOver} piece={piece} />;
 });
 
 function UserMessage({ message }: { message: ChatMessage }) {
@@ -122,7 +123,7 @@ function MessageTime({ ts }: { ts: number }) {
   );
 }
 
-function AgentMessage({ message: m, incoming, handOver, piece }: Props) {
+function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props) {
   const agent = m.agent;
   const live = m.status === 'streaming' || m.status === 'routing';
   const asking = m.questions?.some((q) => q.status === 'waiting' || q.status === 'sending');
@@ -177,7 +178,7 @@ function AgentMessage({ message: m, incoming, handOver, piece }: Props) {
           const card = incoming?.[i];
           return card && <IncomingQuestion key={ref.id} card={card} from={ref.from} />;
         })}
-        {m.questions?.map((card) => shows(card.id) && <QuestionForm key={card.id} card={card} />)}
+        {m.questions?.map((card) => shows(card.id) && <QuestionForm key={card.id} card={card} blocked={blocked} />)}
         {tail && isPlan && live && !asking && raw.includes('```team-') && (
           <div className="thinking">
             {raw.includes('```team-plan') ? s.assigning : s.summing}

@@ -172,7 +172,7 @@ export class ChatSession {
   load(conv = newConversation()): Promise<void> {
     void this.flush();
     this.queue.length = 0;
-    this.orch.load(conv);
+    this.orch.load(conv, !!this.store.blocked(conv));
     return this.kind === 'sidebar' ? this.store.setLast(keptChat(conv) ? conv.id : undefined) : Promise.resolve();
   }
 

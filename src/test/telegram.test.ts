@@ -15,6 +15,9 @@ import { chunkMarkdown, markdownToHtml } from '../host/telegram/format';
 import { Lease } from '../host/telegram/lease';
 import * as vscode from './vscode-mock';
 
+// Exercise local history in a private home, never in the developer's profile.
+process.env.HOME = process.env.USERPROFILE = mkdtempSync(join(tmpdir(), 'harness-home-'));
+vscode.env.remoteName = undefined;
 process.env.CODEX_HOME = mkdtempSync(join(tmpdir(), 'harness-codex-'));
 
 test('telegram format: markdown becomes the HTML subset Telegram takes', () => {
@@ -273,6 +276,25 @@ async function pairedHost() {
   return { tg, host, control, a: a.panel, state };
 }
 
+test('telegram tabs: consecutive messages share local admission and acknowledge the second task', async (t) => {
+  const { tg, host, control, a, state } = await pairedHost();
+  t.after(async () => { host.dispose(); await tg.close(); });
+  tg.say('@claude first phone task');
+  tg.say('@claude second phone task');
+  await until(() => tg.sent().some(c => c.body.text === strings().telegram.queued(1)), 'queued receipt');
+  await until(() => state(a).queue.length === 1, 'queued on desktop');
+  assert.equal(state(a).conversation.messages.filter(m => m.role === 'user').length, 1);
+  writeFileSync(control.release, '');
+  const id = state(a).conversation.id;
+  const saved = await until(() => {
+    const chat = host.onDisk(id);
+    return chat?.messages.filter(m => m.role === 'agent' && m.status === 'done').length === 2 ? chat : undefined;
+  }, 'both phone tasks saved');
+  assert.deepEqual(saved.messages.filter(m => m.role === 'user').map(m => m.parts[0]), [
+    { type: 'text', text: '@claude first phone task' }, { type: 'text', text: '@claude second phone task' },
+  ]);
+});
+
 test('telegram tabs: a phone can interrupt its own run, and each button keeps its original target', async (testContext) => {
   const { tg, host, a, state } = await pairedHost();
   testContext.after(async () => { host.dispose(); await tg.close(); });
@@ -462,7 +484,7 @@ test('telegram tabs: a name given in the window stays there; the phone keeps fir
   a.setActive(true);
   vscode.mock.inputBox = 'Desk name';
   await vscode.mock.commands.get('harness.renameTab')!();
-  assert.ok(state(a).history.some((h) => h.name === 'Desk name' && h.blank), 'the window lists the named blank chat');
+  await until(() => state(a).history.some((h) => h.name === 'Desk name' && h.blank), 'the window lists the named blank chat');
   let before = texts().length;
   tg.say('/chats');
   await until(() => texts().slice(before).includes(words.noChats), 'the phone list has no blank chats');
@@ -478,4 +500,34 @@ test('telegram tabs: a name given in the window stays there; the phone keeps fir
   const buttons: string[] = list.body.reply_markup.inline_keyboard.flat().map((k: { text: string }) => k.text);
   assert.ok(buttons.some((k) => k.includes('@codex hello from the phone')) && !buttons.some((k) => k.includes('Desk name')));
   assert.equal(state(a).conversation.name, 'Desk name');
+});
+
+test('shared history: phone never backfills an external snapshot or an answer that arrived between polls', async () => {
+  const { TelegramBridge } = await import('../host/telegram/bridge');
+  const { newConversation } = await import('../core/orchestrator');
+  const chat = newConversation();
+  const state = { conversation: chat, externalHistory: true, agents: [], running: false } as unknown as ViewState;
+  const bridge = new TelegramBridge({ chatId: OWNER, host: { state: () => state } } as any);
+  const sent: string[] = [];
+  bridge['push'] = (id) => { sent.push(id ?? 'opened'); };
+  const add = (id: string) => chat.messages.push({
+    id, role: 'user', status: 'done', createdAt: 1, parts: [{ type: 'text', text: id }],
+  });
+  add('from other host');
+  bridge['sync']();
+  add('while read only');
+  bridge['sync']();
+  state.externalHistory = false;
+  add('already finished elsewhere');
+  const remote = chat.messages.at(-1)!;
+  remote.role = 'agent';
+  remote.agent = 'claude';
+  let renders = 0;
+  const render = bridge['render'].bind(bridge);
+  bridge['render'] = (row, view) => { renders++; return render(row, view); };
+  bridge.imported(chat.messages.map(m => m.id), chat.id);
+  add('local');
+  bridge['sync']();
+  assert.deepEqual(sent, ['local']);
+  assert.equal(renders, 0);
 });

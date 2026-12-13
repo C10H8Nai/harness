@@ -4,6 +4,7 @@ import type { StateFrame } from './viewSync';
 
 /** Webview → extension host. */
 export type ToHost =
+  | { type: 'syncHistory' }
   | { type: 'answerQuestion'; cardId: string; reply: QuestionReply }
   | { type: 'ready' }
   | { type: 'syncState'; revision: number }
@@ -65,6 +66,7 @@ export type ToHost =
 
 /** Extension host → webview. */
 export type ToWebview =
+  | { type: 'historyRejected'; text: string }
   | StateFrame
   | { type: 'takeDraft' }
   /** The answer to `attach`, for the view that asked: paths to attach to the draft. */

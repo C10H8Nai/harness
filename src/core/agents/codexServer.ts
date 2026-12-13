@@ -1,3 +1,4 @@
+import { trackChild } from '../../host/historyLock';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -126,6 +127,7 @@ export class CodexServer {
   request<T = any>(method: string, params: unknown, timeoutMs?: number, cancel?: AbortSignal): Promise<T> {
     const child = this.child;
     if (!child || child.exitCode !== null || !child.stdin?.writable) return Promise.reject(new CodexRpcError(method, GONE, this.lostText(child?.exitCode ?? null), false));
+    trackChild(child);
     const id = ++this.seq;
     return new Promise<T>((resolve, reject) => {
       const expire = () => this.settle(id, new CodexRpcError(method, GONE, t().cli.noReply('codex app-server', method)));

@@ -43,6 +43,7 @@ import { ViewChannel } from './viewChannel';
 import { LookStore } from './looks';
 import { quickInputUi, runAddMember, saveCliAgent, savedPaths, saveMember, type WizardUi } from './addMember';
 import { BRIDGE_BRANDS, bridgeDraft, descriptorDir, guideUri, onboardingText } from './cliBridges';
+import type { Conversation } from '../core/types';
 import { ConversationStore } from './store';
 import { renderHtml } from './html';
 import { TelegramService } from './telegram/service';
@@ -136,6 +137,7 @@ export class Controller implements vscode.Disposable {
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly log: vscode.LogOutputChannel,
+    historyBase?: string,
   ) {
     const logger: Logger = { info: (m) => log.info(m), error: (m) => log.error(m) };
     const cfg = () => vscode.workspace.getConfiguration('harness');
@@ -151,7 +153,7 @@ export class Controller implements vscode.Disposable {
     mkdirSync(scratch, { recursive: true });
     const router = new Router(() => this.routerConfig(), this.adapters, () => scratch, () => this.modelChoices('gemini'));
 
-    this.store = new ConversationStore(context, () => this.scheduleEmit());
+    this.store = new ConversationStore(context, () => this.scheduleEmit(), () => void this.refreshShared(), historyBase);
     this.limits = context.globalState.get('harness.limits', {});
     this.avatarDir = vscode.Uri.joinPath(context.globalStorageUri, 'avatars');
     // Shared by every window; another window's change re-renders this one.
@@ -202,6 +204,7 @@ export class Controller implements vscode.Disposable {
 
     this.disposables.push(
       this.statusItem,
+      vscode.window.onDidChangeWindowState(({ focused }) => { if (focused) void this.store.refresh(); }),
       this.telegram,
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration('harness.language')) applyLocale();
@@ -335,10 +338,11 @@ export class Controller implements vscode.Disposable {
   /** Loads the chat the window was last on, once; whoever comes first (init or a restored panel) starts it. */
   private loadLast(): Promise<void> {
     return (this.lastLoaded ??= (async () => {
+      await this.store.ready;
       const lastId = this.store.lastId();
       const last = lastId ? await this.store.load(lastId) : undefined;
       if (last && this.store.lastId() === lastId && !this.sidebar.orch.conversation.messages.length && !this.sidebar.orch.running) {
-        this.sidebar.orch.load(last);
+        this.sidebar.orch.load(last, !!this.store.blocked(last));
       }
     })());
   }
@@ -591,9 +595,25 @@ export class Controller implements vscode.Disposable {
     const session = this.activeTab();
     if (!session) return;
     const conv = session.orch.conversation;
+    if (this.store.blocked(conv)) return void vscode.window.showWarningMessage(t().host.shared.occupied);
     const s = t().host;
     const name = (await vscode.window.showInputBox({ title: s.renameTitle, prompt: s.renamePrompt, value: chatName(conv, t().newChat) }))?.trim();
     if (!name) return;
+    if (this.store.shared) {
+      const saved = await this.store.use(conv, async current => {
+        const live = this.owner(conv.id);
+        if (live) {
+          if (live.orch.conversation !== current) this.replaceSnapshot(live, current);
+          await live.rename(name);
+          this.emit(live);
+        } else {
+          current.name = name;
+          await this.store.save(current, false);
+        }
+      });
+      if (!saved) void vscode.window.showWarningMessage(t().host.shared.occupied);
+      return this.scheduleEmit();
+    }
     const owner = this.owner(conv.id);
     if (owner) {
       await owner.rename(name);
@@ -651,6 +671,7 @@ export class Controller implements vscode.Disposable {
     const conv = !this.owner(id) ? await this.store.load(id) : undefined;
     // A second selection can replace the sidebar while the history file is being read.
     if (!inPlace && session.kind === 'background') return;
+    if (inPlace && this.store.shared?.reason(id)) return this.telegram.historyBusy();
     const owner = this.owner(id);
     if (!inPlace && session === this.sidebar && owner?.kind === 'background') {
       this.displaySidebar(owner);
@@ -689,7 +710,7 @@ export class Controller implements vscode.Disposable {
         if (!this.sessions.has(session) || session.orch.conversation.id !== id) return;
         if (session === this.sidebar) this.sidebarTouched = true;
         const result = this.handle(session, m, true);
-        if (RUNS_AGENTS.has(m.type)) void result.catch((e) => this.log.error(`telegram: ${String(e)}`));
+        if (!this.store.shared && RUNS_AGENTS.has(m.type)) void result.catch((e) => this.log.error(`telegram: ${String(e)}`));
         else await result;
       },
     };
@@ -838,7 +859,84 @@ export class Controller implements vscode.Disposable {
     return { info: (m) => this.log.info(m), error: (m) => this.log.error(m) };
   }
 
+  private replaceSnapshot(session: ChatSession, chat: Conversation): void {
+    const blocked = !!this.store.blocked(chat);
+    this.telegram.imported(chat.id, chat.messages.map(m => m.id));
+    session.orch.load(chat, blocked);
+  }
+
+  private async refreshShared(): Promise<void> {
+    const shared = this.store.shared;
+    if (!shared) return;
+    for (const session of this.sessions) {
+      const chat = session.orch.conversation;
+      if (session.orch.running || shared.owns(chat.id)) continue;
+      const fresh = await this.store.updated(chat);
+      if (session.orch.conversation !== chat || session.orch.running || shared.owns(chat.id)) continue;
+      if (fresh) this.replaceSnapshot(session, fresh);
+      else if (session.orch.snapshot && !this.store.blocked(chat)) {
+        this.replaceSnapshot(session, chat);
+      }
+    }
+    this.scheduleEmit();
+  }
+
   private async handle(session: ChatSession, m: ToHost, phone = false): Promise<void> {
+    if (m.type === 'syncHistory') return this.store.refresh();
+    const shared = this.store.shared;
+    if (!shared) return this.dispatch(session, m, phone);
+    await this.store.ready;
+    if (phone && m.type === 'openChat') {
+      await shared.refresh();
+      if (shared.reason(m.id) || !this.store.list().some(entry => entry.id === m.id)) return this.telegram.historyBusy();
+    }
+    const writing = RUNS_AGENTS.has(m.type) || m.type === 'retrySave' || m.type === 'stop' || m.type === 'unqueue' || m.type === 'answerQuestion' || m.type === 'returnedReceived'
+      || m.type === 'sendQueued' || m.type === 'retract';
+    if (!writing) return this.dispatch(session, m, phone);
+    const id = session.orch.conversation.id;
+    return this.store.command(id, async started => {
+      const chat = session.orch.conversation;
+      const deny = () => {
+        if (phone) return this.telegram.historyBusy();
+        if (m.type === 'send' || m.type === 'nativeCommand') void session.webview?.postMessage({ type: 'historyRejected', text: m.text } satisfies ToWebview);
+        void vscode.window.showWarningMessage(t().host.shared[this.store.blocked(chat) ?? 'busy']);
+        this.scheduleEmit();
+      };
+      if (this.closing || chat.id !== id) return deny();
+      const dispatch = async (current = chat) => {
+        const running = session.orch.running;
+        const result = this.dispatch(session, m, phone);
+        started();
+        try { await result; }
+        finally {
+          // A fresh run can start while the previous writer is flushing. Its queued work needs the lease too.
+          if (!running) {
+            while (session.orch.conversation === current && (session.orch.running || (!this.closing && session.orch.holding))) {
+              await new Promise(resolve => setTimeout(resolve, 50));
+            }
+          }
+          if (!session.orch.running) await session.flush();
+          await this.store.drain();
+        }
+      };
+      if (shared.holds(chat)) return shared.nested(chat, dispatch);
+      if (m.type === 'stop' || m.type === 'unqueue' || m.type === 'answerQuestion' || m.type === 'sendQueued') {
+        if (this.store.blocked(chat)) return deny();
+        return;
+      }
+      let entered = false;
+      const ok = await this.store.use(chat, async latest => {
+        if (session.orch.conversation !== chat || this.closing || !this.sessions.has(session)) return;
+        if (latest !== chat || session.orch.snapshot) this.replaceSnapshot(session, latest);
+        entered = true;
+        await dispatch(latest);
+      });
+      if (!ok || !entered) return deny();
+      this.scheduleEmit();
+    }, phone && RUNS_AGENTS.has(m.type) ? e => this.log.error(`telegram: ${String(e)}`) : undefined);
+  }
+
+  private async dispatch(session: ChatSession, m: ToHost, phone: boolean): Promise<void> {
     if (!vscode.workspace.isTrusted && RUNS_AGENTS.has(m.type)) return this.emit(session);
     if (m.type === 'answerQuestion') {
       if (!phone && vscode.workspace.isTrusted && !session.orch.members.answer(m.cardId, m.reply)) {
@@ -894,7 +992,8 @@ export class Controller implements vscode.Disposable {
         return this.newChat(session);
       case 'openChat': return this.openChat(session, m.id, phone);
       case 'deleteChat': {
-        await this.store.remove(m.id);
+        try { await this.store.remove(m.id); }
+        catch { return void vscode.window.showWarningMessage(t().host.shared.occupied); }
         await this.owner(m.id)?.load();
         return this.scheduleEmit();
       }
@@ -1102,12 +1201,15 @@ export class Controller implements vscode.Disposable {
     const history = entries.slice(0, limit);
     const busy = session.orch.busyAgents();
     const background = session.orch.backgroundRunning();
-    const returned = session.orch.returned;
+    const returned = this.store.blocked(session.orch.conversation) ? [] : session.orch.returned;
     return {
       ...(session.chatMissing && { chatMissing: true }),
       ...(session.incomingDraft && { incomingDraft: session.incomingDraft }),
       ...(returned.length && { returned }),
       conversation: session.orch.conversation,
+      historyBlock: desktop ? this.store.blocked(session.orch.conversation) : undefined,
+      historyProblem: desktop && this.store.shared?.problem,
+      externalHistory: !desktop && !!this.store.blocked(session.orch.conversation),
       saveStatus: desktop ? this.store.saveStatus(session.orch.conversation.id) : undefined,
       ...(desktop && entries.length > limit && { moreHistory: true }),
       history: desktop ? history.map((e) => this.owner(e.id)?.orch.running ? { ...e, running: true } : e) : history,
@@ -1178,6 +1280,7 @@ export class Controller implements vscode.Disposable {
   }
 
   private cwd(): string {
+    // VS Code restarts the host on a first-root change. Keep in-flight jobs on their original root.
     return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? homedir();
   }
 
@@ -1282,7 +1385,9 @@ export class Controller implements vscode.Disposable {
       await Promise.all([...this.sessions].map((s) => s.shutdown()));
       // Then the processes adapters keep between runs (Codex's app server), with no run left to need them.
       for (const adapter of Object.values(this.adapters)) adapter.dispose?.();
+      await this.store.finish();
       await this.store.setLast(keptChat(last.orch.conversation) ? last.orch.conversation.id : undefined);
+      this.store.dispose();
     })());
   }
 

@@ -91,6 +91,10 @@ export class TelegramService implements vscode.Disposable {
     this.bridge?.targetChanged();
   }
 
+  historyBusy(): Promise<void> { return this.bridge?.historyBusy() ?? Promise.resolve(); }
+
+  imported(id: string, messages: string[]): void { this.bridge?.imported(messages, id); }
+
   notify(): void {
     this.bridge?.schedule();
   }

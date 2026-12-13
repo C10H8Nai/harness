@@ -1,3 +1,4 @@
+import { trackChild } from '../../host/historyLock';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -75,6 +76,7 @@ export class AcpConnection {
       });
       this.child.on('close', (code) => finish(code));
     });
+    trackChild(this.child);
     this.child.stderr!.on('data', (d: Buffer) => {
       this.stderr = (this.stderr + d.toString()).slice(-20_000);
     });
