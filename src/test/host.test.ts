@@ -2155,7 +2155,7 @@ test('history search: only public sources, literal punctuation, a single count p
     name: '果汁配方', title: '原標題果汁', sessions: { claude: 'privateSession' },
     draft: 'privateDraft', followups: [{ text: 'privateUnread' }, { posted: 'u', text: '已送入' }],
     messages: [
-      { id: 'u', role: 'user', steered: ['claude', 'codex'], parts: [text('已送入，喝完紅茶再喝果汁')] },
+      { id: 'u', role: 'user', steered: ['claude', 'codex'], parts: [text('已送入，喝完紅茶再喝果汁\n\n`.harness/attachments/privateImage.png`')] },
       { id: 'a', role: 'agent', questions: [card], prompt: 'privateInstruction', suggestion: 'privateNext',
         parts: [text('第一段'), { type: 'tool', detail: 'privateArgs' }, text('GETVALUE() 和 a.b[0] 果汁果汁'), text('末段原文')] },
       { id: 'b', role: 'agent', incoming: [card], parts: [text('aXb0\n<!-- next: privateTrailer -->')] },

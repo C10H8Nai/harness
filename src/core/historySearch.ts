@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it';
+import { splitAttachments } from './paths';
 import { stripPlanBlock } from './plan';
 import type { ChatMessage, Conversation, ViewState } from './types';
 
@@ -55,7 +56,7 @@ function* body(m: ChatMessage): Generator<[number, string]> {
   const plan = m.kind === 'plan' || m.kind === 'report';
   for (const [index, part] of m.parts.entries()) {
     if (part.type !== 'text') continue;
-    let text = part.text;
+    let text = m.role === 'user' ? splitAttachments(part.text).text : part.text;
     if (plan) text = stripPlanBlock(text);
     if (m.role === 'agent') {
       // A saved stream may still contain the private next-message trailer.
