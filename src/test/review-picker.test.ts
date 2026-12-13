@@ -199,7 +199,7 @@ async function snapshot(web: Web) {
   return latest(web);
 }
 
-test('review picker: tabs keep their own reviewer, a new tab reviews automatically, a reload brings each back', async (t) => {
+test('review picker: tabs keep their own reviewer, a new tab inherits the pick, a reload brings each back', async (t) => {
   const { sidebar, restore, context, dispose } = startHost();
   t.after(dispose);
   await snapshot(sidebar);
@@ -210,20 +210,23 @@ test('review picker: tabs keep their own reviewer, a new tab reviews automatical
   await sidebar.send({ type: 'sidebarDraft', draft: { text: '', attachments: [] } });
   await opening;
   const a = mock.panels.at(-1)!;
-  await a.webview.send({ type: 'prefs', prefs: { ...PREFS, profile: 'max', reviewer: 'codex' } });
+  await a.webview.send({ type: 'prefs', picked: 'reviewer', prefs: { ...PREFS, profile: 'max', reviewer: 'codex' } });
   assert.equal((await snapshot(a.webview)).prefs.reviewer, 'codex');
   await a.webview.send({ type: 'newChat' });
   const b = mock.panels.at(-1)!;
   const fresh = (await snapshot(b.webview)).prefs;
   assert.equal(fresh.profile, 'max', 'a new tab takes the last prefs');
-  assert.equal(fresh.reviewer, undefined, 'but reviews automatically');
-  assert.equal(context.globalState.get('harness.prefs').reviewer, undefined);
+  assert.equal(fresh.reviewer, 'codex');
+  assert.equal(context.globalState.get('harness.prefs').reviewer, 'codex');
 
   await b.webview.send({ type: 'prefs', prefs: { ...PREFS, reviewer: 'gemini' } });
   assert.equal((await snapshot(a.webview)).prefs.reviewer, 'codex', 'each tab its own');
   await sidebar.send({ type: 'prefs', prefs: { ...PREFS, reviewer: 'claude' } });
   assert.equal(context.workspaceState.get('harness.sidebarPrefs').reviewer, 'claude', 'the sidebar remembers its own');
 
+  assert.equal(context.globalState.get('harness.prefs').reviewer, 'codex');
+  await b.webview.send({ type: 'prefs', picked: 'reviewer', prefs: PREFS });
+  assert.equal(context.globalState.get('harness.prefs').reviewer, undefined);
   const reloaded = restore(panelMemory(latest(a.webview).conversation.id, true, latest(a.webview).prefs));
   await reloaded.done;
   assert.equal((await snapshot(reloaded.panel.webview)).prefs.reviewer, 'codex');

@@ -4784,7 +4784,7 @@ test('P01S15C06: multiple forms on the original prompt, interleaved permission, 
       if (!card) return ac.abort();
       cards.answer(card.id, { answers: { q1: { options: ['1'] }, q2: { options: ['Milk'] } } });
       if (card.invalid !== 'q2') return ac.abort();
-      cards.answer(card.id, { answers: { q1: { options: [], text: 'Sky' }, q2: { options: ['2', '1'] } } });
+      cards.answer(card.id, { answers: { q1: { options: ['1'], text: 'Sky' }, q2: { options: ['2', '1'] } } });
       cards.answer(card.id, { cancel: true });
     }
     if (e.kind === 'text' && e.delta === 'Unrelated.' && msg.questions?.[0].status !== 'sending') ac.abort();
@@ -4806,7 +4806,7 @@ test('P01S15C06: multiple forms on the original prompt, interleaved permission, 
   assert.equal(replies.find((m) => m.id === 90).error.code, -32601);
   assert.equal(replies.find((m) => m.id === 'ask1').result.outcome.optionId, 'no');
   assert.deepEqual(replies.filter((m) => m.id === 1 || m.id === 2).map((m) => m.result), [
-    { action: 'accept', content: { q1_other: 'Sky', q2: ['2', '1'] } }, { action: 'accept', content: { q1: '2' } },
+    { action: 'accept', content: { q1: '1', q1_other: 'Sky', q2: ['2', '1'] } }, { action: 'accept', content: { q1: '2' } },
   ]);
   assert.equal(fake.log().filter((m) => m.method === 'session/prompt').length, 1);
 });

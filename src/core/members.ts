@@ -75,7 +75,7 @@ export function withValidReviewer<T extends Partial<Prefs>>(prefs: T): T {
   return rest as T;
 }
 
-/** The chat's reviewer, or automatic review when undefined. New chats start automatic: their prefs come without one. */
+/** The chat's reviewer, or automatic review when undefined. */
 export function pickReviewer(prefs: Prefs, reviewer?: AgentId): Prefs {
   const { reviewer: _, ...rest } = prefs;
   return reviewer ? { ...rest, reviewer } : rest;

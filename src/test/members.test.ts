@@ -409,7 +409,7 @@ test('members: tabs keep their own pick; a new tab starts with the last one; a r
   const gone = restore({ newChat: true, prefs: { ...PREFS, agents: [] } });
   await gone.done;
   assert.deepEqual((await snapshot(gone.panel.webview)).prefs.agents, []);
-  await gone.panel.webview.send({ type: 'prefs', prefs: { ...PREFS, mode: 'team', agents: [] } });
+  await gone.panel.webview.send({ type: 'prefs', picked: 'mode', prefs: { ...PREFS, mode: 'team', agents: [] } });
   assert.equal(context.globalState.get('harness.prefs').mode, 'team');
   assert.equal(context.globalState.get('harness.prefs').agents, undefined, 'new tabs start with everyone');
 
@@ -436,4 +436,20 @@ test('members: a member removed from the settings leaves no pinned model in the 
   mock.commands.get('harness.newTab')!();
   const fresh = (await snapshot(mock.panels.at(-1)!.webview)).prefs;
   assert.deepEqual([fresh.models, fresh.efforts], [{ claude: 'opus' }, { claude: 'max' }], 'a new chat');
+});
+
+test('P01S08C02: only a new chat skips disabled custom picks, without replacing an existing chat or excluded member', async (t) => {
+  const globalState = memento(), workspaceState = memento();
+  const saved = { ...PREFS, roles: { lead: 'qwen', moderator: 'claude' }, reviewer: 'qwen', agents: ['codex'] };
+  await globalState.update('harness.prefs', saved);
+  await workspaceState.update('harness.sidebarPrefs', saved);
+  const { sidebar, dispose } = startHost({ globalState, workspaceState,
+    settings: { 'harness.extraAgents': [{ id: 'qwen', type: 'opencode', label: 'Qwen', enabled: false }] } });
+  t.after(dispose);
+  assert.equal((await snapshot(sidebar)).prefs.reviewer, 'qwen');
+  mock.commands.get('harness.newTab')!();
+  const fresh = (await snapshot(mock.panels.at(-1)!.webview)).prefs;
+  assert.deepEqual(fresh.roles, { moderator: 'claude' });
+  assert.equal(fresh.reviewer, undefined);
+  assert.deepEqual(fresh.agents, ['codex']);
 });
