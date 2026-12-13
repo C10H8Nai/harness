@@ -1,4 +1,4 @@
-import type { AgentId, AgentLimits, ChatMessage, LimitWindow, Part } from '../core/types';
+import type { AgentId, AgentLimits, ChatMessage, Followup, LimitWindow, Part, QueuedView } from '../core/types';
 import { formatReset, t } from '../i18n';
 
 export { formatDuration, formatTokens } from '../i18n';
@@ -143,5 +143,27 @@ export function messageRows(messages: readonly ChatMessage[]): MessageRow[] {
     const continuations = after.get(index);
     if (continuations) rows.push(...continuations);
   });
+  return rows;
+}
+
+type PendingGuide = { kind: 'guide'; id: string; text: string; copies: Followup[]; locked: boolean; unconfirmed: boolean };
+export type PendingRow = PendingGuide | (QueuedView & { kind: 'queue' | 'handoff' });
+
+/** The host keeps only unread copies, even when the first reader already put the message in the chat. */
+export function pendingRows(followups: Followup[] | undefined, queue: QueuedView[]): PendingRow[] {
+  const guides = new Map<string, PendingGuide>();
+  for (const f of followups ?? []) {
+    if (f.back) continue;
+    let row = guides.get(f.id);
+    if (!row) {
+      row = { kind: 'guide', id: f.id, text: f.text, copies: [], locked: false, unconfirmed: false };
+      guides.set(f.id, row);
+    }
+    row.copies.push(f);
+    row.locked ||= !!f.steering;
+    row.unconfirmed ||= !!f.unconfirmed;
+  }
+  const rows: PendingRow[] = [...guides.values()];
+  for (const item of queue) rows.push({ ...item, kind: item.handoff ? 'handoff' : 'queue' });
   return rows;
 }

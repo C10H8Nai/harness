@@ -57,8 +57,10 @@ test('tabs: move the live sidebar with its draft, independently queue, run, stop
   assert.ok(args()[0].includes('bypassPermissions'));
   assert.ok(args()[1].includes('dontAsk'));
   await a.webview.send({ type: 'send', text: '@claude queued for A', prefs: full });
-  assert.deepEqual((await snapshot(a.webview)).queue.map(({ id, ...q }) => q), [{ text: '@claude queued for A' }], 'a plain send waits at the end, with no recipients of its own');
+  assert.deepEqual((await snapshot(a.webview)).queue.map(({ id, ...q }) => q), [{ text: '@claude queued for A', recipients: ['claude'] }], 'show explicit mentions without dispatching the queued message');
   assert.deepEqual((await snapshot(b.webview)).queue, []);
+  await b.webview.send({ type: 'send', text: '@all queued for B', prefs: PREFS });
+  assert.equal((await snapshot(b.webview)).queue[0]?.recipients, 'all', 'show a team mention while it is waiting');
   await b.webview.send({ type: 'stop' });
   await second;
   assert.equal((await snapshot(b.webview)).running, false);

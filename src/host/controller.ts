@@ -489,7 +489,11 @@ export class Controller implements vscode.Disposable {
         models: this.modelChoices(id),
       })),
       running: session.orch.running,
-      queue: session.queue.filter((q) => desktop || !q.handoff).map((q) => ({ id: q.id, text: q.text, ...(q.handoff && { handoff: true }) })),
+      queue: session.queue.filter((q) => desktop || !q.handoff).map((q) => ({
+        id: q.id, text: q.text,
+        ...(desktop && q.recipients && { recipients: q.recipients }),
+        ...(q.handoff && { handoff: true }),
+      })),
       prefs: session.prefs,
       workspace: vscode.workspace.workspaceFolders?.[0]?.name,
       trusted: vscode.workspace.isTrusted,

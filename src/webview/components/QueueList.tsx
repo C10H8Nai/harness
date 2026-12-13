@@ -1,34 +1,99 @@
-import type { QueuedView } from '../../core/types';
+import { useEffect, useState } from 'react';
+import { AGENT_LABELS, type AgentId, type Followup, type QueuedView } from '../../core/types';
 import { t } from '../../i18n';
+import { pendingRows, type PendingRow } from '../util';
+import { post } from '../vscode';
 
-interface Props {
-  queue: QueuedView[];
-  onPromote: (id: string) => void;
-  onRemove: (id: string) => void;
+const VISIBLE = 3;
+
+function status(copy: Followup, short = false) {
+  const c = t().composer;
+  if (copy.unconfirmed) return short ? c.pendingUnknown : c.unconfirmed;
+  if (copy.steering) return short ? c.pendingStep : c.readAfterStep;
+  if (copy.agent) return short ? c.pendingTurn : c.readAfterTurn;
+  return short ? c.pendingRouting : c.aheadRouting;
 }
 
-/** Messages waiting for this chat to be free. Those sent ahead never wait here: they hang under the work (P01S04 D6). */
-export function QueueList({ queue, onPromote, onRemove }: Props) {
-  if (queue.length === 0) return null;
+function Recipient({ id, dotOnly }: { id: AgentId; dotOnly?: boolean }) {
+  return <b className={`pending-recipient agent-${id}`} data-agent={id}>{!dotOnly && AGENT_LABELS[id]}</b>;
+}
 
+function Item({ row }: { row: PendingRow }) {
+  const [expanded, setExpanded] = useState(false);
   const c = t().composer;
+  const guide = row.kind === 'guide' ? row : undefined;
+  const handoff = row.kind === 'handoff';
+  const label = guide ? c.followup : handoff ? c.pendingHandoff : c.pendingQueue;
+  const recipients = row.kind === 'guide' ? row.copies.flatMap((copy) => copy.agent ?? []) : row.recipients;
+  // A mixed row must not hide an uncertain delivery behind an ordinary wait.
+  const urgent = guide?.copies.find((copy) => copy.unconfirmed) ?? guide?.copies.find((copy) => copy.steering) ?? guide?.copies[0];
+  const names = recipients === 'all' ? c.mentionAll : recipients?.map((id) => AGENT_LABELS[id]).join(', ');
+  const title = [label, !handoff && names, urgent && status(urgent), row.text].filter(Boolean).join(' · ');
 
   return (
-    <div className="queue">
-      {queue.map((item) => (
-        <div key={item.id} className={item.handoff ? 'queue-item handoff' : 'queue-item'} title={item.text}>
-          <i className="codicon codicon-clock" />
-          <span>{item.text}</span>
-          {!item.handoff && (
-            <button className="icon-button subtle" title={c.queuedAhead} onClick={() => onPromote(item.id)}>
-              <i className="codicon codicon-arrow-up" />
-            </button>
+    <div className={guide ? 'followup' : handoff ? 'queue-item handoff' : 'queue-item'}>
+      <div className="pending-line">
+        <button className="pending-summary" aria-expanded={expanded} title={title} onClick={() => setExpanded(!expanded)}>
+          <strong>{label}</strong>
+          {recipients === 'all' ? <b>{names}</b> : !!recipients?.length && (
+            <b className="pending-names">{recipients.map((id) => <Recipient key={id} id={id} dotOnly={handoff} />)}</b>
           )}
-          <button className="icon-button subtle" title={item.handoff ? c.cancelHandoff : c.unqueue} onClick={() => onRemove(item.id)}>
-            <i className="codicon codicon-close" />
+          <span className={guide ? 'followup-text' : undefined}>{row.text}</span>
+          {urgent && <>
+            <small className="followup-status">{status(urgent)}</small>
+            <small className="pending-short">{status(urgent, true)}</small>
+          </>}
+        </button>
+        {guide ? (
+          <button className="followup-retract" title={guide.unconfirmed ? c.retractUnconfirmed : c.retractTitle}
+            disabled={guide.locked} onClick={() => post({ type: 'retract', id: row.id })}>
+            {c.retract}
           </button>
+        ) : (
+          <>
+            {!handoff && (
+              <button className="icon-button subtle" title={c.queuedAhead} onClick={() => post({ type: 'sendQueued', id: row.id })}>
+                <i className="codicon codicon-arrow-up" />
+              </button>
+            )}
+            <button className="icon-button subtle" title={handoff ? c.cancelHandoff : c.unqueue} onClick={() => post({ type: 'unqueue', id: row.id })}>
+              <i className="codicon codicon-close" />
+            </button>
+          </>
+        )}
+      </div>
+      {expanded && (
+        <div className="pending-detail">
+          {guide ? guide.copies.map((copy) => (
+            <div key={copy.agent ?? 'routing'}>{copy.agent && <Recipient id={copy.agent} />} {status(copy)}</div>
+          )) : !handoff && <div>{names}</div>}
+          <div>{row.text}</div>
         </div>
-      ))}
+      )}
+    </div>
+  );
+}
+
+/** One view of two independent delivery paths. The host still owns the queue and all take-back rules. */
+export function QueueList({ queue, followups }: { queue: QueuedView[]; followups?: Followup[] }) {
+  const [showAll, setShowAll] = useState(false);
+  const rows = pendingRows(followups, queue);
+  const extra = rows.length - VISIBLE;
+  useEffect(() => {
+    if (extra <= 0) setShowAll(false);
+  }, [extra]);
+  if (!rows.length) return null;
+  const c = t().composer;
+  return (
+    <div className="queue">
+      <div className="pending-list">
+        {(showAll ? rows : rows.slice(0, VISIBLE)).map((row) => <Item key={row.id} row={row} />)}
+      </div>
+      {extra > 0 && (
+        <button className="pending-more" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
+          {showAll ? c.pendingLess : c.pendingMore(extra)}
+        </button>
+      )}
     </div>
   );
 }

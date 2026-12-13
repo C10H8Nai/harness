@@ -7,7 +7,7 @@ import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
 import { Composer, type ComposerHandle } from './components/Composer';
 import { EmptyState } from './components/EmptyState';
-import { FollowupCard } from './components/FollowupCard';
+import { QueueList } from './components/QueueList';
 import { Header } from './components/Header';
 import { MessageView, RoundHeader } from './components/MessageView';
 import { StopChoice, type StopChoosing } from './components/StopChoice';
@@ -87,6 +87,7 @@ export function App() {
       if (stick.current) el.scrollTop = el.scrollHeight;
     });
     ro.observe(inner);
+    ro.observe(el); // Expanding the pending list also changes the available chat height.
     return () => ro.disconnect();
   }, [!!state]);
 
@@ -123,8 +124,6 @@ export function App() {
   // Module-level strings read the locale at render time, so set it before anything renders.
   setLocale(state.locale);
   const { messages } = state.conversation;
-  // Those taken back only wait for the input to take their text.
-  const followups = (state.conversation.followups ?? []).filter((f) => !f.back);
   // The chat's members as picked here, before the host's next state confirms them.
   const agents = withMembers(state.agents, prefs);
   const canReview = agents.filter(usable).length >= 2;
@@ -152,26 +151,18 @@ export function App() {
                 <div key={key} id={`msg-${key}`}>
                   {startsRound && <RoundHeader kind={m.kind!} agents={roundAgents} />}
                   {view(m, piece)}
-                  {piece?.last !== false && followups
-                    .filter((f) => f.work === m.id)
-                    .map((f) => (
-                      <FollowupCard key={`${f.id}:${f.agent}`} followup={f} locked={followups.some((g) => g.id === f.id && g.steering)} />
-                    ))}
                 </div>
               );
             })
           )}
-          {followups
-            .filter((f) => !f.agent)
-            .map((f) => (
-              <FollowupCard key={f.id} followup={f} />
-            ))}
         </div>
       </div>
       {!atBottom && messages.length > 0 && (
-        <button className="scroll-down" onClick={scrollDown} title={t().scrollDown}>
-          <i className="codicon codicon-arrow-down" />
-        </button>
+        <div className="scroll-anchor">
+          <button className="scroll-down" onClick={scrollDown} title={t().scrollDown}>
+            <i className="codicon codicon-arrow-down" />
+          </button>
+        </div>
       )}
       {state.queue.length > 0 && waitingForUser(state.conversation) && (
         <div className="question-queued" role="status">{t().question.queued}</div>
@@ -183,7 +174,7 @@ export function App() {
           onPrefs={updatePrefs}
           agents={agents}
           running={state.running}
-          queue={state.queue}
+          pending={<QueueList key={conversationId} queue={state.queue} followups={state.conversation.followups} />}
           chatMissing={state.chatMissing}
           incomingDraft={state.incomingDraft}
           returned={state.returned}

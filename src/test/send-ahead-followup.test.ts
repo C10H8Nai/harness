@@ -1,5 +1,4 @@
-// Messages sent ahead to a busy member (P01S04C04, D6 and D7): they hang under that member's work instead of waiting in
-// the queue, are read right after it, and can be taken back to the input until then.
+// Messages sent ahead target busy members independently of the ordinary queue.
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,8 +6,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { prompts } from '../core/prompts';
 import { appendDraft } from '../core/restore';
-import { messageText, type AgentId, type Conversation } from '../core/types';
-import { messageRows, runPieces } from '../webview/util';
+import { messageText, type AgentId, type Conversation, type Followup } from '../core/types';
+import { messageRows, pendingRows, runPieces } from '../webview/util';
 import type { ChatSession } from '../host/session';
 import { until } from './session-host';
 import { PREFS, send, team, texts, tick } from './stand-in-team';
@@ -18,7 +17,7 @@ process.env.CODEX_HOME = mkdtempSync(join(tmpdir(), 'harness-followup-'));
 /** The CEO's message as the agent got it, without the chat transcript before it. */
 const task = (prompt: string) => prompt.split('---').at(-1)!;
 const users = (s: ChatSession) => s.orch.conversation.messages.filter((m) => m.role === 'user').map(messageText);
-/** What hangs under the work (or waits for the router), without the texts already taken back. */
+/** What waits for a member (or waits for the router), without the texts already taken back. */
 const hanging = (s: ChatSession) => (s.orch.conversation.followups ?? []).filter((f) => !f.back).map((f) => [f.text, f.agent]);
 const workOf = (s: ChatSession, agent: AgentId) => s.orch.conversation.messages.find((m) => m.agent === agent && m.status === 'streaming')!;
 
@@ -660,4 +659,33 @@ test('guide fix: a steer stays after intervening side answers and each run conti
   const empty = row('empty', 'agent');
   empty.splits = [{ at: 0, message: 'u' }, { at: 0, message: 'v' }];
   assert.deepEqual(messageRows([empty, ...chat.slice(2)]).map((r) => r.message.id), ['q', 's', 'u', 'v', 'empty']);
+});
+
+test('pending rows: one entry per message until its last reader, with a shared lock and delivery warning', () => {
+  const first: Followup = { id: '1', text: 'look here', createdAt: 1, agent: 'gemini', work: 'g' };
+  const writing: Followup = { ...first, agent: 'claude', work: 'c', steering: true };
+  const unknown: Followup = { ...first, agent: 'codex', work: 'x', unconfirmed: true };
+  const next: Followup = { ...first, id: '2', createdAt: 2 };
+  const rows = pendingRows([first, writing, unknown, next, { ...first, id: '3', back: true }], []);
+  assert.deepEqual(rows.map((row) => row.id), ['1', '2']);
+  assert.deepEqual(rows[0], { kind: 'guide', id: '1', text: first.text, copies: [first, writing, unknown], locked: true, unconfirmed: true });
+
+  // The first reader has put the text in the chat. Others still need their own pending status.
+  const remaining = [{ ...first, posted: 'user' }, { ...unknown, posted: 'user' }];
+  assert.deepEqual(pendingRows(remaining, []), [
+    { kind: 'guide', id: '1', text: first.text, copies: remaining, locked: false, unconfirmed: true },
+  ]);
+  assert.deepEqual(pendingRows([{ ...first, back: true }], []), []);
+});
+
+test('pending rows: routing and guides precede the queue, preserving order, identity and handoff actions', () => {
+  const routing: Followup = { id: 'a', text: 'check', createdAt: 1 };
+  const guide: Followup = { id: 'b', text: 'check', createdAt: 2, agent: 'codex', steering: true };
+  const queue = [{ id: 'c', text: 'wait', recipients: ['claude' as const] }, { id: 'd', text: 'wait' }, { id: 'e', text: 'review', handoff: true }];
+  assert.deepEqual(pendingRows([routing, guide], queue), [
+    { kind: 'guide', id: 'a', text: 'check', copies: [routing], locked: false, unconfirmed: false },
+    { kind: 'guide', id: 'b', text: 'check', copies: [guide], locked: true, unconfirmed: false },
+    { ...queue[0], kind: 'queue' }, { ...queue[1], kind: 'queue' }, { ...queue[2], kind: 'handoff' },
+  ]);
+  assert.deepEqual(pendingRows(undefined, queue).map((row) => row.id), ['c', 'd', 'e']);
 });

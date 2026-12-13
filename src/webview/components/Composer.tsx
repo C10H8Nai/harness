@@ -1,12 +1,11 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { usable } from '../../core/members';
 import { acceptDraft, appendDraft, chatMissingNote } from '../../core/restore';
-import type { AgentView, Autonomy, Mode, Prefs, Profile, QueuedView } from '../../core/types';
+import type { AgentView, Autonomy, Mode, Prefs, Profile } from '../../core/types';
 import { t } from '../../i18n';
 import { AGENT_SHORT, cx } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
 import { MembersPicker } from './MembersPicker';
-import { QueueList } from './QueueList';
 
 export interface ComposerHandle {
   takeDraft(): string;
@@ -18,7 +17,7 @@ interface Props {
   onPrefs: (p: Prefs) => void;
   agents: AgentView[];
   running: boolean;
-  queue: QueuedView[];
+  pending: ReactNode;
   /** Restored after a reload without its chat: the draft was written for a chat that is gone. */
   chatMissing?: boolean;
   incomingDraft?: string;
@@ -45,7 +44,7 @@ const MODES: { id: Mode; icon: string }[] = [
 const PROFILES: Profile[] = ['eco', 'balanced', 'max'];
 const AUTONOMY: Autonomy[] = ['readonly', 'auto', 'full'];
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue, chatMissing, incomingDraft, returned, onStop, above }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, pending, chatMissing, incomingDraft, returned, onStop, above }, ref) {
   const stop = onStop ?? (() => post({ type: 'stop' }));
   const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
   // The missing-chat note travels with the draft in the view's state (read before the first render, like the draft).
@@ -205,11 +204,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   return (
     <div className="composer">
       <div className="bar-inner">
-      <QueueList
-        queue={queue}
-        onPromote={(id) => post({ type: 'sendQueued', id })}
-        onRemove={(id) => post({ type: 'unqueue', id })}
-      />
+      {pending}
       {above}
 
       {note && (

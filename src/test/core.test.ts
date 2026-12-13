@@ -2451,6 +2451,7 @@ test('P01S15C03: an explicit handoff waits for the woken work to exit', async ()
   await run;
   assert.equal(calls.length, 2);
   assert.ok(session.queue[0]?.handoff);
+  assert.deepEqual(session.queue[0].recipients, ['codex']);
   calls[1].finish();
   await eventually(() => calls.length === 3, 'handoff after the answer');
   assert.equal(calls[2].agent, 'codex');

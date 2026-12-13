@@ -66,7 +66,7 @@ export interface OrchestratorDeps {
   maxIterations: () => number;
   /** The CEO queued a message: autopilot yields to it at the next iteration boundary. */
   hasQueued: () => boolean;
-  enqueueHandoff?: (label: string, run: (current: Prefs) => Promise<void>) => void;
+  enqueueHandoff?: (label: string, recipient: AgentId, run: (current: Prefs) => Promise<void>) => void;
   fromPhone?: () => boolean;
   currentPrefs?: () => Prefs;
   /** How many rounds in a row agents may hand the turn to each other by @mention (0 — never). */
@@ -471,7 +471,7 @@ export class Orchestrator {
   }
 
   /**
-   * Hangs a message sent ahead (at `createdAt`) under the run `agent` is busy with (D6), to be read right after that
+   * Binds a message sent ahead (at `createdAt`) to the run `agent` is busy with (D6), to be read right after that
    * run, with its session and permissions. False when the agent isn't running anything in this chat.
    */
   hang(id: string, text: string, agent: AgentId, createdAt: number): boolean {
@@ -499,7 +499,7 @@ export class Orchestrator {
 
   /**
    * Try this run's inbox. Only a definite miss or a run with no inbox should read the copy after the turn.
-   * Keep uncertain delivery visible on the original work until the user takes it back.
+   * Keep uncertain delivery in the pending list until the user takes it back.
    */
   async steer(id: string, agent: AgentId): Promise<SteerResult | 'unsupported'> {
     const conv = this.conversation;
@@ -1078,7 +1078,7 @@ export class Orchestrator {
         if (enqueue && !this.deps.fromPhone?.() && (this.deps.hasQueued() || this.holding || [...asks.keys()].some((id) => this.sideRuns.has(id)))) {
           for (const [agent, from] of asks) {
             const label = notices.calledBy(AGENT_LABELS[agent], senders(from));
-            enqueue(label, async (current) => {
+            enqueue(label, agent, async (current) => {
               try {
                 if (!this.deps.available().includes(agent) || this.exhausted(agent)) return this.notice(notices.noHandoff(label), anchor);
                 // Neither a later permission change nor an earlier full-access task can escalate the queued request.
@@ -1345,7 +1345,7 @@ export class Orchestrator {
   }
 
   /**
-   * What hangs under the run of a member who ran out of quota can't be read: the message goes back to the input whole
+   * A member who ran out of quota can't read its pending copies: the message goes back to the input whole
    * (D7 b). Not one with a copy being written into another member's turn (P01S04C03), which can't be taken back: it
    * stays in the chat for the others, and this member is named under it as sitting it out.
    */
@@ -1636,7 +1636,7 @@ export function teamBrief(agent: AgentId, cwd: string): string {
   return prompts().teamBrief(AGENT_LABELS[agent], others, cwd);
 }
 
-/** Removes the follow-ups hanging under this run from the chat and returns them, in the order sent. */
+/** Removes the follow-ups for this run from the chat and returns them, in the order sent. */
 function takeFollowups(conv: Conversation, work: string): Followup[] {
   const mine = (conv.followups ?? []).filter((f) => f.work === work && !f.unconfirmed);
   if (mine.length) {

@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type * as vscode from 'vscode';
 import { chatMembers, withValidMembers } from '../core/members';
-import { newConversation, Orchestrator, type OrchestratorDeps } from '../core/orchestrator';
-import type { AgentId, Conversation, Prefs } from '../core/types';
+import { newConversation, Orchestrator, parseMentions, type OrchestratorDeps } from '../core/orchestrator';
+import type { AgentId, Conversation, Prefs, QueuedView } from '../core/types';
 import type { ToHost, ToWebview } from '../protocol';
 import type { ConversationStore } from './store';
 
@@ -10,7 +10,7 @@ type RunRequest = Extract<ToHost, { type: 'send' | 'stop' | 'review' | 'fix' | '
 export type SharedDeps = Omit<OrchestratorDeps, 'onChange' | 'onRunStart' | 'onSettled' | 'hasQueued'>;
 type SendRequest = Extract<RunRequest, { type: 'send' }>;
 /** A queued message, with an ID of its own for the view to act on. Those sent ahead never wait here (P01S04 D6). */
-type Queued = SendRequest & { id: string; handoff?: (current: Prefs) => Promise<void>; phone?: boolean };
+type Queued = SendRequest & { id: string; recipients?: QueuedView['recipients']; handoff?: (current: Prefs) => Promise<void>; phone?: boolean };
 
 export class ChatSession {
   readonly orch: Orchestrator;
@@ -50,8 +50,8 @@ export class ChatSession {
       fromPhone: () => this.fromPhone,
       currentPrefs: () => this.prefs,
       hasQueued: () => this.queue.some((item) => !item.handoff),
-      enqueueHandoff: (text, handoff) => {
-        this.queue.push({ type: 'send', id: randomUUID(), text, prefs: this.prefs, handoff });
+      enqueueHandoff: (text, recipient, handoff) => {
+        this.queue.push({ type: 'send', id: randomUUID(), text, prefs: this.prefs, recipients: [recipient], handoff });
         this.changed();
       },
       // The text waits in the chat until the view has it: saved now, a reload before that still finds it.
@@ -78,7 +78,10 @@ export class ChatSession {
         if (this.orch.running && m.priority) return this.sendAhead(m.text, m.prefs);
         if (this.orch.running) {
           const first = this.queue.findIndex((item) => item.handoff);
-          this.queue.splice(first < 0 ? this.queue.length : first, 0, { ...m, id: randomUUID(), ...(phone && { phone }) });
+          // Resolve display labels once, not on every streaming update.
+          const { agents, all } = parseMentions(m.text);
+          const recipients = all ? 'all' : agents.length ? agents : undefined;
+          this.queue.splice(first < 0 ? this.queue.length : first, 0, { ...m, id: randomUUID(), recipients, ...(phone && { phone }) });
           return this.changed();
         }
         return this.orch.send(m.text, m.prefs);
@@ -143,7 +146,7 @@ export class ChatSession {
 
   /**
    * "Send ahead" while this chat is busy (P01S04): idle recipients answer at once, read-only, next to the running work;
-   * a busy one gets the message hanging under its run and reads it right after (D6). Several or everyone: each one
+   * a busy one gets a copy tied to its active run (D6). Several or everyone: each one
    * that way (D7 a). Nothing waits in the queue, and other chats are untouched.
    */
   private async sendAhead(text: string, prefs: Prefs): Promise<void> {
@@ -167,7 +170,7 @@ export class ChatSession {
         this.next();
         return this.changed();
       }
-      // Busy recipients get it under their work; the others answer aside, read-only, also when the work ended while the
+      // Busy recipients keep a pending copy. Others answer aside, read-only, even when the work ended while the
       // router was choosing: what was sent ahead keeps its rules.
       const idle = r.to.filter((agent) => !this.orch.hang(id, text, agent, sent));
       found(r.to.filter((agent) => !idle.includes(agent)));
