@@ -260,6 +260,7 @@ export const zhTW: Strings = {
       stopped: '提問已中斷。',
     },
     opencodeUnavailable: '這一輪無法使用 OpenCode 提問卡。',
+    localUnavailable: '本地提問無法接續原對話，未重送答案。',
     opencodeLost: 'OpenCode 提問連線已中斷，無法確認是否送達。沒有重送。',
     codexUnavailable: '這一輪無法使用 Codex 提問卡。',
     codexInvalid: 'Codex 提問格式有誤，請檢查題目代號、選項名稱與值。',
