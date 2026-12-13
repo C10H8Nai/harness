@@ -8,7 +8,7 @@ import { physical } from './historyLock';
 
 type IndexEntry = HistoryEntry;
 
-type PendingSave = { chat: Conversation; status: 'failed' | 'retrying' | 'retryFailed' };
+type PendingSave = { chat: Conversation; metadataOnly: boolean; status: 'failed' | 'retrying' | 'retryFailed' };
 
 const INDEX_KEY = 'harness.conversations';
 const LAST_KEY = 'harness.lastConversation';
@@ -25,6 +25,16 @@ export class ConversationStore {
 
   // A failed first write has no index entry. Keep the live chat reachable until saved or explicitly deleted.
   private readonly unsaved = new Map<string, PendingSave>();
+
+  // Opaque for the webview, scoped to this host and the workspace it was created for.
+  readonly project = randomUUID();
+  private readonly folder = vscode.workspace.workspaceFolders?.[0]?.uri.toString();
+
+  matches(project: string): boolean {
+    const first = vscode.workspace.workspaceFolders?.[0]?.uri;
+    return project === this.project && first?.toString() === this.folder &&
+      (!this.shared || (!!first && physical(first.fsPath) === this.shared.cwd));
+  }
 
   readonly shared?: SharedHistory;
   readonly ready: Promise<void>;
@@ -120,10 +130,26 @@ export class ConversationStore {
 
   /** For desktop history only. A successful save must never persist another chat's in-memory entry. */
   history(): (IndexEntry & { unsaved?: boolean })[] {
-    const entries = this.shared?.entries() ?? this.list();
+    const entries = this.shared?.entries() ?? this.index();
     if (!this.unsaved.size) return entries;
     const pending = [...this.unsaved.values()].map(({ chat }) => ({ ...this.entry(chat), unsaved: true }));
     return [...pending, ...entries.filter((e) => !this.unsaved.has(e.id))].sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  // Split the complete activity-ordered list before limiting each section.
+  page(pages: { pinned: number; recent: number; archived: number }) {
+    const pinned: IndexEntry[] = [], recent: IndexEntry[] = [], archived: IndexEntry[] = [];
+    for (const entry of this.history()) {
+      (entry.archived ? archived : entry.pinned ? pinned : recent).push(entry);
+    }
+    const a = pages.pinned * 100, b = pages.recent * 100, c = pages.archived * 100;
+    return {
+      historyProject: this.project,
+      history: [...pinned.slice(0, a), ...recent.slice(0, b), ...archived.slice(0, c)],
+      ...(pinned.length > a && { morePinned: true }),
+      ...(recent.length > b && { moreHistory: true }),
+      ...(archived.length > c && { moreArchived: true }),
+    };
   }
 
   async retry(conv: Conversation, last = true): Promise<void> {
@@ -131,7 +157,7 @@ export class ConversationStore {
     if (!pending || pending.status === 'retrying') return;
     pending.status = 'retrying';
     this.changed?.();
-    await this.save(conv, last);
+    await this.save(conv, last && !pending.metadataOnly, pending.metadataOnly ? 'live' : undefined);
     if (this.unsaved.get(conv.id) === pending) {
       pending.status = 'retryFailed';
       this.changed?.();
@@ -149,6 +175,10 @@ export class ConversationStore {
   }
 
   list(): IndexEntry[] {
+    return this.index().map(({ pinned, archived, ...entry }) => entry);
+  }
+
+  private index(): IndexEntry[] {
     return this.context.workspaceState.get<IndexEntry[]>(INDEX_KEY, []);
   }
 
@@ -178,8 +208,10 @@ export class ConversationStore {
    * `last`: also make it the chat the window reopens with; off for a chat the CEO has already left.
    * A chat with no messages is kept only once the user has named it: its tab comes back with that name.
    */
-  save(conv: Conversation, last = true): Promise<void> {
+  save(conv: Conversation, last = true, edit?: 'live' | 'detached'): Promise<void> {
     if ((!conv.messages.length && !summary(conv).name) || this.removed.has(conv.id)) return this.writes;
+    // A failed chat save still needs its index update, even when the next edit only changes a flag.
+    const metadataOnly = !!edit && this.unsaved.get(conv.id)?.metadataOnly !== false;
     const publish = this.shared?.prepare(conv);
     if (this.shared && !publish) return this.writes;
     const json = publish ? '' : JSON.stringify(conv);
@@ -202,23 +234,35 @@ export class ConversationStore {
         }
       }
       // This workspace's own index still bounds what its phone can see.
-      const entries = this.list().filter((e) => e.id !== entry.id);
-      entries.unshift(entry);
-      entries.sort((a, b) => b.updatedAt - a.updatedAt);
+      const entries = this.index().slice();
+      const position = entries.findIndex(e => e.id === entry.id);
+      // Organizing an imported chat must not grant the phone access or move ties in its list.
+      if (metadataOnly && position !== -1) {
+        if (this.shared && entries[position].name === entry.name) return;
+        entries[position] = this.shared ? { ...entries[position], name: entry.name } : entry;
+      } else {
+        if (metadataOnly && this.shared) return;
+        if (position !== -1) entries.splice(position, 1);
+        entries.unshift(entry);
+        entries.sort((a, b) => b.updatedAt - a.updatedAt);
+      }
       await this.context.workspaceState.update(INDEX_KEY, entries);
       if (last) await this.context.workspaceState.update(LAST_KEY, entry.id);
     }).then(
       () => {
         if (this.unsaved.delete(entry.id)) this.changed?.();
       },
-      () => {
+      error => {
         if (this.removed.has(entry.id)) return;
         const pending = this.unsaved.get(entry.id);
+        // No tab can retry an unopened row. Keeping that snapshot would hide future writes from other windows.
+        if (edit === 'detached' && !pending) throw error;
         if (pending) {
           pending.chat = conv;
+          pending.metadataOnly &&= metadataOnly;
           return;
         }
-        this.unsaved.set(entry.id, { chat: conv, status: 'failed' });
+        this.unsaved.set(entry.id, { chat: conv, metadataOnly, status: 'failed' });
         this.changed?.();
       },
     );
@@ -243,12 +287,17 @@ export class ConversationStore {
       this.unsaved.delete(id);
       await this.context.workspaceState.update(
         INDEX_KEY,
-        this.list().filter((e) => e.id !== id),
+        this.index().filter((e) => e.id !== id),
       );
     });
   }
 
   private async delete(id: string): Promise<void> {
-    await vscode.workspace.fs.delete(vscode.Uri.joinPath(this.dir, `${id}.json`)).then(undefined, () => {});
+    try {
+      await vscode.workspace.fs.delete(vscode.Uri.joinPath(this.dir, `${id}.json`));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!this.unsaved.has(id) || (code !== 'FileNotFound' && code !== 'ENOENT')) throw error;
+    }
   }
 }

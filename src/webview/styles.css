@@ -445,17 +445,66 @@ textarea:focus-visible {
 
 .history-time {
   flex: none;
+  max-width: 48%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   color: var(--muted);
   font-size: 11px;
 }
 
-.history-item .icon-button {
-  visibility: hidden;
+.history-item .history-actions {
+  flex: none;
   margin-right: 4px;
+  color: var(--muted);
 }
 
-.history-item:hover .icon-button {
-  visibility: visible;
+.history-label {
+  padding: 6px 8px 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.history-popup {
+  position: fixed;
+  z-index: 21;
+  width: min(210px, calc(100vw - 12px));
+  max-height: calc(100vh - 12px);
+  overflow-y: auto;
+  padding: 4px;
+  background: var(--vscode-menu-background, var(--vscode-editorWidget-background));
+  color: var(--vscode-menu-foreground, var(--fg));
+  border: 1px solid var(--vscode-menu-border, var(--border));
+  box-shadow: 0 6px 18px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.35));
+  border-radius: 6px;
+}
+
+.history-popup button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 5px 8px;
+  border-radius: 4px;
+}
+
+.history-popup button:enabled:is(:hover, :focus-visible) {
+  background: var(--vscode-menu-selectionBackground, var(--vscode-list-activeSelectionBackground));
+  color: var(--vscode-menu-selectionForeground, var(--vscode-list-activeSelectionForeground));
+}
+
+.history-popup hr {
+  border: none;
+  border-top: 1px solid var(--vscode-menu-separatorBackground, var(--border));
+  margin: 4px;
+}
+
+.history-reason {
+  padding: 4px 8px;
+  overflow-wrap: anywhere;
 }
 
 .history-empty {

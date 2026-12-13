@@ -25,8 +25,8 @@ export type ToHost =
   | { type: 'prefs'; prefs: Prefs; picked?: PreferencePick }
   | { type: 'newChat' }
   | { type: 'openChat'; id: string }
-  | { type: 'deleteChat'; id: string }
-  | { type: 'moreHistory' }
+  | { type: 'historyAction'; id: string; project: string; action: 'rename' | 'pin' | 'unpin' | 'archive' | 'unarchive' | 'delete' }
+  | { type: 'moreHistory'; section?: 'pinned' | 'archived' }
   | { type: 'retrySave'; id: string }
   | { type: 'review'; id: string; reviewer?: AgentId }
   | { type: 'fix'; id: string }

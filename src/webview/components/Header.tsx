@@ -4,6 +4,7 @@ import { chatName, type AgentId, type AgentLimits, type AgentView, type ContextU
 import { formatReset, t } from '../../i18n';
 import { contextText, cx, limitLevel, limitsTooltip, liveWindow, relativeTime } from '../util';
 import { post } from '../vscode';
+import { HistoryMenu } from './HistoryMenu';
 import { geminiCard } from '../geminiCard';
 import { EffortSlider } from './EffortSlider';
 import { AvatarFace, LooksDialog } from './Looks';
@@ -49,7 +50,7 @@ export function Header({ state, prefs, onPrefs }: Props) {
   const closeLooks = useCallback(() => setLooksOpen(false), []);
   // One capsule's panel at a time: opening another closes it.
   const [panel, setPanel] = useState<AgentId>();
-  const { conversation, history } = state;
+  const { conversation } = state;
   const s = t();
 
   return (
@@ -98,9 +99,8 @@ export function Header({ state, prefs, onPrefs }: Props) {
 
       {historyOpen && (
         <HistoryMenu
-          items={history}
-          more={state.moreHistory}
-          currentId={conversation.id}
+          state={state}
+          status={h => h.unsaved ? s.save.failed : h.running ? s.host.tabStatus.running : relativeTime(h.updatedAt)}
           onClose={() => setHistoryOpen(false)}
         />
       )}
@@ -337,59 +337,5 @@ function Meter({ label, w }: { label: string; w?: LimitWindow | null }) {
         {w === null ? '∞' : left !== undefined ? `${left}%` : '—'}
       </span>
     </span>
-  );
-}
-
-function HistoryMenu({ items, more, currentId, onClose }: { items: ViewState['history']; more?: boolean; currentId: string; onClose: () => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node) && !(e.target as HTMLElement).closest('.title-button')) onClose();
-    };
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [onClose]);
-
-  const s = t();
-  return (
-    <div className="history-menu" ref={ref}>
-      <button
-        className="history-item new"
-        onClick={() => {
-          post({ type: 'newChat' });
-          onClose();
-        }}
-      >
-        <i className="codicon codicon-add" /> {s.newChat}
-      </button>
-      {items.length === 0 && <div className="history-empty">{s.header.historyEmpty}</div>}
-      {items.map((h) => (
-        <div key={h.id} className={cx('history-item', h.id === currentId && 'current')}>
-          <button
-            className="history-open" disabled={h.blocked === 'broken'}
-            onClick={() => {
-              post({ type: 'openChat', id: h.id });
-              onClose();
-            }}
-          >
-            <span className="history-title">{h.name || h.title}</span>
-            <span className="history-time">{h.blocked ? s.host.shared[h.blocked] : h.unsaved ? s.save.failed : h.running ? s.host.tabStatus.running : relativeTime(h.updatedAt)}</span>
-          </button>
-          <button className="icon-button subtle" title={s.header.delete} disabled={!!h.blocked} onClick={() => post({ type: 'deleteChat', id: h.id })}>
-            <i className="codicon codicon-trash" />
-          </button>
-        </div>
-      ))}
-      {more && (
-        <button className="history-item new history-more" onClick={() => post({ type: 'moreHistory' })}>
-          {s.header.moreHistory}
-        </button>
-      )}
-    </div>
   );
 }

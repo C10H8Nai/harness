@@ -530,6 +530,8 @@ export function waitingForUser(conv: Pick<Conversation, 'messages'>): boolean {
 }
 
 export interface Conversation {
+  pinned?: boolean;
+  archived?: boolean;
   id: string;
   /** From the first message, set by the orchestrator. */
   title: string;
@@ -617,8 +619,11 @@ export interface ViewState {
   conversation: Conversation;
   /** `name` and `blank`: see the store's index (P01S01C04). */
   saveStatus?: 'failed' | 'retrying' | 'retryFailed';
+  historyProject?: string;
   moreHistory?: boolean;
-  history: { id: string; blocked?: 'busy' | 'conflict' | 'broken' | 'removed'; title: string; updatedAt: number; name?: string; blank?: true; unsaved?: boolean; running?: boolean }[];
+  morePinned?: boolean;
+  moreArchived?: boolean;
+  history: { id: string; blocked?: 'busy' | 'conflict' | 'broken' | 'removed'; title: string; pinned?: boolean; archived?: boolean; updatedAt: number; name?: string; blank?: true; unsaved?: boolean; running?: boolean }[];
   agents: AgentView[];
   running: boolean;
   /** Messages the CEO sent while the team was busy, in the order they will run. */

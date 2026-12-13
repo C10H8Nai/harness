@@ -45,6 +45,7 @@ import { quickInputUi, runAddMember, saveCliAgent, savedPaths, saveMember, type 
 import { BRIDGE_BRANDS, bridgeDraft, descriptorDir, guideUri, onboardingText } from './cliBridges';
 import type { Conversation } from '../core/types';
 import { ConversationStore } from './store';
+import { manageHistory } from './historyActions';
 import { renderHtml } from './html';
 import { TelegramService } from './telegram/service';
 
@@ -883,6 +884,16 @@ export class Controller implements vscode.Disposable {
 
   private async handle(session: ChatSession, m: ToHost, phone = false): Promise<void> {
     if (m.type === 'syncHistory') return this.store.refresh();
+    if (m.type === 'historyAction') {
+      if (phone) return;
+      await manageHistory(this.store, m, {
+        current: () => this.owner(m.id)?.orch.conversation,
+        replace: chat => this.replaceSnapshot(this.owner(m.id)!, chat),
+        deleted: () => this.owner(m.id)?.load(),
+        closed: () => !!this.closing,
+      });
+      return this.scheduleEmit();
+    }
     const shared = this.store.shared;
     if (!shared) return this.dispatch(session, m, phone);
     await this.store.ready;
@@ -982,7 +993,7 @@ export class Controller implements vscode.Disposable {
       }
       case 'prefs': return session.setPrefs(m.prefs, m.picked);
       case 'moreHistory':
-        session.historyPages++;
+        session.historyPages[m.section === 'pinned' || m.section === 'archived' ? m.section : 'recent']++;
         return this.scheduleEmit();
       case 'retrySave':
         if (m.id === session.orch.conversation.id) return this.store.retry(session.orch.conversation, session.kind === 'sidebar');
@@ -991,12 +1002,6 @@ export class Controller implements vscode.Disposable {
         if (phone) return session.load();
         return this.newChat(session);
       case 'openChat': return this.openChat(session, m.id, phone);
-      case 'deleteChat': {
-        try { await this.store.remove(m.id); }
-        catch { return void vscode.window.showWarningMessage(t().host.shared.occupied); }
-        await this.owner(m.id)?.load();
-        return this.scheduleEmit();
-      }
       case 'resetQuota':
         this.clearExhausted(m.agent);
         return this.refreshLimits([m.agent], true);
@@ -1196,9 +1201,7 @@ export class Controller implements vscode.Disposable {
   }
 
   private viewState(session: ChatSession, desktop = false): ViewState {
-    const entries = desktop ? this.store.history() : this.store.list();
-    const limit = 100 * (desktop ? session.historyPages : 1);
-    const history = entries.slice(0, limit);
+    const page = desktop ? this.store.page(session.historyPages) : { history: this.store.list().slice(0, 100) };
     const busy = session.orch.busyAgents();
     const background = session.orch.backgroundRunning();
     const returned = this.store.blocked(session.orch.conversation) ? [] : session.orch.returned;
@@ -1211,8 +1214,8 @@ export class Controller implements vscode.Disposable {
       historyProblem: desktop && this.store.shared?.problem,
       externalHistory: !desktop && !!this.store.blocked(session.orch.conversation),
       saveStatus: desktop ? this.store.saveStatus(session.orch.conversation.id) : undefined,
-      ...(desktop && entries.length > limit && { moreHistory: true }),
-      history: desktop ? history.map((e) => this.owner(e.id)?.orch.running ? { ...e, running: true } : e) : history,
+      ...page,
+      history: desktop ? page.history.map((e) => this.owner(e.id)?.orch.running ? { ...e, running: true } : e) : page.history,
       agents: AGENT_IDS.map((id) => ({
         id,
         label: agentName(id),
