@@ -420,11 +420,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     setMention(null);
     setSlash(null);
   };
-  /** Picks the send mode from the menu; a draft goes out with it right away. */
   const pick = (priority: boolean) => {
     setAhead(priority);
     saveUiState({ sendAhead: priority });
-    send(priority);
+    setSendMenu(false);
+    area.current?.focus();
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
