@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { AGENT_LABELS, type AgentId, type Followup, type QueuedView } from '../../core/types';
+import { agentName } from '../../core/appearance';
+import { type AgentId, type Followup, type QueuedView } from '../../core/types';
 import { t } from '../../i18n';
 import { pendingRows, type PendingRow } from '../util';
 import { post } from '../vscode';
@@ -15,7 +16,7 @@ function status(copy: Followup, short = false) {
 }
 
 function Recipient({ id, dotOnly }: { id: AgentId; dotOnly?: boolean }) {
-  return <b className={`pending-recipient agent-${id}`} data-agent={id}>{!dotOnly && AGENT_LABELS[id]}</b>;
+  return <b className={`pending-recipient agent-${id}`} data-agent={id}>{!dotOnly && agentName(id)}</b>;
 }
 
 function Item({ row }: { row: PendingRow }) {
@@ -27,7 +28,7 @@ function Item({ row }: { row: PendingRow }) {
   const recipients = row.kind === 'guide' ? row.copies.flatMap((copy) => copy.agent ?? []) : row.recipients;
   // A mixed row must not hide an uncertain delivery behind an ordinary wait.
   const urgent = guide?.copies.find((copy) => copy.unconfirmed) ?? guide?.copies.find((copy) => copy.steering) ?? guide?.copies[0];
-  const names = recipients === 'all' ? c.mentionAll : recipients?.map((id) => AGENT_LABELS[id]).join(', ');
+  const names = recipients === 'all' ? c.mentionAll : recipients?.map((id) => agentName(id)).join(', ');
   const title = [label, !handoff && names, urgent && status(urgent), row.text].filter(Boolean).join(' · ');
 
   return (
