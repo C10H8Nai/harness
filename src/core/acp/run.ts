@@ -299,8 +299,8 @@ class TurnState {
     }
     if ((u.status === 'completed' || u.status === 'failed') && !this.tools.get(id)) {
       this.tools.set(id, true);
-      this.forms?.end(id, u.status);
-      this.emit({ kind: 'tool_done', id, ok: u.status === 'completed' });
+      const delivered = this.forms?.end(id, u.status);
+      this.emit({ kind: 'tool_done', id, ok: u.status === 'completed' || !!delivered });
     }
   }
 
