@@ -21,7 +21,10 @@ export function Header({ state, prefs, onPrefs }: Props) {
     <header className="header">
       <div className="bar-inner">
       <div className="header-row">
-        <button className="title-button" onClick={() => setHistoryOpen((v) => !v)} title={s.header.history}>
+        <button className="title-button" onClick={() => {
+          if (!historyOpen) post({ type: 'syncHistory' });
+          setHistoryOpen((v) => !v);
+        }} title={s.header.history}>
           <span className="title-text">{hasMessages ? conversation.title : s.newChat}</span>
           <i className={cx('codicon', historyOpen ? 'codicon-chevron-up' : 'codicon-chevron-down')} />
         </button>
@@ -49,6 +52,7 @@ export function Header({ state, prefs, onPrefs }: Props) {
       {historyOpen && (
         <HistoryMenu
           items={history}
+          more={state.moreHistory}
           currentId={conversation.id}
           onClose={() => setHistoryOpen(false)}
         />
@@ -196,7 +200,7 @@ function Meter({ label, w }: { label: string; w?: LimitWindow | null }) {
   );
 }
 
-function HistoryMenu({ items, currentId, onClose }: { items: ViewState['history']; currentId: string; onClose: () => void }) {
+function HistoryMenu({ items, more, currentId, onClose }: { more?: boolean; items: ViewState['history']; currentId: string; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -227,20 +231,21 @@ function HistoryMenu({ items, currentId, onClose }: { items: ViewState['history'
       {items.map((h) => (
         <div key={h.id} className={cx('history-item', h.id === currentId && 'current')}>
           <button
-            className="history-open"
+            className="history-open" disabled={h.blocked === 'broken'}
             onClick={() => {
               post({ type: 'openChat', id: h.id });
               onClose();
             }}
           >
             <span className="history-title">{h.title}</span>
-            <span className="history-time">{relativeTime(h.updatedAt)}</span>
+            <span className="history-time">{h.blocked ? s.host.shared[h.blocked] : relativeTime(h.updatedAt)}</span>
           </button>
-          <button className="icon-button subtle" title={s.header.delete} onClick={() => post({ type: 'deleteChat', id: h.id })}>
+          <button className="icon-button subtle" title={s.header.delete} disabled={!!h.blocked} onClick={() => post({ type: 'deleteChat', id: h.id })}>
             <i className="codicon codicon-trash" />
           </button>
         </div>
       ))}
+      {more && <button className="history-item new history-more" onClick={() => post({ type: 'moreHistory' })}>{s.header.moreHistory}</button>}
     </div>
   );
 }

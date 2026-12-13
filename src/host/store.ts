@@ -1,19 +1,144 @@
+import { randomUUID } from 'node:crypto';
+import { rename } from 'node:fs/promises';
 import * as vscode from 'vscode';
 import type { Conversation } from '../core/types';
+import { SharedHistory, summary, type HistoryEntry } from './sharedHistory';
+import { physical } from './historyLock';
 
-interface IndexEntry {
-  id: string;
-  title: string;
-  updatedAt: number;
-}
+type IndexEntry = HistoryEntry;
+
+type PendingSave = { chat: Conversation; status: 'failed' | 'retrying' | 'retryFailed' };
 
 const INDEX_KEY = 'harness.conversations';
 const LAST_KEY = 'harness.lastConversation';
-const MAX_HISTORY = 100;
 
-/** Conversations as JSON files in the workspace storage; the index lives in workspaceState. */
+/**
+ * Local windows share individual files. The legacy workspace index remains private to the phone.
+ * Writes go one at a time, in call order: saves started a moment apart (a run starting, a run settling, the window
+ * closing) must not finish out of order and leave an older copy on disk, or drop each other's index entries.
+ */
 export class ConversationStore {
-  constructor(private readonly context: vscode.ExtensionContext) {}
+  private writes: Promise<void> = Promise.resolve();
+  /** Chats deleted in this window: a save still on its way (a run settling, a delayed write) must not bring one back. */
+  private readonly removed = new Set<string>();
+
+  // A failed first write has no index entry. Keep the live chat reachable until saved or explicitly deleted.
+  private readonly unsaved = new Map<string, PendingSave>();
+
+  readonly shared?: SharedHistory;
+  readonly ready: Promise<void>;
+
+  constructor(private readonly context: vscode.ExtensionContext, private readonly changed?: () => void,
+    private readonly external?: () => void, base?: string) {
+    const first = vscode.workspace.workspaceFolders?.[0]?.uri;
+    if (!vscode.env.remoteName && first?.scheme === 'file' && context.globalStorageUri?.scheme === 'file') {
+      this.shared = SharedHistory.local(first.fsPath, context.globalStorageUri.fsPath, () => this.external?.(), base);
+    }
+    this.ready = this.shared?.init(context.storageUri?.scheme === 'file' ? this.dir.fsPath : undefined) ?? Promise.resolve();
+  }
+
+  async refresh(): Promise<void> {
+    await this.ready;
+    await this.shared?.refresh();
+  }
+
+  private readonly admitting = new Map<string, Promise<void>>();
+  private readonly commands = new Set<Promise<void>>();
+
+  // Serialize only admission. Queuing, answering and stopping must remain possible throughout the run.
+  command(id: string, run: (started: () => void) => Promise<void>, backgroundError?: (e: unknown) => void): Promise<void> {
+    const previous = this.admitting.get(id);
+    let release!: () => void;
+    const admitted = new Promise<void>(resolve => { release = resolve; });
+    this.admitting.set(id, admitted);
+    const started = () => {
+      if (this.admitting.get(id) === admitted) this.admitting.delete(id);
+      release();
+    };
+    const done = (previous ?? Promise.resolve()).then(() => run(started)).finally(() => {
+      started();
+      this.commands.delete(done);
+    });
+    this.commands.add(done);
+    if (!backgroundError) return done;
+    // Telegram polls serially. Acknowledge the enqueue before accepting the next update.
+    void done.catch(backgroundError);
+    return admitted;
+  }
+
+  async finish(last?: string): Promise<void> {
+    if (!this.shared) return;
+    while (this.commands.size) await Promise.allSettled([...this.commands]);
+    await this.drain();
+    // Only retry dirty copies. use() refuses a stale copy if another window has saved in the meantime.
+    for (const { chat } of [...this.unsaved.values()]) {
+      await this.use(chat, current => this.retry(current, current.id === last));
+    }
+  }
+
+  // A running chat owns all operations on it, including queued jobs and tool replies.
+  async use(chat: Conversation, work: (latest: Conversation) => Promise<void>): Promise<boolean> {
+    if (!this.shared) { await work(chat); return true; }
+    const first = vscode.workspace.workspaceFolders?.[0]?.uri;
+    if (!first || first.scheme !== 'file' || physical(first.fsPath) !== this.shared.cwd) return false;
+    await this.ready;
+    if (this.shared.holds(chat)) { await this.shared.nested(chat, () => work(chat)); return true; }
+    let entered = false;
+    try {
+      return await this.shared.use(chat, async latest => {
+        if (latest !== chat && this.unsaved.has(chat.id)) throw new Error('Newer saved conversation');
+        entered = true;
+        try { await work(latest); }
+        finally { await this.writes; }
+      });
+    } catch (e) {
+      if (entered) throw e;
+      return false;
+    }
+  }
+
+  blocked(chat: Conversation): HistoryEntry['blocked'] {
+    return this.shared?.missing(chat) ? 'removed' : this.shared?.reason(chat.id);
+  }
+
+  async updated(chat: Conversation): Promise<Conversation | undefined> {
+    if (!this.shared || this.shared.owns(chat.id) || this.unsaved.has(chat.id)) return;
+    return this.shared.newer(chat).catch(() => undefined);
+  }
+
+  async drain(): Promise<void> { await this.writes; }
+
+  dispose(): void { this.shared?.dispose(); }
+
+  saveStatus(id: string): PendingSave['status'] | undefined {
+    return this.unsaved.get(id)?.status;
+  }
+
+  /** For desktop history only. A successful save must never persist another chat's in-memory entry. */
+  history(): (IndexEntry & { unsaved?: boolean })[] {
+    const entries = this.shared?.entries() ?? this.list();
+    if (!this.unsaved.size) return entries;
+    const pending = [...this.unsaved.values()].map(({ chat }) => ({ ...this.entry(chat), unsaved: true }));
+    return [...pending, ...entries.filter((e) => !this.unsaved.has(e.id))].sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  async retry(conv: Conversation, last = true): Promise<void> {
+    const pending = this.unsaved.get(conv.id);
+    if (!pending || pending.status === 'retrying') return;
+    pending.status = 'retrying';
+    this.changed?.();
+    await this.save(conv, last);
+    if (this.unsaved.get(conv.id) === pending) {
+      pending.status = 'retryFailed';
+      this.changed?.();
+    }
+  }
+
+  private queued(write: () => Promise<void>): Promise<void> {
+    const run = this.writes.then(write);
+    this.writes = run.catch(() => {});
+    return run;
+  }
 
   private get dir(): vscode.Uri {
     return vscode.Uri.joinPath(this.context.storageUri ?? this.context.globalStorageUri, 'conversations');
@@ -28,6 +153,14 @@ export class ConversationStore {
   }
 
   async load(id: string): Promise<Conversation | undefined> {
+    await this.ready;
+    await this.writes;
+    const failed = this.unsaved.get(id);
+    if (failed) return failed.chat;
+    if (this.shared) {
+      await this.shared.refresh();
+      return this.shared.load(id).catch(() => undefined);
+    }
     try {
       const bytes = await vscode.workspace.fs.readFile(vscode.Uri.joinPath(this.dir, `${id}.json`));
       return JSON.parse(Buffer.from(bytes).toString('utf8')) as Conversation;
@@ -36,30 +169,82 @@ export class ConversationStore {
     }
   }
 
-  async save(conv: Conversation): Promise<void> {
-    if (!conv.messages.length) return;
-    await vscode.workspace.fs.createDirectory(this.dir);
-    await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(this.dir, `${conv.id}.json`), Buffer.from(JSON.stringify(conv)));
-    const entries = this.list().filter((e) => e.id !== conv.id);
-    entries.unshift({ id: conv.id, title: conv.title, updatedAt: conv.updatedAt });
-    entries.sort((a, b) => b.updatedAt - a.updatedAt);
-    const dropped = entries.splice(MAX_HISTORY);
-    await this.context.workspaceState.update(INDEX_KEY, entries);
-    await this.context.workspaceState.update(LAST_KEY, conv.id);
-    for (const e of dropped) await this.remove(e.id, false);
+  /**
+   * Saves the conversation as it is now (later changes don't leak into a write still waiting its turn).
+   * `last`: also make it the chat the window reopens with; off for a chat the CEO has already left.
+   * A chat with no messages is kept only once the user has named it: its tab comes back with that name.
+   */
+  save(conv: Conversation, last = true): Promise<void> {
+    if ((!conv.messages.length && !summary(conv).name) || this.removed.has(conv.id)) return this.writes;
+    const publish = this.shared?.prepare(conv);
+    if (this.shared && !publish) return this.writes;
+    const json = publish ? '' : JSON.stringify(conv);
+    const entry = this.entry(conv);
+    return this.queued(async () => {
+      if (this.removed.has(entry.id)) return;
+      if (publish) await publish();
+      else {
+        await vscode.workspace.fs.createDirectory(this.dir);
+        const target = vscode.Uri.joinPath(this.dir, `${entry.id}.json`);
+        const temp = vscode.Uri.joinPath(this.dir, `.${randomUUID()}.${entry.id}.json.tmp`);
+        try {
+          await vscode.workspace.fs.writeFile(temp, Buffer.from(json));
+          // A same-directory rename replaces the local file in one step. Other providers own their URI semantics.
+          if (target.scheme === 'file') await rename(temp.fsPath, target.fsPath);
+          else await vscode.workspace.fs.rename(temp, target, { overwrite: true });
+        } catch (error) {
+          await vscode.workspace.fs.delete(temp).then(undefined, () => {});
+          throw error;
+        }
+      }
+      // This workspace's own index still bounds what its phone can see.
+      const entries = this.list().filter((e) => e.id !== entry.id);
+      entries.unshift(entry);
+      entries.sort((a, b) => b.updatedAt - a.updatedAt);
+      await this.context.workspaceState.update(INDEX_KEY, entries);
+      if (last) await this.context.workspaceState.update(LAST_KEY, entry.id);
+    }).then(
+      () => {
+        if (this.unsaved.delete(entry.id)) this.changed?.();
+      },
+      () => {
+        if (this.removed.has(entry.id)) return;
+        const pending = this.unsaved.get(entry.id);
+        if (pending) {
+          pending.chat = conv;
+          return;
+        }
+        this.unsaved.set(entry.id, { chat: conv, status: 'failed' });
+        this.changed?.();
+      },
+    );
   }
 
-  async setLast(id: string | undefined): Promise<void> {
-    await this.context.workspaceState.update(LAST_KEY, id);
+  private entry(conv: Conversation): IndexEntry { return summary(conv); }
+
+  /** In line with the saves: one still waiting can't set its chat as the last one after this. */
+  setLast(id: string | undefined): Promise<void> {
+    return this.queued(async () => {
+      await this.context.workspaceState.update(LAST_KEY, id);
+    });
   }
 
-  async remove(id: string, updateIndex = true): Promise<void> {
-    await vscode.workspace.fs.delete(vscode.Uri.joinPath(this.dir, `${id}.json`)).then(undefined, () => {});
-    if (updateIndex) {
+  remove(id: string): Promise<void> {
+    return this.queued(async () => {
+      if (this.shared) {
+        await this.ready;
+        if (!await this.shared.remove(id)) throw new Error('Conversation in use');
+      } else await this.delete(id);
+      this.removed.add(id);
+      this.unsaved.delete(id);
       await this.context.workspaceState.update(
         INDEX_KEY,
         this.list().filter((e) => e.id !== id),
       );
-    }
+    });
+  }
+
+  private async delete(id: string): Promise<void> {
+    await vscode.workspace.fs.delete(vscode.Uri.joinPath(this.dir, `${id}.json`)).then(undefined, () => {});
   }
 }

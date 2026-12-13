@@ -2,6 +2,9 @@ import type { AgentId, Prefs, ViewState } from './core/types';
 
 /** Webview → extension host. */
 export type ToHost =
+  | { type: 'syncHistory' }
+  | { type: 'moreHistory' }
+  | { type: 'retrySave'; id: string }
   | { type: 'ready' }
   | { type: 'send'; text: string; prefs: Prefs }
   | { type: 'stop' }
@@ -23,4 +26,6 @@ export type ToHost =
   | { type: 'command'; command: 'settings' | 'refresh' | 'limits' | 'log' | 'trust' | 'telegram' };
 
 /** Extension host → webview. */
-export type ToWebview = { type: 'state'; state: ViewState };
+export type ToWebview =
+  | { type: 'historyRejected'; text: string }
+  | { type: 'state'; state: ViewState };

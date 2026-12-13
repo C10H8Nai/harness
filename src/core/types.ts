@@ -255,8 +255,13 @@ export interface TelegramView {
 }
 
 export interface ViewState {
+  historyBlock?: 'busy' | 'conflict' | 'broken' | 'removed';
+  historyProblem?: boolean;
+  moreHistory?: boolean;
+  externalHistory?: boolean;
+  saveStatus?: 'failed' | 'retrying' | 'retryFailed';
   conversation: Conversation;
-  history: { id: string; title: string; updatedAt: number }[];
+  history: { id: string; blocked?: 'busy' | 'conflict' | 'broken' | 'removed'; title: string; updatedAt: number }[];
   agents: AgentView[];
   running: boolean;
   /** Messages the CEO sent while the team was busy. */

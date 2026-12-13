@@ -13,6 +13,9 @@ import { chunkMarkdown, markdownToHtml } from '../host/telegram/format';
 import { Lease } from '../host/telegram/lease';
 import * as vscode from './vscode-mock';
 
+// Exercise local history in a private home, never in the developer's profile.
+process.env.HOME = process.env.USERPROFILE = mkdtempSync(join(tmpdir(), 'harness-home-'));
+vscode.env.remoteName = undefined;
 process.env.CODEX_HOME = mkdtempSync(join(tmpdir(), 'harness-codex-'));
 
 test('telegram format: markdown becomes the HTML subset Telegram takes', () => {
@@ -286,3 +289,33 @@ function nested(html: string): boolean {
   }
   return !stack.length;
 }
+
+test('shared history: phone never backfills an external snapshot or an answer that arrived between polls', async () => {
+  const { TelegramBridge } = await import('../host/telegram/bridge');
+  const { newConversation } = await import('../core/orchestrator');
+  const chat = newConversation();
+  const state = { conversation: chat, externalHistory: true, agents: [], running: false } as unknown as ViewState;
+  const bridge = new TelegramBridge({ chatId: OWNER, host: { state: () => state } } as any);
+  const sent: string[] = [];
+  bridge['push'] = (id) => { sent.push(id ?? 'opened'); };
+  const add = (id: string) => chat.messages.push({
+    id, role: 'user', status: 'done', createdAt: 1, parts: [{ type: 'text', text: id }],
+  });
+  add('from other host');
+  bridge['sync']();
+  add('while read only');
+  bridge['sync']();
+  state.externalHistory = false;
+  add('already finished elsewhere');
+  const remote = chat.messages.at(-1)!;
+  remote.role = 'agent';
+  remote.agent = 'claude';
+  let renders = 0;
+  const render = bridge['render'].bind(bridge);
+  bridge['render'] = (row, view) => { renders++; return render(row, view); };
+  bridge.imported(chat.messages.map(m => m.id), chat.id);
+  add('local');
+  bridge['sync']();
+  assert.deepEqual(sent, ['local']);
+  assert.equal(renders, 0);
+});

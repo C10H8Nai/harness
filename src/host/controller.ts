@@ -51,11 +51,13 @@ export class Controller implements vscode.Disposable {
   private panel?: vscode.WebviewPanel;
   readonly telegram: TelegramService;
   private emitTimer?: NodeJS.Timeout;
+  private historyPages = 1;
   private saveTimer?: NodeJS.Timeout;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly log: vscode.LogOutputChannel,
+    historyBase?: string,
   ) {
     const logger: Logger = { info: (m) => log.info(m), error: (m) => log.error(m) };
     const cfg = () => vscode.workspace.getConfiguration('harness');
@@ -70,7 +72,7 @@ export class Controller implements vscode.Disposable {
     mkdirSync(scratch, { recursive: true });
     const router = new Router(() => this.routerConfig(), this.adapters, () => scratch);
 
-    this.store = new ConversationStore(context);
+    this.store = new ConversationStore(context, () => this.scheduleEmit(), () => void this.refreshShared(), historyBase);
     this.limits = context.globalState.get('harness.limits', {});
     this.prefs = { ...DEFAULT_PREFS, ...context.globalState.get<Partial<Prefs>>('harness.prefs', {}) };
 
@@ -95,7 +97,7 @@ export class Controller implements vscode.Disposable {
     });
 
     // Telegram answers /status from the phone: keep the quota fresh while it is on, too.
-    this.telegram = new TelegramService(context, logger, { state: () => this.viewState(), post: (m) => this.handle(m) }, () => this.scheduleEmit());
+    this.telegram = new TelegramService(context, logger, { state: () => this.viewState(), post: (m) => this.handle(m, true) }, () => this.scheduleEmit());
 
     this.pollTimer = setInterval(() => {
       if (this.webviews.size || this.telegram.view().state === 'on') void this.refreshLimits();
@@ -109,6 +111,7 @@ export class Controller implements vscode.Disposable {
 
     this.disposables.push(
       this.statusItem,
+      vscode.window.onDidChangeWindowState(({ focused }) => { if (focused) void this.store.refresh(); }),
       this.telegram,
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration('harness.language')) applyLocale();
@@ -122,9 +125,10 @@ export class Controller implements vscode.Disposable {
   }
 
   async init(): Promise<void> {
+    await this.store.ready;
     const lastId = this.store.lastId();
     const last = lastId ? await this.store.load(lastId) : undefined;
-    if (last) this.orch.load(last);
+    if (last && !this.orch.running && !this.orch.conversation.messages.length) this.orch.load(last, !!this.store.blocked(last));
     await this.refreshAgents();
     void this.refreshLimits();
     void this.telegram.start();
@@ -180,7 +184,7 @@ export class Controller implements vscode.Disposable {
     webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist')] };
     webview.html = renderHtml(webview, this.context.extensionUri, locale());
     this.webviews.add(webview);
-    const sub = webview.onDidReceiveMessage((m: ToHost) => this.handle(m).catch((e) => this.log.error(`handler: ${String(e)}`)));
+    const sub = webview.onDidReceiveMessage((m: ToHost) => this.handle(m, false, webview).catch((e) => this.log.error(`handler: ${String(e)}`)));
     return new vscode.Disposable(() => {
       sub.dispose();
       this.webviews.delete(webview);
@@ -206,8 +210,81 @@ export class Controller implements vscode.Disposable {
     void this.store.setLast(undefined);
   }
 
-  /** Messages from the webview, and the same from Telegram. */
-  private async handle(m: ToHost): Promise<void> {
+  private replaceSnapshot(chat: Conversation): void {
+    const blocked = !!this.store.blocked(chat);
+    this.telegram.imported(chat.id, chat.messages.map(m => m.id));
+    this.orch.load(chat, blocked);
+  }
+
+  private async refreshShared(): Promise<void> {
+    const shared = this.store.shared;
+    if (!shared) return;
+    if (!this.orch.running && !shared.owns(this.orch.conversation.id)) {
+      const chat = this.orch.conversation;
+      const fresh = await this.store.updated(chat);
+      if (this.orch.conversation !== chat || this.orch.running || shared.owns(chat.id)) return;
+      if (fresh) this.replaceSnapshot(fresh);
+      else if (this.orch.snapshot && !this.store.blocked(chat)) {
+        this.replaceSnapshot(chat);
+      }
+    }
+    this.scheduleEmit();
+  }
+
+  private async handle(m: ToHost, phone = false, view?: vscode.Webview): Promise<void> {
+    if (m.type === 'syncHistory') return this.store.refresh();
+    const shared = this.store.shared;
+    if (!shared) return this.dispatch(m, phone);
+    await this.store.ready;
+    if (phone && m.type === 'openChat') {
+      await shared.refresh();
+      if (shared.reason(m.id) || !this.store.list().some(entry => entry.id === m.id)) return this.telegram.historyBusy();
+    }
+    const writing = RUNS_AGENTS.has(m.type) || m.type === 'retrySave' || m.type === 'stop' || m.type === 'unqueue';
+    if (!writing) return this.dispatch(m, phone);
+    const id = this.orch.conversation.id;
+    return this.store.command(id, async started => {
+      const chat = this.orch.conversation;
+      const deny = () => {
+        if (phone) return this.telegram.historyBusy();
+        if (m.type === 'send') void view?.postMessage({ type: 'historyRejected', text: m.text } satisfies ToWebview);
+        void vscode.window.showWarningMessage(t().host.shared[this.store.blocked(chat) ?? 'busy']);
+        this.scheduleEmit();
+      };
+      if (this.closing || chat.id !== id) return deny();
+      const dispatch = async (current = chat) => {
+        const running = this.orch.running;
+        const result = this.dispatch(m, phone);
+        started();
+        try { await result; }
+        finally {
+          // A fresh run can start while the previous writer is flushing. Its queued work needs the lease too.
+          if (!running) {
+            while (this.orch.conversation === current && this.orch.running) {
+              await new Promise(resolve => setTimeout(resolve, 50));
+            }
+          }
+          await this.store.drain();
+        }
+      };
+      if (shared.holds(chat)) return shared.nested(chat, dispatch);
+      if (m.type === 'stop' || m.type === 'unqueue') {
+        if (this.store.blocked(chat)) return deny();
+        return;
+      }
+      let entered = false;
+      const ok = await this.store.use(chat, async latest => {
+        if (this.closing || this.orch.conversation !== chat) return;
+        if (latest !== chat || this.orch.snapshot) this.replaceSnapshot(latest);
+        entered = true;
+        await dispatch(latest);
+      });
+      if (!ok || !entered) return deny();
+      this.scheduleEmit();
+    }, phone && RUNS_AGENTS.has(m.type) ? e => this.log.error(`telegram: ${String(e)}`) : undefined);
+  }
+
+  private async dispatch(m: ToHost, phone = false): Promise<void> {
     if (!vscode.workspace.isTrusted && RUNS_AGENTS.has(m.type)) return this.emit();
     switch (m.type) {
       case 'ready':
@@ -226,17 +303,25 @@ export class Controller implements vscode.Disposable {
         return this.orch.stop();
       case 'prefs':
         return this.setPrefs(m.prefs);
+      case 'moreHistory':
+        this.historyPages++;
+        return this.scheduleEmit();
+      case 'retrySave':
+        if (m.id === this.orch.conversation.id) await this.store.retry(this.orch.conversation);
+        return;
       case 'newChat':
         return this.newChat();
       case 'openChat': {
         const conv = await this.store.load(m.id);
         if (!conv) return void vscode.window.showWarningMessage(t().host.chatNotFound);
+        if (phone && this.store.blocked(conv)) return this.telegram.historyBusy();
         this.queue = [];
-        this.orch.load(conv);
+        this.orch.load(conv, !!this.store.blocked(conv));
         return this.store.setLast(conv.id);
       }
       case 'deleteChat':
-        await this.store.remove(m.id);
+        try { await this.store.remove(m.id); }
+        catch { return void vscode.window.showWarningMessage(t().host.shared.occupied); }
         if (this.orch.conversation.id === m.id) this.newChat();
         return this.scheduleEmit();
       case 'review':
@@ -283,16 +368,23 @@ export class Controller implements vscode.Disposable {
   }
 
   private emit(): void {
-    const msg: ToWebview = { type: 'state', state: this.viewState() };
+    const msg: ToWebview = { type: 'state', state: this.viewState(true) };
     for (const w of this.webviews) void w.postMessage(msg);
     this.telegram.notify();
   }
 
-  private viewState(): ViewState {
+  private viewState(desktop = false): ViewState {
     const busy = this.orch.busyAgents();
+    const entries = desktop ? this.store.history() : this.store.list();
+    const limit = desktop ? this.historyPages * 100 : 100;
     return {
       conversation: this.orch.conversation,
-      history: this.store.list(),
+      historyBlock: desktop ? this.store.blocked(this.orch.conversation) : undefined,
+      historyProblem: desktop && this.store.shared?.problem,
+      externalHistory: !desktop && !!this.store.blocked(this.orch.conversation),
+      history: entries.slice(0, limit),
+      ...(desktop && entries.length > limit && { moreHistory: true }),
+      saveStatus: desktop ? this.store.saveStatus(this.orch.conversation.id) : undefined,
       agents: AGENT_IDS.map((id) => ({
         id,
         label: AGENT_LABELS[id],
@@ -317,8 +409,9 @@ export class Controller implements vscode.Disposable {
   // ---------- State ----------
 
   private onSettled(conv: Conversation): void {
+    if (this.store.shared) void this.store.save(conv, conv === this.orch.conversation).then(() => this.scheduleEmit());
     clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => void this.store.save(conv).then(() => this.scheduleEmit()), 300);
+    if (!this.store.shared) this.saveTimer = setTimeout(() => void this.store.save(conv).then(() => this.scheduleEmit()), 300);
     if (!this.orch.running && this.queue.length) {
       const next = this.queue.shift()!;
       void this.orch.send(next.text, next.prefs);
@@ -358,6 +451,7 @@ export class Controller implements vscode.Disposable {
   }
 
   private cwd(): string {
+    // VS Code restarts the host on a first-root change. Keep in-flight jobs on their original root.
     return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? homedir();
   }
 
@@ -397,12 +491,23 @@ export class Controller implements vscode.Disposable {
     });
   }
 
+  private closing?: Promise<void>;
+
+  shutdown(): Promise<void> {
+    return this.closing ??= (async () => {
+      this.queue = [];
+      this.orch.stop();
+      await this.store.save(this.orch.conversation);
+      await this.store.finish(this.orch.conversation.id);
+      this.store.dispose();
+    })();
+  }
+
   dispose(): void {
-    this.orch.stop();
+    void this.shutdown();
     clearTimeout(this.emitTimer);
     clearTimeout(this.saveTimer);
     clearInterval(this.pollTimer);
-    void this.store.save(this.orch.conversation);
     for (const d of this.disposables) d.dispose();
   }
 }

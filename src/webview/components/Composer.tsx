@@ -9,6 +9,7 @@ export interface ComposerHandle {
 }
 
 interface Props {
+  blocked?: boolean;
   prefs: Prefs;
   onPrefs: (p: Prefs) => void;
   agents: AgentView[];
@@ -31,11 +32,20 @@ const MODES: { id: Mode; icon: string }[] = [
 const PROFILES: Profile[] = ['eco', 'balanced', 'max'];
 const AUTONOMY: Autonomy[] = ['readonly', 'auto', 'full'];
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ blocked, prefs, onPrefs, agents, running, queue }, ref) {
   const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
   const [active, setActive] = useState(0);
   const area = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const restore = ({ data }: MessageEvent) => {
+      if (data?.type !== 'historyRejected' || typeof data.text !== 'string') return;
+      setText((current) => [current, data.text].filter(Boolean).join('\n'));
+    };
+    window.addEventListener('message', restore);
+    return () => window.removeEventListener('message', restore);
+  }, []);
 
   useImperativeHandle(ref, () => ({
     fill(value, mode) {
@@ -97,6 +107,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   };
 
   const send = () => {
+    if (blocked) return;
     if (!text.trim()) return;
     post({ type: 'send', text: text.trim(), prefs });
     setText('');
@@ -193,7 +204,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
           <button
             className="send-button"
             title={running ? c.queue : c.send}
-            disabled={!text.trim()}
+            disabled={blocked || !text.trim()}
             onClick={send}
           >
             <i className={cx('codicon', running ? 'codicon-history' : 'codicon-send')} />

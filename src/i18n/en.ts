@@ -60,6 +60,7 @@ export const en = {
   header: {
     history: 'Chat history',
     settings: 'Routing and model settings',
+    moreHistory: 'Show more',
     historyEmpty: 'Past discussions will appear here',
     delete: 'Delete',
   },
@@ -202,6 +203,7 @@ export const en = {
   },
 
   host: {
+    shared: { busy: 'In use in another window', conflict: 'Read-only conflict copy', broken: 'Some history could not be read.', removed: 'This conversation was deleted.', occupied: 'This conversation is in use in another window.', retry: 'Retry save' },
     chatNotFound: 'Chat not found.',
     fileNotFound: (file: string) => `File not found: ${file}`,
     statusBusy: 'The team is working: open the chat',

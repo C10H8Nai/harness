@@ -145,8 +145,17 @@ export class Orchestrator {
     return busy;
   }
 
-  load(conv: Conversation): void {
-    this.stop();
+  private preview = false;
+  get snapshot(): boolean { return this.preview; }
+
+  load(conv: Conversation, snapshot = false): void {
+    if (!this.preview) this.stop();
+    this.preview = snapshot;
+    if (snapshot) {
+      this.conversation = conv;
+      this.deps.onChange();
+      return;
+    }
     // Runs interrupted by a reload can't be resumed: mark them stopped.
     for (const m of conv.messages) {
       if (m.status === 'streaming' || m.status === 'routing') m.status = 'stopped';
@@ -157,6 +166,7 @@ export class Orchestrator {
   }
 
   stop(): void {
+    if (this.preview) return;
     for (const ac of this.controllers.keys()) ac.abort();
     for (const m of this.conversation.messages) if (m.status === 'routing') m.status = 'stopped';
     this.deps.onChange();

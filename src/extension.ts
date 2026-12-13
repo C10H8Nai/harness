@@ -33,6 +33,7 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 // The controller is in context.subscriptions, so VS Code disposes it (and stops running agents).
-export function deactivate(): void {
+export async function deactivate(): Promise<void> {
+  await controller?.shutdown();
   controller = undefined;
 }

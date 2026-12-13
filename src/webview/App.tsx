@@ -28,9 +28,11 @@ export function App() {
     const onMessage = (e: MessageEvent<ToWebview>) => {
       if (e.data?.type === 'state') setState(e.data.state);
     };
+    const sync = () => post({ type: 'syncHistory' });
+    window.addEventListener('focus', sync);
     window.addEventListener('message', onMessage);
     post({ type: 'ready' });
-    return () => window.removeEventListener('message', onMessage);
+    return () => { window.removeEventListener('focus', sync); window.removeEventListener('message', onMessage); };
   }, []);
 
   // Follow the stream while the user is at the bottom; leave them alone when they scroll up.
@@ -95,6 +97,10 @@ export function App() {
   return (
     <div className="app">
       <Header state={state} prefs={prefs} onPrefs={updatePrefs} />
+      {(state.historyBlock || state.historyProblem) && (
+        <div className="save-warning" role="status">{t().host.shared[state.historyBlock ?? 'broken']}</div>
+      )}
+      {state.saveStatus && <button disabled={!!state.historyBlock} onClick={() => post({ type: 'retrySave', id: state.conversation.id })}>{t().host.shared.retry}</button>}
       <div className="messages" ref={scroller} onScroll={onScroll}>
         <div className="messages-inner">
           {messages.length === 0 ? (
@@ -109,7 +115,7 @@ export function App() {
               return (
                 <div key={m.id} id={`msg-${m.id}`}>
                   {startsRound && <RoundHeader kind={m.kind!} agents={roundAgents} />}
-                  <MessageView message={m} busy={state.running || !state.trusted} canReview={canReview} outOfQuota={outOfQuota} />
+                  <MessageView message={m} busy={state.running || !state.trusted || !!state.historyBlock} canReview={canReview} outOfQuota={outOfQuota} />
                 </div>
               );
             })
@@ -122,7 +128,7 @@ export function App() {
         </button>
       )}
       {state.trusted ? (
-        <Composer ref={composer} prefs={prefs} onPrefs={updatePrefs} agents={state.agents} running={state.running} queue={state.queue} />
+        <Composer blocked={!!state.historyBlock} ref={composer} prefs={prefs} onPrefs={updatePrefs} agents={state.agents} running={state.running} queue={state.queue} />
       ) : (
         <TrustNotice workspace={state.workspace} />
       )}

@@ -56,6 +56,7 @@ export const ru: Strings = {
   header: {
     history: 'История чатов',
     settings: 'Настройки роутинга и моделей',
+    moreHistory: 'Показать ещё',
     historyEmpty: 'Здесь появятся прошлые обсуждения',
     delete: 'Удалить',
   },
@@ -198,6 +199,7 @@ export const ru: Strings = {
   },
 
   host: {
+    shared: { busy: 'Используется в другом окне', conflict: 'Конфликтующая копия доступна только для чтения', broken: 'Не удалось прочитать часть истории.', removed: 'Этот чат удалён.', occupied: 'Этот чат используется в другом окне.', retry: 'Сохранить ещё раз' },
     chatNotFound: 'Чат не найден.',
     fileNotFound: (file) => `Файл не найден: ${file}`,
     statusBusy: 'Команда работает — открыть чат',

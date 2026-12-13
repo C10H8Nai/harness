@@ -438,3 +438,317 @@ test('models: the CEO pins a model per agent; every run of that agent uses it', 
     dispose();
   }
 });
+
+test('shared history: physical first folder, isolated profiles, no claim by an idle reader', async (t) => {
+  const { symlink, rm } = await import('node:fs/promises');
+  const { physical } = await import('../host/historyLock');
+  const { ConversationStore } = await import('../host/store');
+  const root = mkdtempSync(join(tmpdir(), 'harness-identity-'));
+  const orig = vscode.mock.workspaceDir;
+  const remote = vscode.env.remoteName;
+  const stores: InstanceType<typeof ConversationStore>[] = [];
+  t.after(async () => {
+    stores.forEach(x => x.dispose());
+    vscode.env.remoteName = remote;
+    vscode.mock.workspaceDir = orig;
+    await rm(root, { recursive: true, force: true });
+  });
+  const folder = join(root, 'Project');
+  mkdirSync(folder);
+  const alias = join(root, 'alias');
+  await symlink(folder, alias, 'junction');
+  const open = async (path: string, where: string, profile = 'profile') => {
+    vscode.mock.workspaceDir = path;
+    const store = new ConversationStore({
+      globalStorageUri: vscode.Uri.file(join(root, profile)), storageUri: vscode.Uri.file(join(root, where)),
+      workspaceState: vscode.memento(),
+    } as any, undefined, undefined, join(root, 'private'));
+    stores.push(store);
+    await store.ready;
+    return store;
+  };
+  vscode.env.remoteName = undefined;
+  const { newConversation } = await import('../core/orchestrator');
+  // Unsupported hosts must still be able to save and read a normal workspace conversation.
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  let legacy: InstanceType<typeof ConversationStore>;
+  try {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' });
+    legacy = await open(folder, 'unsupported');
+    assert.equal(legacy.shared, undefined);
+  } finally { Object.defineProperty(process, 'platform', platform); }
+  const local = Object.assign(newConversation(), { name: 'local' });
+  await legacy.save(local);
+  assert.equal((await legacy.load(local.id))?.id, local.id);
+  if (process.platform !== 'win32' && process.platform !== 'linux') return;
+  const a = await open(folder, 'single');
+  const b = await open(alias + '/', 'untitled');
+  assert.ok(a.shared);
+  assert.equal(a.shared.dir, b.shared?.dir);
+  assert.equal(physical(folder), physical(alias));
+  if (process.platform === 'win32') assert.equal(physical(folder), physical(folder[0].toLowerCase() + folder.slice(1)));
+  else {
+    mkdirSync(join(root, 'project'));
+    assert.notEqual(physical(folder), physical(join(root, 'project')));
+  }
+  assert.notEqual((await open(root, 'multi')).shared?.dir, a.shared.dir);
+  assert.notEqual((await open(folder, 'other', 'second')).shared?.dir, a.shared.dir);
+  assert.equal((await open('', 'empty')).shared, undefined);
+  vscode.env.remoteName = 'ssh';
+  assert.equal((await open(folder, 'remote')).shared, undefined);
+  vscode.env.remoteName = undefined;
+  vscode.mock.workspaceDir = folder;
+  const chat = Object.assign(newConversation(), { name: 'Empty but named' });
+  assert.equal(await a.use(chat, current => a.save(current)), true);
+  const idle = await b.load(chat.id);
+  assert.ok(idle);
+  assert.equal(b.history()[0].blank, true);
+  assert.equal(b.history()[0].name, chat.name);
+  assert.deepEqual(b.list(), []);
+  assert.equal(await a.use(chat, async current => {
+    current.title = 'new in A';
+    await a.save(current);
+    await b.refresh();
+    assert.equal(b.blocked(idle), 'busy');
+    assert.equal(await b.use(idle, async () => assert.fail('two writers')), false);
+    await assert.rejects(b.remove(idle.id));
+    await b.save(idle);
+  }), true);
+  assert.equal(await b.use(idle, async latest => {
+    assert.equal(latest.title, 'new in A');
+    latest.title = 'then B';
+    await b.save(latest);
+  }), true);
+  assert.equal((await a.load(chat.id))?.title, 'then B');
+  assert.equal(a.list()[0].title, 'new in A');
+  const changed = (await a.load(chat.id))!;
+  const prepare = a.shared.prepare.bind(a.shared);
+  a.shared.prepare = () => async () => { throw new Error('storage full'); };
+  await a.use(changed, async latest => {
+    latest.title = 'local failed save';
+    await a.save(latest);
+  });
+  assert.equal(a.saveStatus(chat.id), 'failed');
+  assert.equal((await b.load(chat.id))?.title, 'then B');
+  assert.equal(b.saveStatus(chat.id), undefined);
+  a.shared.prepare = prepare;
+  await a.use(changed, current => a.retry(current));
+  assert.equal(a.saveStatus(chat.id), undefined);
+  assert.equal((await b.load(chat.id))?.title, 'local failed save');
+  vscode.mock.workspaceDir = root;
+  assert.equal(await a.use(changed, async () => assert.fail('new root wrote to the old project')), false);
+  vscode.mock.workspaceDir = folder;
+
+  // Closing a dirty reader must not roll back a different window's successful save.
+  a.shared.prepare = () => async () => { throw new Error('storage full'); };
+  await a.use(changed, async latest => {
+    latest.title = 'stale local edit';
+    await a.save(latest);
+  });
+  a.shared.prepare = prepare;
+  await b.use((await b.load(chat.id))!, async latest => {
+    latest.title = 'saved in B';
+    await b.save(latest);
+  });
+  await a.finish();
+  assert.equal((await b.load(chat.id))?.title, 'saved in B');
+
+  await rm(join(root, 'profile'), { recursive: true, force: true });
+  assert.equal((await (await open(folder, 'reinstall')).load(chat.id))?.title, 'saved in B');
+});
+
+test('shared migration preserves sessions, conflicting copies and deletion across imports', async (t) => {
+  if (process.platform !== 'win32' && process.platform !== 'linux') return t.skip();
+  const { readFile, writeFile, mkdir, rm } = await import('node:fs/promises');
+  const { SharedHistory } = await import('../host/sharedHistory');
+  const { newConversation } = await import('../core/orchestrator');
+  const root = mkdtempSync(join(tmpdir(), 'harness-migration-'));
+  const readers: InstanceType<typeof SharedHistory>[] = [];
+  t.after(async () => {
+    readers.forEach(x => x.dispose());
+    await rm(root, { recursive: true, force: true });
+  });
+  const open = async (source: string, project = 'first') => {
+    const h = new SharedHistory(project, 'profile', () => {}, root);
+    readers.push(h);
+    await h.init(join(root, source));
+    return h;
+  };
+  const chat = { ...newConversation(), title: 'unindexed', sessions: { claude: { id: 'old' } },
+    messages: [{ id: 'msg', role: 'user', parts: [{ type: 'text', text: 'saved' }], status: 'done' }] };
+  const path = (source: string) => join(root, source, chat.id + '.json');
+  for (const source of ['one', 'two']) {
+    await mkdir(join(root, source));
+    await writeFile(path(source), JSON.stringify(source === 'one' ? chat : { ...chat, title: 'other' }));
+  }
+  await writeFile(join(root, 'one', 'corrupt.json'), '{');
+  const a = await open('one');
+  assert.equal(a.problem, true);
+  assert.deepEqual(await a.load(chat.id), chat);
+  assert.deepEqual((await open('one', 'changed-first-root')).entries(), []);
+  const b = await open('two');
+  assert.equal(b.entries().length, 2);
+  const conflict = b.entries().find(item => item.blocked === 'conflict')!;
+  assert.equal(conflict.title, 'other');
+  assert.equal(await b.use((await b.load(conflict.id))!, async () => assert.fail('conflict')), false);
+  assert.equal((await open('two')).entries().length, 2);
+  assert.equal(await b.remove(chat.id), true);
+  assert.equal(await (await open('one')).load(chat.id), undefined);
+  assert.deepEqual(JSON.parse(await readFile(path('one'), 'utf8')), chat);
+  assert.equal(await a.use(chat as any, async () => assert.fail('resurrected')), false);
+});
+
+test('shared ownership: live snapshots, old callbacks, orphan process and full reconciliation', async (t) => {
+  if (process.platform !== 'win32' && process.platform !== 'linux') return t.skip();
+  const { writeFile, rm, unlink } = await import('node:fs/promises');
+  const { SharedHistory } = await import('../host/sharedHistory');
+  const { newConversation } = await import('../core/orchestrator');
+  const root = mkdtempSync(join(tmpdir(), 'harness-owner-'));
+  const a = new SharedHistory('cwd', 'user', () => {}, root);
+  const b = new SharedHistory('cwd', 'user', () => {}, root);
+  t.after(async () => { a.dispose(); b.dispose(); await rm(root, { recursive: true, force: true }); });
+  await Promise.all([a.init(), b.init()]);
+  const c = newConversation();
+  let stale!: () => Promise<void>;
+  assert.equal(await a.use(c, async current => {
+    current.title = 'first';
+    stale = a.prepare(current)!;
+    current.title = 'real';
+    await a.prepare(current)!();
+    await until(() => b.entries().find(e => e.title === 'real' && e.blocked === 'busy'), 'live readonly snapshot');
+    assert.equal(b.prepare(current), undefined);
+    assert.equal(await b.remove(c.id), false);
+  }), true);
+  await until(() => b.entries().find(e => !e.blocked), 'idle unlock');
+  assert.equal(await a.use(c, async () => { await assert.rejects(stale()); }), true);
+  let completed = false;
+  await a.use(c, async current => {
+    void a.nested(current, async () => {
+      await new Promise(resolve => setTimeout(resolve, 40));
+      assert.equal(await b.use(current, async () => assert.fail('nested work lost its lease')), false);
+      completed = true;
+    });
+  });
+  assert.equal(completed, true);
+  assert.equal((await b.load(c.id))?.title, 'real');
+  const marker = join(a.dir, c.id + '.active');
+  await writeFile(marker, JSON.stringify([process.pid]));
+  assert.equal(await b.use(c, async () => assert.fail('orphan CLI')), false);
+  await unlink(marker);
+  await writeFile(join(a.dir, 'ignore.tmp'), 'unfinished');
+  await writeFile(join(a.dir, 'bad.json'), 'unfinished');
+  for (let i = 0; i < 101; i++) {
+    const id = 'chat' + i;
+    await writeFile(join(a.dir, id + '.json'), JSON.stringify({ chat: { ...c, id, updatedAt: i } }));
+  }
+  await Promise.all([b.refresh(), b.refresh()]);
+  assert.equal(b.entries().length, 103);
+  assert.equal(b.reason('bad'), 'broken');
+  assert.equal((await b.load(c.id))?.title, 'real');
+  assert.equal(b.entries().filter(e => e.id.startsWith('chat'))[0].id, 'chat100');
+});
+
+test('last save retries only transient sharing failures and eventually reports failure', async () => {
+  const { replaceFile } = await import('../host/historyLock');
+  let tries = 0;
+  const fail = (code: string) => Object.assign(new Error(code), { code });
+  await replaceFile('a', 'b', async () => { if (++tries < 4) throw fail('EPERM'); });
+  assert.equal(tries, 4);
+  tries = 0;
+  await assert.rejects(replaceFile('a', 'b', async () => { tries++; throw fail('EBUSY'); }), /EBUSY/);
+  assert.equal(tries, 6);
+  tries = 0;
+  await assert.rejects(replaceFile('a', 'b', async () => { tries++; throw fail('ENOSPC'); }), /ENOSPC/);
+  assert.equal(tries, 1);
+});
+
+test('shared controller: a busy chat cannot be mutated or selected by phone, then resumes from disk', async (t) => {
+  if (process.platform !== 'win32' && process.platform !== 'linux') return t.skip();
+  const { Controller } = await import('../host/controller');
+  const { newConversation } = await import('../core/orchestrator');
+  const { writeFile, rm } = await import('node:fs/promises');
+  const root = mkdtempSync(join(tmpdir(), 'harness-paired-'));
+  const old = { path: vscode.mock.workspaceDir, remote: vscode.env.remoteName, settings: vscode.mock.settings };
+  vscode.mock.workspaceDir = root;
+  vscode.env.remoteName = undefined;
+  vscode.mock.settings = {
+    'harness.agents.claude.path': fakeCli('claude-stream.jsonl'),
+    'harness.agents.codex.path': fakeCli('codex-stream.jsonl'),
+    'harness.agents.gemini.path': fakeCli('gemini-stream.jsonl'),
+    'harness.routing.classifier': 'heuristic', 'harness.language': 'en',
+  };
+  const chat = newConversation();
+  chat.title = 'existing';
+  chat.messages.push({ id: 'first', role: 'user', createdAt: 1, status: 'done', parts: [{ type: 'text', text: 'first' }] });
+  const controllers: InstanceType<typeof Controller>[] = [];
+  t.after(async () => {
+    for (const c of controllers) { await c.shutdown(); c.dispose(); }
+    vscode.mock.workspaceDir = old.path;
+    vscode.mock.settings = old.settings;
+    vscode.env.remoteName = old.remote;
+    await rm(root, { recursive: true, force: true });
+  });
+  const launch = async (id: string) => {
+    const context: any = {
+      subscriptions: [], extensionUri: vscode.Uri.file(resolve(__dirname, '..')),
+      globalStorageUri: vscode.Uri.file(join(root, 'profile')), storageUri: vscode.Uri.file(join(root, id)),
+      globalState: vscode.memento(), workspaceState: vscode.memento(), secrets: vscode.secretStorage(),
+    };
+    await context.workspaceState.update('harness.lastConversation', chat.id);
+    await context.workspaceState.update('harness.conversations', [{ id: chat.id, title: chat.title, updatedAt: 1 }]);
+    const ctrl = new Controller(context, vscode.window.createOutputChannel() as any, join(root, 'private'));
+    controllers.push(ctrl);
+    await ctrl.init();
+    const web = vscode.fakeWebview();
+    ctrl.attach(web as any);
+    await web.send({ type: 'ready' });
+    const state = () => web.posted.filter(m => m.type === 'state').at(-1)?.state as ViewState;
+    await until(() => state()?.conversation.id === chat.id, 'idle last chat');
+    return { ctrl, web, state };
+  };
+  mkdirSync(join(root, 'A', 'conversations'), { recursive: true });
+  await writeFile(join(root, 'A', 'conversations', chat.id + '.json'), JSON.stringify(chat));
+  const a = await launch('A');
+  const b = await launch('B');
+  const store = a.ctrl['store'];
+  assert.ok(store.shared);
+  const run = { type: 'send', text: '@claude continue', prefs: b.state().prefs };
+  let warnings = 0;
+  b.ctrl['telegram'].historyBusy = async () => { warnings++; };
+  await store.use((await store.load(chat.id))!, async current => {
+    current.messages.push({ ...current.messages[0], role: 'agent', agent: 'claude', id: 'busy', status: 'streaming' });
+    await store.save(current);
+    await until(() => b.state().historyBlock === 'busy' && b.state().conversation.messages.length === 2, 'B receives the latest checkpoint');
+    assert.equal(b.state().conversation.messages[1].status, 'streaming');
+    await b.web.send(run);
+    await until(() => b.web.posted.some(m => m.type === 'historyRejected' && m.text === run.text), 'draft restored');
+    await b.web.send({ type: 'stop' });
+    await b.web.send({ type: 'deleteChat', id: chat.id });
+    await b.web.send({ type: 'ready' });
+    assert.equal(b.state().conversation.id, chat.id);
+    assert.equal(b.state().conversation.messages.length, 2);
+    await b.web.send({ type: 'newChat' });
+    await until(() => b.state().conversation.id !== chat.id, 'leave preview');
+    const other = b.state().conversation.id;
+    await b.ctrl['telegram']['host'].post({ type: 'openChat', id: chat.id });
+    assert.equal(warnings, 1);
+    // A stale phone callback cannot select a chat that only another workspace has saved.
+    const foreign = Object.assign(newConversation(), { name: 'other workspace' });
+    await store.use(foreign, conv => store.save(conv, false));
+    await b.ctrl['telegram']['host'].post({ type: 'openChat', id: foreign.id });
+    assert.equal(warnings, 2);
+    await b.web.send({ type: 'ready' });
+    assert.equal(b.state().conversation.id, other);
+    await b.web.send({ type: 'openChat', id: chat.id });
+    await until(() => b.state().conversation.id === chat.id, 'reopen preview');
+    current.messages[1].status = 'done';
+    current.title = 'saved by A';
+    await store.save(current);
+  });
+  await until(() => !b.state().historyBlock && b.state().conversation.title === 'saved by A', 'idle after last write');
+  await b.web.send(run);
+  await until(() => !b.state().running && b.state().conversation.messages.length >= 4, 'B answered');
+  await until(() => a.state().conversation.messages.length >= 4 && !a.state().historyBlock, 'idle A follows B');
+  assert.equal(a.state().conversation.messages[1].id, 'busy');
+  assert.equal(a.state().conversation.messages.filter(m => m.role === 'user').length, 2);
+});
