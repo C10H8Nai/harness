@@ -154,6 +154,8 @@ export class OpenCodeAdapter implements AgentAdapter {
         if (!used && !req.answering && !ac.signal.aborted) {
           ready(false);
           // The non-interactive command reads through EOF before it begins.
+          // Avoid a second, incompatible title-generation request on the local text fallback.
+          if (req.textTurn && !req.sessionId) args.push('--title', 'Harness ' + new Date().toISOString());
           const stdin = req.textTurn ? brief + req.textFallback : prompt;
           res = await runJsonl(path, args, { cwd: req.cwd, stdin, signal: ac.signal, env: runEnv, log: this.log }, (line) => {
             if (!expired) timers.event();

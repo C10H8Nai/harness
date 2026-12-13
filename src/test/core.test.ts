@@ -2567,21 +2567,29 @@ server.listen(0,'127.0.0.1',()=>{
     assert.equal(outcome.text, 'plain');
     assert.equal(other.trace().filter((x) => x.input).length, 0);
   }
-  for (const role of ['first', 'answer', 'stale']) {
+  for (const role of ['fresh', 'first', 'answer', 'stale']) {
     const name = 'no-service-' + role;
+    const initial = role === 'first' || role === 'fresh';
     const turn = start(name, { askUser: undefined, memberTool: undefined, prompt: 'private data',
+      sessionId: role === 'fresh' ? undefined : 'ses_' + name,
       textTurn: () => role !== 'stale', textFallback: role === 'answer' ? undefined : 'hello' });
     const result = await turn.result;
     const calls = turn.trace();
     assert.equal(calls.filter((c) => c.action === 'serve').length, 1);
-    assert.equal(result.ok, role === 'first', role);
-    assert.equal(calls.filter((c) => c.action === 'run').length, role === 'first' ? 1 : 0);
-    if (role === 'first') {
+    assert.equal(result.ok, initial, role);
+    assert.equal(calls.filter((c) => c.action === 'run').length, initial ? 1 : 0);
+    if (initial) {
       assert.equal(result.text, 'plain');
       assert.equal(result.notice, t().question.opencodeUnavailable);
       const plain = calls.find((c) => c.stdin);
       assert.equal(plain.stdin, 'hello');
-      assert.equal(plain.args[plain.args.indexOf('--session') + 1], 'ses_' + name);
+      if (role === 'fresh') {
+        assert.ok(!plain.args.includes('--session'));
+        assert.match(plain.args[plain.args.indexOf('--title') + 1], /^Harness /);
+      } else {
+        assert.equal(plain.args[plain.args.indexOf('--session') + 1], 'ses_' + name);
+        assert.ok(!plain.args.includes('--title'));
+      }
     } else assert.equal(result.error, t().question.localUnavailable);
   }
   // A text-only turn has no native forms or MCP server, and must not fall back to a new session.
