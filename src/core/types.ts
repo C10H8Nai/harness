@@ -620,6 +620,9 @@ export interface ViewState {
   /** `name` and `blank`: see the store's index (P01S01C04). */
   saveStatus?: 'failed' | 'retrying' | 'retryFailed';
   historyProject?: string;
+  historyRunning?: string[];
+  historyUnsaved?: string[];
+  historyFocus?: import('./historySearch').SearchFocus;
   moreHistory?: boolean;
   morePinned?: boolean;
   moreArchived?: boolean;

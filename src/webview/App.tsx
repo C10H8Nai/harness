@@ -1,3 +1,4 @@
+import { useHistoryFocus } from './historyFocus';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { pickReviewer, withMembers } from '../core/members';
 import { exhaustedUntil, spentUntil } from '../core/quota';
@@ -130,6 +131,8 @@ export function App() {
     setAtBottom(true);
   }, [conversationId]);
 
+  useHistoryFocus(state?.historyFocus, conversationId, scroller, stick);
+
   // Which chat this view shows, for VS Code to hand back if it restores the panel after a reload.
   useEffect(() => {
     if (conversationId && prefs) saveUiState({ ...panelMemory(conversationId, hasMessages, prefs) });
@@ -246,7 +249,7 @@ export function App() {
                 const startsRound =
                   piece?.first !== false && m.round && (m.kind === 'brainstorm' || m.kind === 'debate') && messages[i - 1]?.round !== m.round;
                 return (
-                  <div key={key} id={`msg-${key}`}>
+                  <div key={key} data-message={m.id} id={`msg-${key}`}>
                     {startsRound && <RoundHeader kind={m.kind!} agents={rounds.get(m.round!)?.join(', ') ?? ''} locale={state.locale} />}
                     {view(m, piece)}
                   </div>

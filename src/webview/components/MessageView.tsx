@@ -171,7 +171,7 @@ function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props)
 
         <div className={cx('msg-content', collapsible && !expanded && 'collapsed')}>
           {/* The turn over and only background tasks left (P01S14): its tools show as done, none is still going. */}
-          <Parts parts={live && tail ? hideStreamingSuggestion(parts) : parts} live={live && tail && !asking && !m.turnEnded} />
+          <Parts start={piece && own.length ? m.parts.indexOf(own[0]) : 0} parts={live && tail ? hideStreamingSuggestion(parts) : parts} live={live && tail && !asking && !m.turnEnded} />
         </div>
         {m.incoming?.map((ref, i) => {
           if (!shows(ref.id)) return null;
@@ -194,7 +194,7 @@ function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props)
         )}
         {tail && m.plan && <PlanCard tasks={m.plan} title={m.kind === 'report' ? s.nextIteration((m.iteration ?? 1) + 1) : undefined} />}
         {collapsible && (
-          <button className="link-button" onClick={() => setExpanded((v) => !v)}>
+          <button className="link-button history-expand" onClick={() => setExpanded((v) => !v)}>
             {expanded ? s.collapse : s.expand}
           </button>
         )}
@@ -258,12 +258,12 @@ function RouteReason({ route }: { route: RouteInfo }) {
   );
 }
 
-function Parts({ parts, live }: { parts: Part[]; live: boolean }) {
+function Parts({ parts, live, start }: { parts: Part[]; live: boolean; start: number }) {
   // Consecutive tool calls collapse into one group between paragraphs of text.
-  const blocks: ({ kind: 'text'; text: string } | { kind: 'tools'; tools: ToolPart[] })[] = [];
-  for (const p of parts) {
+  const blocks: ({ kind: 'text'; text: string; part: number } | { kind: 'tools'; tools: ToolPart[] })[] = [];
+  for (const [index, p] of parts.entries()) {
     if (p.type === 'text') {
-      if (p.text.trim()) blocks.push({ kind: 'text', text: p.text });
+      if (p.text.trim()) blocks.push({ kind: 'text', text: p.text, part: start + index });
     } else {
       const last = blocks[blocks.length - 1];
       if (last?.kind === 'tools') last.tools.push(p);
@@ -273,7 +273,7 @@ function Parts({ parts, live }: { parts: Part[]; live: boolean }) {
   return (
     <>
       {blocks.map((b, i) =>
-        b.kind === 'text' ? <Markdown key={i} text={b.text} /> : <ToolGroup key={i} tools={b.tools} live={live && i === blocks.length - 1} />,
+        b.kind === 'text' ? <Markdown key={i} text={b.text} part={b.part} /> : <ToolGroup key={i} tools={b.tools} live={live && i === blocks.length - 1} />,
       )}
     </>
   );

@@ -2140,3 +2140,219 @@ test('history actions: live writes, unopened rows, stale prompts, delete failure
   assert.equal(await read(), undefined);
   assert.equal(await a.load(id), undefined);
 });
+
+test('history search: only public sources, literal punctuation, a single count per message or card', async () => {
+  const { searchConversation } = await import('../core/historySearch');
+  const { newConversation } = await import('../core/orchestrator');
+  const text = (text: string) => ({ type: 'text', text });
+  const card = {
+    id: 'card', status: 'answered', questions: [
+      { id: 'q', header: '茶點', prompt: '飲料嗎', options: [{ id: 'privateOption', label: '果汁', description: '柳橙' }] },
+      { id: 's', secret: true, prompt: 'privatePrompt', options: [{ id: 's1', label: 'privateLabel' }] },
+    ], answers: { q: { options: ['privateOption'], text: '再加一份水果' }, s: { text: 'privateAnswer' } },
+  };
+  const chat = Object.assign(newConversation(), {
+    name: '果汁配方', title: '原標題果汁', sessions: { claude: 'privateSession' },
+    draft: 'privateDraft', followups: [{ text: 'privateUnread' }, { posted: 'u', text: '已送入' }],
+    messages: [
+      { id: 'u', role: 'user', steered: ['claude', 'codex'], parts: [text('已送入，喝完紅茶再喝果汁')] },
+      { id: 'a', role: 'agent', questions: [card], prompt: 'privateInstruction', suggestion: 'privateNext',
+        parts: [text('第一段'), { type: 'tool', detail: 'privateArgs' }, text('GETVALUE() 和 a.b[0] 果汁果汁'), text('末段原文')] },
+      { id: 'b', role: 'agent', incoming: [card], parts: [text('aXb0\n<!-- next: privateTrailer -->')] },
+      { id: 'p', role: 'agent', kind: 'plan', parts: [text('公開計畫\n```team-plan\nprivatePlan'), text('privateRest')] },
+      { id: 'md', role: 'agent', parts: [text('已經**合進** `nai` 的 [清單](https://example.org)裡。')] },
+      { id: 'code', role: 'agent', parts: [text('```text\n保留 **原碼** 不合併\n```')] },
+      { id: 'sys', role: 'system', parts: [text('系統公告')], attachments: ['privateBody'] },
+    ],
+  });
+  const find = (q: string) => searchConversation(chat, q);
+  for (const q of ['配方', '原標題', '茶點', '飲料嗎', '柳橙', '已送入', '系統公告', '公開計畫', '紅茶再喝']) {
+    assert.equal(find(q).length, 1, q);
+  }
+  assert.deepEqual(find('果汁').map(h => h.card ?? h.message), [undefined, 'u', 'a', 'card']);
+  assert.equal(find('再加一份')[0].card, 'card');
+  assert.equal(find('getvalue()')[0].match, 'GETVALUE()');
+  assert.deepEqual(find('a.b[0]').map(h => h.part), [2]);
+  assert.equal(find('末段原文')[0].part, 3);
+  const inline = find('合進 NAI 的')[0];
+  assert.deepEqual([inline.before, inline.match, inline.after], ['已經', '合進 nai 的', ' 清單裡。']);
+  assert.equal(find('nai 的 清單裡').length, 1);
+  assert.equal(find('**合進** `nai`').length, 1);
+  assert.equal(find('保留 原碼').length, 0);
+  assert.equal(find('保留 **原碼**').length, 1);
+  assert.deepEqual(find('第一段GETVALUE'), []);
+  assert.deepEqual(find('private'), []);
+  for (const q of ['aX', '公開計畫', '飲料', '系統']) assert.doesNotMatch(JSON.stringify(find(q)), /private/);
+  card.status = 'sending';
+  assert.deepEqual(find('再加一份'), []);
+});
+
+test('history search: full saved list, bounded batches, cancellation, project and view isolation', async t => {
+  const { ConversationStore } = await import('../host/store');
+  const { HistorySearch } = await import('../host/historySearch');
+  const { newConversation } = await import('../core/orchestrator');
+  const { rm, writeFile, mkdir } = await import('node:fs/promises');
+  const root = mkdtempSync(join(tmpdir(), 'harness-search-'));
+  const context: any = { storageUri: vscode.Uri.file(root), workspaceState: vscode.memento() };
+  const store = new ConversationStore(context);
+  const search = new HistorySearch(store);
+  const view = vscode.fakeWebview() as any, other = vscode.fakeWebview() as any;
+  const initial = vscode.mock.workspaceDir;
+  t.after(async () => {
+    vscode.mock.workspaceDir = initial;
+    search.dispose(); store.dispose();
+    await rm(root, { recursive: true, force: true });
+  });
+  const dir = join(root, 'conversations');
+  await mkdir(dir);
+  const entries = Array.from({ length: 108 }, (_, i) => ({
+    id: 'item' + i, title: 'old ' + i, updatedAt: 200 - i, pinned: i === 3, archived: i === 107,
+  }));
+  await context.workspaceState.update('harness.conversations', entries);
+  for (const [i, entry] of entries.entries()) {
+    const chat = { ...newConversation(), ...entry, messages: [{ id: 'm', role: 'user', parts: [{ type: 'text',
+      text: i >= 106 ? 'x'.repeat(150000) + 'Keyword' : 'unchanged' }] }] };
+    await writeFile(join(dir, entry.id + '.json'), i === 4 ? '{' : JSON.stringify(chat));
+  }
+  const query = { type: 'searchHistory', project: store.project, request: 'active', query: 'keyword' } as const;
+  const now = performance.now();
+  let first = 0;
+  const post = view.postMessage;
+  view.postMessage = (m: unknown) => {
+    if (!first) first = performance.now() - now;
+    return post(m);
+  };
+  await search.start(view, query);
+  const frames = view.posted;
+  assert.ok(frames.length > 1 && !frames[0].done && frames.at(-1).done && frames.at(-1).partial);
+  const results = frames.flatMap((m: any) => m.rows);
+  assert.deepEqual(results.map((r: any) => r.id), ['item106', 'item107']);
+  assert.ok(results[1].archived && JSON.stringify(results).length < 900);
+  assert.equal(store.lastId(), undefined);
+  console.log('Search first batch and full list (ms)', Math.round(first), Math.round(performance.now() - now));
+  const oldRead = store.readSaved.bind(store);
+  let release!: () => void, entered!: () => void;
+  const pausing = new Promise<void>(resolve => { entered = resolve; });
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  store.readSaved = async id => { entered(); await hold; return oldRead(id); };
+  const late = search.start(other, { ...query, request: 'late' });
+  await pausing;
+  store.readSaved = oldRead;
+  await search.start(other, { ...query, query: 'old', request: 'current' });
+  release();
+  await late;
+  assert.ok(other.posted.length && other.posted.every((m: any) => m.request === 'current'));
+  assert.ok(other.posted.every((m: any) => m.rows.length <= 12));
+  const hit = { ...query, type: 'openHistoryHit', id: results[0].id, hit: results[0].hits[0] } as const;
+  const owner = {};
+  let opens = 0;
+  const reveal = async () => { opens++; return owner; };
+  await search.open(other, hit, () => undefined, reveal);
+  store.readSaved = async () => { throw new Error('Foreign clicks must not read the project'); };
+  await search.open(view, { ...hit, project: 'foreign' }, () => undefined, reveal);
+  store.readSaved = oldRead;
+  await search.open(view, hit, newConversation, reveal);
+  assert.equal(opens, 0);
+  await search.open(view, hit, () => undefined, reveal);
+  assert.equal(opens, 1);
+  const target = search.target(owner, hit.id)!;
+  assert.equal(target.hit.message, 'm');
+  search.located(owner, target.token);
+  assert.equal(search.target(owner, hit.id), undefined);
+  for (const action of ['close', 'clear', 'workspace']) {
+    const before = frames.length;
+    let resume!: () => void, started!: () => void;
+    const reading = new Promise<void>(resolve => { started = resolve; });
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    store.readSaved = async id => { started(); await gate; return oldRead(id); };
+    const active = search.start(view, query);
+    await reading;
+    if (action === 'close') search.close(view);
+    if (action === 'clear') await search.start(view, { ...query, query: '' });
+    if (action === 'workspace') vscode.mock.workspaceDir = root;
+    resume();
+    await active;
+    assert.equal(frames.length, before, action);
+  }
+});
+
+test('history search: replace only affected saved results, invalidate stale clicks and deleted records', async t => {
+  if (process.platform !== 'win32' && process.platform !== 'linux') return t.skip();
+  const { HistorySearch } = await import('../host/historySearch');
+  const { ConversationStore } = await import('../host/store');
+  const { newConversation } = await import('../core/orchestrator');
+  const { rm } = await import('node:fs/promises');
+  const root = mkdtempSync(join(tmpdir(), 'harness-search-two-'));
+  const old = { path: vscode.mock.workspaceDir, remote: vscode.env.remoteName };
+  vscode.mock.workspaceDir = root;
+  vscode.env.remoteName = undefined;
+  const open = (who: string) => new ConversationStore({
+    globalStorageUri: vscode.Uri.file(join(root, 'profile')), storageUri: vscode.Uri.file(join(root, who)),
+    workspaceState: vscode.memento(),
+  } as any, undefined, undefined, join(root, 'private'));
+  const a = open('A'), b = open('B');
+  const view = vscode.fakeWebview() as any;
+  const search = new HistorySearch(b);
+  t.after(async () => {
+    search.dispose(); a.dispose(); b.dispose();
+    vscode.mock.workspaceDir = old.path;
+    vscode.env.remoteName = old.remote;
+    await rm(root, { recursive: true, force: true });
+  });
+  await Promise.all([a.ready, b.ready]);
+  const chat = newConversation(), stable = newConversation();
+  chat.name = 'Alpha';
+  stable.name = 'Alpha stable';
+  await a.use(stable, current => a.save(current));
+  await a.use(chat, current => a.save(current));
+  await b.refresh();
+  const q = { type: 'searchHistory', query: 'Alpha', project: b.project, request: '1' } as const;
+  await search.start(view, q);
+  const row = view.posted.at(-1).rows.find((r: any) => r.id === chat.id);
+  const hit = { ...q, type: 'openHistoryHit', id: chat.id, hit: row.hits[0] } as const;
+  const read = b.readSaved.bind(b);
+  const reads: string[] = [];
+  b.readSaved = async id => { reads.push(id); return read(id); };
+  await a.use(chat, async current => { current.name = 'Alpha new'; current.archived = true; await a.save(current); });
+  await b.refresh();
+  await until(() => view.posted.some((p: any) => p.rows.some((r: any) => r.name === 'Alpha new' && r.archived)), 'update');
+  assert.ok(!reads.includes(stable.id));
+  let opens = 0;
+  const reveal = async () => { opens++; return {}; };
+  await search.open(view, hit, () => undefined, reveal);
+  assert.equal(opens, 0);
+  const updated = view.posted.flatMap((p: any) => p.rows).find((r: any) => r.name === 'Alpha new');
+  const title = { ...hit, hit: updated.hits[0] };
+  const owner = {};
+  await search.open(view, title, () => undefined, async () => owner);
+  assert.equal(view.posted.at(-1).type, 'historyOpened');
+  assert.equal(search.target(owner, chat.id), undefined);
+  await search.start(view, q);
+  await a.remove(chat.id);
+  await b.refresh();
+  await until(() => view.posted.some((p: any) => p.type === 'historyResults' && p.removed.includes(chat.id)), 'delete');
+  await search.open(view, { ...hit, hit: updated.hits[0] }, () => undefined, reveal);
+  assert.equal(opens, 0);
+  assert.equal(await a.load(chat.id), undefined);
+
+  // Search only the saved copy, but opening the result must preserve a newer, unsaved reply.
+  const prepare = b.shared!.prepare.bind(b.shared);
+  b.shared!.prepare = () => async () => { throw new Error('storage full'); };
+  await b.use(stable, async current => {
+    current.title = 'new unsaved reply';
+    await b.save(current);
+  });
+  b.shared!.prepare = prepare;
+  assert.equal(b.saveStatus(stable.id), 'failed');
+  const fresh = vscode.fakeWebview() as any;
+  await search.start(fresh, q);
+  const entry = fresh.posted.flatMap((p: any) => p.rows).find((r: any) => r.id === stable.id);
+  assert.notEqual(entry.title, 'new unsaved reply');
+  let opened: string | undefined;
+  await search.open(fresh, { ...hit, id: stable.id, hit: entry.hits[0] }, () => undefined, async current => {
+    opened = current.title;
+    return owner;
+  });
+  assert.equal(opened, 'new unsaved reply');
+  assert.deepEqual(b.page({ pinned: 1, recent: 1, archived: 1 }).historyUnsaved, [stable.id]);
+});

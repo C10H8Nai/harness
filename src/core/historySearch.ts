@@ -1,0 +1,109 @@
+import MarkdownIt from 'markdown-it';
+import { stripPlanBlock } from './plan';
+import type { ChatMessage, Conversation, ViewState } from './types';
+
+export interface SearchHit {
+  message?: string;
+  part?: number;
+  card?: string;
+  before: string;
+  match: string;
+  after: string;
+}
+
+export type SearchRow = ViewState['history'][number] & { hits: SearchHit[] };
+export type SearchFocus = { token: string; id: string; hit: SearchHit };
+
+// Old files have no cards. Only the original question owns its public answer, never an incoming reference.
+interface SavedCard {
+  id: string;
+  status: string;
+  questions: {
+    id: string; secret?: boolean; prompt: string; header?: string;
+    options: { id: string; label: string; description?: string }[];
+  }[];
+  answers?: Record<string, { options: string[]; text?: string }>;
+}
+
+function* cardText(card: SavedCard) {
+  for (const q of card.questions) {
+    if (q.secret) continue;
+    yield q.header;
+    yield q.prompt;
+    for (const option of q.options) {
+      yield option.label;
+      yield option.description;
+    }
+    if (card.status === 'answered') yield card.answers?.[q.id]?.text;
+    // Selected option IDs are private. Their labels were already included above.
+  }
+}
+
+// Use the same inline grammar as the transcript. Keep code blocks literal and never join separate blocks.
+const markdown = new MarkdownIt({ html: false, breaks: true });
+function* renderedBlocks(text: string) {
+  for (const block of markdown.parse(text, {})) {
+    if (block.type !== 'inline' || !block.children) continue;
+    yield block.children.map(token => {
+      if (token.type === 'softbreak' || token.type === 'hardbreak') return '\n';
+      return token.type === 'text' || token.type === 'code_inline' ? token.content : '';
+    }).join('');
+  }
+}
+
+function* body(m: ChatMessage): Generator<[number, string]> {
+  const plan = m.kind === 'plan' || m.kind === 'report';
+  for (const [index, part] of m.parts.entries()) {
+    if (part.type !== 'text') continue;
+    let text = part.text;
+    if (plan) text = stripPlanBlock(text);
+    if (m.role === 'agent') {
+      // A saved stream may still contain the private next-message trailer.
+      const start = text.lastIndexOf('<!--');
+      if (start >= 0 && /^<!--[ \t]*next[ \t]*:/i.test(text.slice(start)) &&
+        !text.slice(text.lastIndexOf('\n', start) + 1, start).trim()) text = text.slice(0, start);
+    }
+    yield [index, text];
+    if (plan && text !== part.text) break;
+  }
+}
+
+/** Count sources, not occurrences. Never concatenate adjacent fields or serialize a message into a snippet. */
+export function searchConversation(chat: Conversation, query: string): SearchHit[] {
+  const hits: SearchHit[] = [];
+  if (!query.trim()) return hits;
+  const pattern = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+  function find(text: string | undefined, message?: string, part?: number, card?: string) {
+    if (!text) return false;
+    const found = pattern.exec(text);
+    if (!found) return false;
+    const { index } = found;
+    const end = index + found[0].length;
+    hits.push({
+      message, part, card,
+      before: (index > 44 ? '…' : '') + text.slice(Math.max(0, index - 44), index),
+      match: found[0],
+      after: text.slice(end, end + 60) + (text.length > end + 60 ? '…' : ''),
+    });
+    return true;
+  }
+  if (!find(chat.name)) find(chat.title);
+  for (const m of chat.messages) {
+    if (m.role !== 'agent' && m.role !== 'system' && m.role !== 'user') continue;
+    for (const [part, text] of body(m)) {
+      // Search the visible phrase first for a readable snippet. Raw Markdown remains searchable too.
+      if (m.role !== 'system' && /[`*_\[&\\]/.test(text)) {
+        let found = false;
+        for (const block of renderedBlocks(text)) {
+          if (find(block, m.id, part)) { found = true; break; }
+        }
+        if (found) break;
+      }
+      if (find(text, m.id, part)) break;
+    }
+    for (const card of (m as ChatMessage & { questions?: SavedCard[] }).questions ?? []) {
+      for (const field of cardText(card)) if (find(field, m.id, undefined, card.id)) break;
+    }
+  }
+  return hits;
+}

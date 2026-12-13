@@ -37,9 +37,9 @@ md.renderer.rules.code_inline = (tokens, idx) => {
 };
 
 /** Agent output rendered as markdown; file references and links route through the extension host. */
-export const Markdown = memo(function Markdown({ text }: { text: string }) {
+export const Markdown = memo(function Markdown({ text, part }: { text: string; part?: number }) {
   const html = useMemo(() => md.render(text), [text]);
-  return <div className="markdown" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
+  return <div className="markdown" data-part={part} onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
 });
 
 function onClick(e: MouseEvent<HTMLDivElement>) {

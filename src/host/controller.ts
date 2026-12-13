@@ -45,6 +45,7 @@ import { quickInputUi, runAddMember, saveCliAgent, savedPaths, saveMember, type 
 import { BRIDGE_BRANDS, bridgeDraft, descriptorDir, guideUri, onboardingText } from './cliBridges';
 import type { Conversation } from '../core/types';
 import { ConversationStore } from './store';
+import { HistorySearch } from './historySearch';
 import { manageHistory } from './historyActions';
 import { renderHtml } from './html';
 import { TelegramService } from './telegram/service';
@@ -96,6 +97,7 @@ export class Controller implements vscode.Disposable {
   /** The settings of each member the user added, by id: what its adapter runs with and whether it is on. */
   private extra = new Map<AgentId, ExtraAgentSetting>();
   private readonly store: ConversationStore;
+  private readonly search: HistorySearch;
   private readonly sessions = new Set<ChatSession>();
   private readonly releasing = new Set<ChatSession>();
   private readonly readyViews = new WeakSet<vscode.Webview>();
@@ -155,6 +157,7 @@ export class Controller implements vscode.Disposable {
     const router = new Router(() => this.routerConfig(), this.adapters, () => scratch, () => this.modelChoices('gemini'));
 
     this.store = new ConversationStore(context, () => this.scheduleEmit(), () => void this.refreshShared(), historyBase);
+    this.search = new HistorySearch(this.store);
     this.limits = context.globalState.get('harness.limits', {});
     this.avatarDir = vscode.Uri.joinPath(context.globalStorageUri, 'avatars');
     // Shared by every window; another window's change re-renders this one.
@@ -448,7 +451,7 @@ export class Controller implements vscode.Disposable {
       return action.catch((e) => this.log.error(`handler: ${String(e)}`));
     });
     webview.html = renderHtml(webview, this.context.extensionUri, locale());
-    return sub;
+    return new vscode.Disposable(() => { this.search.close(webview); sub.dispose(); });
   }
 
   async openInEditor(): Promise<void> {
@@ -667,9 +670,9 @@ export class Controller implements vscode.Disposable {
     this.scheduleEmit();
   }
 
-  private async openChat(session: ChatSession, id: string, inPlace: boolean): Promise<void> {
+  private async openChat(session: ChatSession, id: string, inPlace: boolean, saved?: Conversation): Promise<void> {
     if (session.orch.conversation.id === id) return;
-    const conv = !this.owner(id) ? await this.store.load(id) : undefined;
+    const conv = saved ?? (!this.owner(id) ? await this.store.load(id) : undefined);
     // A second selection can replace the sidebar while the history file is being read.
     if (!inPlace && session.kind === 'background') return;
     if (inPlace && this.store.shared?.reason(id)) return this.telegram.historyBusy();
@@ -883,6 +886,18 @@ export class Controller implements vscode.Disposable {
   }
 
   private async handle(session: ChatSession, m: ToHost, phone = false): Promise<void> {
+    const view = session.webview;
+    if (m.type === 'searchHistory') return !phone && view ? this.search.start(view, m) : undefined;
+    if (m.type === 'historyLocated') return phone ? undefined : this.search.located(session, m.token);
+    if (m.type === 'openHistoryHit') {
+      if (phone || !view) return;
+      await this.search.open(view, m, () => this.owner(m.id)?.orch.conversation, async saved => {
+        if (session.webview !== view) return;
+        await this.openChat(session, m.id, false, saved);
+        return this.owner(m.id);
+      });
+      return this.scheduleEmit();
+    }
     if (m.type === 'syncHistory') return this.store.refresh();
     if (m.type === 'historyAction') {
       if (phone) return;
@@ -1211,10 +1226,12 @@ export class Controller implements vscode.Disposable {
       ...(returned.length && { returned }),
       conversation: session.orch.conversation,
       historyBlock: desktop ? this.store.blocked(session.orch.conversation) : undefined,
+      historyFocus: desktop ? this.search.target(session, session.orch.conversation.id) : undefined,
       historyProblem: desktop && this.store.shared?.problem,
       externalHistory: !desktop && !!this.store.blocked(session.orch.conversation),
       saveStatus: desktop ? this.store.saveStatus(session.orch.conversation.id) : undefined,
       ...page,
+      ...(desktop && { historyRunning: [...this.sessions].filter(item => item.orch.running).map(item => item.orch.conversation.id) }),
       history: desktop ? page.history.map((e) => this.owner(e.id)?.orch.running ? { ...e, running: true } : e) : page.history,
       agents: AGENT_IDS.map((id) => ({
         id,
@@ -1390,6 +1407,7 @@ export class Controller implements vscode.Disposable {
       for (const adapter of Object.values(this.adapters)) adapter.dispose?.();
       await this.store.finish();
       await this.store.setLast(keptChat(last.orch.conversation) ? last.orch.conversation.id : undefined);
+      this.search.dispose();
       this.store.dispose();
     })());
   }

@@ -185,6 +185,8 @@ export class SharedHistory {
     return this.cache.get(id)?.entry.blocked ?? (this.occupied.has(id) ? 'busy' : undefined);
   }
 
+  version(id: string): string | undefined { return this.cache.get(id)?.version; }
+
   entries(): HistoryEntry[] {
     return Array.from(this.cache, ([id, { entry }]) => ({ ...entry, blocked: this.reason(id) }))
       .sort((a, b) => b.updatedAt - a.updatedAt);
