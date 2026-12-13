@@ -46,7 +46,7 @@ export type Mode = 'auto' | 'team' | 'brainstorm';
  * the lead plans and checks team work, the moderator sums up a discussion.
  */
 export type Role = 'owner' | 'lead' | 'moderator';
-export type PreferencePick = 'mode' | Role;
+export type PreferencePick = 'mode' | Role | 'reviewer';
 /** Spend profile: shifts the routed tier down (eco) or up (max). */
 export type Profile = 'eco' | 'balanced' | 'max';
 
@@ -464,6 +464,8 @@ export interface ChatMessage {
    * itself stays one message.
    */
   splits?: { at: number; message: string }[];
+  /** Cards end the preceding stretch. The next one follows the last visible message and any earlier exchanges. */
+  questionCuts?: { at: number; after: string; order: number; steers: number; card?: string }[];
   /** Stopped because the window went away (a crash, a reload) while it ran, not by the CEO (P01S13). */
   interrupted?: boolean;
   /** Tasks this run left running in the background, and how each ended (P01S14). */

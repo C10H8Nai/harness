@@ -4930,3 +4930,103 @@ test('P01S15C07: OpenCode receives the choice value and complete note in its sin
   assert.deepEqual(answer({ answers: { 0: { options: ['0'], text: 'light blue' } } }), { answer: { q0: 'B, light blue' } });
   assert.deepEqual(answer({ answers: { 0: { options: [], text: 'indigo' } } }), { answer: { q0: 'indigo' } });
 });
+
+test('P01S15C08: a reply, clarification and follow-up precede the conclusion, including after reload', () => {
+  const { runs: [a, b] } = memberPage(['a', 'b']);
+  const say = (work: ChatMessage, text: string) => work.parts.push({ type: 'text', text });
+  say(a.owner, 'intro');
+  say(b.owner, 'other work');
+  const first = a.ask('b');
+  say(b.owner, 'checking');
+  const clarify = b.ask('a', { clarifies: first.id });
+  a.reply(clarify.id, 'spec');
+  clarify.ack(true);
+  say(b.owner, 'answer');
+  b.reply(first.id, 'ok');
+  first.ack(true);
+  say(a.owner, 'next');
+  const second = a.ask('b');
+  b.reply(second.id, 'second');
+  second.ack(true);
+  say(a.owner, 'conclusion');
+  const next: ChatMessage = { id: 'later', createdAt: 1, role: 'user', status: 'done', parts: [{ type: 'text', text: 'later' }] };
+  const rows = messageRows(JSON.parse(JSON.stringify([a.owner, b.owner, next])));
+  assert.deepEqual(rows.flatMap(({ message, piece }) => [
+    ...(piece?.parts ?? message.parts).map((p) => p.type === 'text' ? p.text : p.id),
+    ...(piece?.card ? [message.id + ':' + piece.card] : []),
+  ]), ['intro', 'a:' + first.id, 'other work', 'checking', 'b:' + clarify.id, 'a:' + clarify.id,
+    'answer', 'b:' + first.id, 'next', 'a:' + second.id, 'b:' + second.id, 'conclusion', 'later']);
+  for (const id of ['a', 'b']) {
+    const pieces = rows.filter((r) => r.message.id === id);
+    assert.equal(pieces.filter((r) => r.piece?.first).length, 1);
+    assert.equal(pieces.filter((r) => r.piece?.last).length, 1);
+  }
+  assert.equal(new Set(rows.map((r) => r.key)).size, rows.length);
+});
+
+test('P01S15C08: a steer between two questions stays between their cards, old transcripts stay intact', () => {
+  const ids = ['a', 'b'];
+  const { runs: [a, b] } = memberPage(ids);
+  const one = a.ask('b');
+  b.reply(one.id, 'ok');
+  one.ack(true);
+  const guide: ChatMessage = { id: 'guide', role: 'user', createdAt: 1, status: 'done', parts: [] };
+  ids.push(guide.id);
+  a.owner.splits = [{ at: 0, message: guide.id }];
+  const two = a.ask('b');
+  b.reply(two.id, 'ok');
+  two.ack(true);
+  a.owner.parts.push({ type: 'text', text: 'end' });
+  const rows = messageRows([a.owner, b.owner, guide]);
+  const sender = rows.filter((r) => r.message !== b.owner);
+  assert.deepEqual(sender.map((r) => r.piece?.card ?? r.message.id), [one.id, guide.id, two.id, 'a']);
+  const legacy = { ...a.owner, splits: undefined, questionCuts: undefined };
+  assert.equal(messageRows([legacy])[0].piece, undefined);
+});
+
+test('P01S15C08: a woken reply starts a new block without a tool part', async () => {
+  const { calls, conv, send, ask } = memberSession();
+  const run = send('@claude work');
+  calls[0].emit({ kind: 'text', delta: 'before' });
+  const question = ask(0);
+  const id = conv.messages[1].questions![0].id;
+  calls[1].emit({ kind: 'text', delta: 'reply' });
+  calls[1].req.memberTool!('reply_member', { question_id: id, answer: 'ok' }, () => true)(true);
+  question.ack(true);
+  calls[1].finish('reply');
+  calls[0].emit({ kind: 'text', delta: 'after', newBlock: true });
+  calls[0].finish('before\n\nafter');
+  await run;
+  const rows = messageRows(JSON.parse(JSON.stringify(conv.messages))).filter((r) => r.message.role === 'agent');
+  assert.deepEqual(rows.map(({ piece }) => [piece?.parts.map((p) => p.type === 'text' && p.text), piece?.card]),
+    [[['before'], id], [['reply'], id], [['after'], undefined]]);
+});
+
+test('P01S15C08: an incoming question and a proxy answer do not split a table being streamed', async () => {
+  for (const proxy of [false, true]) {
+    const { calls, conv, send, ask, session } = memberSession();
+    const job = send('@claude @codex work');
+    const codex = calls[1];
+    const header = '| file | result |\n| --- | --- |\n| a | passed |';
+    codex.emit({ kind: 'text', delta: '| file | res' });
+    const question = ask(0);
+    const id = conv.messages[1].questions![0].id;
+    codex.emit({ kind: 'text', delta: 'ult |\n| --- | --- |\n| a | pa' });
+    if (proxy) {
+      assert.ok(session.orch.members.answer(id, { answers: { 0: { options: [], text: 'ok' } } }));
+    }
+    codex.emit({ kind: 'text', delta: 'ssed |' });
+    if (!proxy) codex.req.memberTool!('reply_member', { question_id: id, answer: 'ok' }, () => true)(true);
+    question.ack(true);
+    codex.emit({ kind: 'text', delta: 'next', newBlock: true });
+    codex.finish(header + '\n\nnext');
+    calls[0].finish('done');
+    await job;
+    const saved: ChatMessage[] = JSON.parse(JSON.stringify(conv.messages));
+    const work = saved.find((m) => m.agent === 'codex')!;
+    assert.equal(messageText(work), header + '\n\nnext');
+    const rows = messageRows(saved).filter((r) => r.message === work);
+    assert.deepEqual(rows.flatMap((r) => r.piece!.parts), [{ type: 'text', text: header }, { type: 'text', text: 'next' }]);
+    assert.equal(rows.filter((r) => r.piece?.card === id).length, 1);
+  }
+});
