@@ -3088,6 +3088,9 @@ test('stop this turn only (P01S14C02): only the turn of the run with background 
 type AcpStep =
   | { update: object }
   | { ask: object }
+  | { rpc: { id: number; method: string; params: object }; async?: boolean }
+  | { awaitReply: number }
+  | { disconnect: true }
   | { reply: object }
   /** Answers the oldest open prompt with a JSON-RPC error. */
   | { fail: object }
@@ -3142,6 +3145,11 @@ async function play() {
   fs.writeFileSync(file, String(n + 1));
   for (const s of o.turns[Math.min(n, o.turns.length - 1)]) {
     if (s.update) out({ method: 'session/update', params: { sessionId: sid, update: s.update } });
+    else if (s.rpc) {
+      out({ ...s.rpc, params: { sessionId: sid, ...s.rpc.params } });
+      if (!s.async) while (!answers.has(s.rpc.id)) await next();
+    } else if (s.awaitReply) { while (!answers.has(s.awaitReply)) await next(); }
+    else if (s.disconnect) { process.stderr.write('stream was interrupted'); process.exit(1); }
     else if (s.ask) {
       const id = 'ask' + ++seq;
       out({ id, method: 'session/request_permission', params: { sessionId: sid, toolCall: s.ask, options: [
@@ -3173,7 +3181,10 @@ lines.on('line', (line) => {
   if (m.method === 'session/resume') { sid = m.params.sessionId; return out({ id: m.id, result: { configOptions: o.options } }); }
   if (m.method === 'session/load') {
     sid = m.params.sessionId;
-    for (const update of o.load) out({ method: 'session/update', params: { sessionId: sid, update } });
+    for (const update of o.load) {
+      if (update.rpc) out({ ...update.rpc, params: { sessionId: sid, ...update.rpc.params } });
+      else out({ method: 'session/update', params: { sessionId: sid, update } });
+    }
     return out({ id: m.id, result: { configOptions: o.options } });
   }
   if (m.method === 'session/set_config_option') {
@@ -3295,7 +3306,7 @@ test('acp: resuming follows the CLI\'s capabilities; without any, the old sessio
 });
 
 /** One message to Gemini at full access through the orchestrator, in a tab that already has session S-old. */
-async function askOld(bin: string, ws: string): Promise<{ status: string; error?: string; sessions?: string }> {
+async function askOld(bin: string, ws: string, onChange?: (orch: Orchestrator) => void): Promise<{ status: string; error?: string; sessions?: string }> {
   const idle = { id: 'claude' as const, detect: async () => ({ id: 'claude' as const, installed: true }), run: async () => ({ ok: true, text: '' }) };
   const orch = new Orchestrator({
     adapters: { claude: idle, codex: { ...idle, id: 'codex' as const }, gemini: new GeminiAdapter(() => bin) },
@@ -3307,7 +3318,8 @@ async function askOld(bin: string, ws: string): Promise<{ status: string; error?
     onLimits: () => {},
     onExhausted: () => {},
     onRunEnd: () => {},
-    onChange: () => {},
+    fromPhone: () => !onChange,
+    onChange: () => onChange?.(orch),
     onSettled: () => {},
     maxIterations: () => 1,
     hasQueued: () => false,
@@ -4676,4 +4688,171 @@ test('P01S15C05: automatic routing never assigns an accepted answer to a substit
   await run;
   assert.equal(msg.outOfQuota, true);
   assert.equal(msg.questions![0].status, 'answered');
+});
+// agy 1.5.30 uses the option constants on the wire and a separate property for Other.
+const geminiChoices = [{ const: '1', title: 'Mint' }, { const: '2', title: 'Orange' }];
+const geminiChoice = { type: 'string', title: 'Colour?', oneOf: geminiChoices };
+const geminiOther = { type: 'string', title: 'Other', description: 'Optional free-form answer to: Colour?' };
+const geminiForm = (id: number, props: object = { q1: geminiChoice }, extra: object = {}) => ({
+  rpc: { id, method: 'elicitation/create', params: {
+    mode: 'form', message: 'Choose', toolCallId: 'form-' + id, requestedSchema: { type: 'object', properties: props }, ...extra,
+  } },
+});
+const formDone = (id: number) => ({ update: { sessionUpdate: 'tool_call_update', toolCallId: 'form-' + id, status: 'completed' } });
+
+test('P01S15C06: multiple forms on the original prompt, interleaved permission, unknown method and tool receipts', async () => {
+  const fake = fakeAcp({ turns: [[
+    { update: { sessionUpdate: 'tool_call', toolCallId: 'form-1', status: 'pending', title: 'Choose' } },
+    { ...geminiForm(1, {
+      q1: geminiChoice, q1_other: geminiOther,
+      q2: { type: 'array', title: 'Extras?', items: { anyOf: geminiChoices } }, q2_other: geminiOther,
+    }), async: true },
+    { ...geminiForm(1), async: true },
+    { ask: { title: 'Read file', kind: 'read' } },
+    { rpc: { id: 90, method: 'mystery', params: geminiForm(1).rpc.params } },
+    { update: { sessionUpdate: 'usage_update', used: 77, size: 999 } },
+    said('Waiting.'), { awaitReply: 1 }, formDone(11), said('Unrelated.'), formDone(1),
+    geminiForm(2, undefined, { _meta: { trace: 'private-metadata' } }), formDone(2), geminiForm(3),
+    { update: { sessionUpdate: 'tool_call_update', toolCallId: 'form-3', status: 'failed' } },
+    geminiForm(4), { update: { sessionUpdate: 'tool_call_update', toolCallId: 'form-4', status: 'failed' } }, said('Finished.'), { reply: { stopReason: 'end_turn', usage: usage(10, 4) } },
+  ]] });
+  const msg: ChatMessage = { id: 'm', role: 'agent', status: 'streaming', createdAt: 1, parts: [] };
+  const ac = new AbortController();
+  const cards = new Questions(() => {
+    const fourth = msg.questions?.[3];
+    if (fourth?.status === 'waiting') queueMicrotask(() => cards.answer(fourth.id, { cancel: true }));
+    const third = msg.questions?.[2];
+    if (third?.status === 'waiting') queueMicrotask(() => cards.answer(third.id, { answers: { q1: { options: ['1'] } } }));
+    const second = msg.questions?.[1];
+    if (second?.status === 'waiting') queueMicrotask(() => cards.answer(second.id, { answers: { q1: { options: ['2'] } } }));
+  });
+  const events: AgentEvent[] = [];
+  const out = await new GeminiAdapter(() => fake.bin).run({
+    cwd: fake.dir, autonomy: 'full', prompt: 'Test', askUser: cards.forRun(msg, ac.signal),
+  }, (e) => {
+    events.push(e);
+    if (e.kind === 'text' && e.delta === 'Waiting.') {
+      const card = msg.questions?.[0];
+      if (!card) return ac.abort();
+      cards.answer(card.id, { answers: { q1: { options: ['1'] }, q2: { options: ['Milk'] } } });
+      if (card.invalid !== 'q2') return ac.abort();
+      cards.answer(card.id, { answers: { q1: { options: [], text: 'Sky' }, q2: { options: ['2', '1'] } } });
+      cards.answer(card.id, { cancel: true });
+    }
+    if (e.kind === 'text' && e.delta === 'Unrelated.' && msg.questions?.[0].status !== 'sending') ac.abort();
+  }, ac.signal);
+  assert.ok(out.ok, out.error);
+  assert.deepEqual(fake.log().find((m) => m.method === 'initialize').params.clientCapabilities, { elicitation: { form: {} } });
+  assert.deepEqual(out.usage, { input: 20, output: 5, cached: 10 });
+  assert.ok(out.text.includes(t().cli.blocked(t().cli.unexpectedAsk('Read file'))));
+  assert.ok(events.some((e) => e.kind === 'tool_done' && e.id === 'form-1' && e.ok));
+  assert.deepEqual(msg.questions?.map((q) => q.status), ['answered', 'answered', 'interrupted', 'cancelled']);
+  assert.doesNotMatch(JSON.stringify(msg), /private-metadata/);
+  assert.deepEqual(msg.questions?.[0].questions.map((q) => [q.id, q.multiple, q.allowOther]), [['q1', false, true], ['q2', true, true]]);
+  assert.equal(msg.questions?.[1].questions[0].allowOther, false);
+  const replies = fake.log().filter((m) => !m.method && m.id !== undefined);
+  assert.equal(replies.length, 6);
+  assert.deepEqual(replies.find((m) => m.id === 4).result, { action: 'cancel' });
+  assert.equal(replies.find((m) => m.id === 90).error.code, -32601);
+  assert.equal(replies.find((m) => m.id === 'ask1').result.outcome.optionId, 'no');
+  assert.deepEqual(replies.filter((m) => m.id === 1 || m.id === 2).map((m) => m.result), [
+    { action: 'accept', content: { q1_other: 'Sky', q2: ['2', '1'] } }, { action: 'accept', content: { q1: '2' } },
+  ]);
+  assert.equal(fake.log().filter((m) => m.method === 'session/prompt').length, 1);
+});
+
+test('P01S15C06: only the active session can ask, unsupported schemas are visible, no replay on load', async () => {
+  const fake = fakeAcp({ caps: { loadSession: true }, load: [geminiForm(20)], turns: [[
+    geminiForm(21, undefined, { sessionId: 'S-wrong' }), geminiForm(22, undefined, { mode: 'url' }),
+    geminiForm(23, { q1: { ...geminiChoice, format: 'password' } }),
+    geminiForm(24, { q1: { ...geminiChoice, oneOf: [geminiChoices[0], geminiChoices[0]] } }),
+    geminiForm(25, { q1: geminiChoice, unrelated: geminiOther }),
+    geminiForm(26, { q1: { type: 'array', items: { anyOf: geminiChoices }, maxItems: 1, title: 'Limited' } }),
+    geminiForm(27, undefined, { secret: true, _meta: {} }),
+    geminiForm(30, undefined, { _meta: 'unsupported' }),
+    geminiForm(28, { q1: geminiChoice, q1_other: geminiOther, q1_other_other: geminiOther }),
+    geminiForm(29, { q1: geminiChoice, q1_other: { ...geminiOther, minLength: 5 } }),
+    said('Ordinary question?'), { reply: { stopReason: 'end_turn' } },
+  ]] });
+  const req = { prompt: 'x', cwd: fake.dir, autonomy: 'full' as const, sessionId: 'S-old' };
+  const run = (extra: object) => new GeminiAdapter(() => fake.bin).run({ ...req, ...extra }, () => {}, new AbortController().signal);
+  let leaked = 0;
+  const askUser = () => { leaked++; throw new Error('unexpected card'); };
+  const out = await run({ askUser });
+  assert.equal(leaked, 0);
+  assert.ok(out.ok);
+  assert.match(out.text, /Ordinary question\?/);
+  assert.ok(out.text.includes(t().question.geminiForm));
+  for (let i = 20; i <= 30; i++) assert.equal(fake.log().find((m) => m.id === i && !m.method).error.code, -32602);
+  for (const flags of [{}, { side: true, askUser }, { noTools: true, askUser }]) {
+    const ordinary = await run(flags);
+    assert.equal(leaked, 0);
+    assert.ok(ordinary.ok);
+    assert.deepEqual(fake.log().filter((m) => m.method === 'initialize').at(-1).params.clientCapabilities, {});
+    assert.equal(fake.log().filter((m) => m.id === 22 && !m.method).at(-1).error.code, -32601);
+  }
+});
+
+test('P01S15C06: identical request and tool ids in two tabs, cancel B and answer A once through the orchestrator', async () => {
+  const tabs = [0, 1].map(() => fakeAcp({ turns: [[geminiForm(1), formDone(1), said('Done.'), { reply: { stopReason: 'end_turn' } }]] }));
+  const pages: Orchestrator[] = [];
+  const runs = tabs.map((fake, index) => askOld(fake.bin, fake.dir, (orch) => {
+    const card = orch.conversation.messages.find((m) => m.questions)?.questions?.[0];
+    if (!card || card.status !== 'waiting' || pages[index]) return;
+    pages[index] = orch;
+    if (!pages[0] || !pages[1]) return;
+    queueMicrotask(() => {
+      const [a, b] = [...pages];
+      const first = a.conversation.messages.find((m) => m.questions)!.questions![0];
+      const second = b.conversation.messages.find((m) => m.questions)!.questions![0];
+      b.questions.answer(first.id, { cancel: true });
+      b.questions.answer(second.id, { cancel: true });
+      a.questions.answer(first.id, { answers: { q1: { options: ['1'] } } });
+    });
+  }));
+  const results = await Promise.all(runs);
+  assert.equal(pages.length, 2);
+  assert.ok(results.every((r) => r.sessions === 'S-old' && r.status === 'done'));
+  const statuses = pages.map((o) => o.conversation.messages.find((m) => m.questions)!.questions![0].status);
+  assert.deepEqual(statuses, ['answered', 'cancelled']);
+  assert.deepEqual(tabs.flatMap((f) => f.log().filter((m) => m.id === 1 && m.result).map((m) => m.result.action)), ['accept', 'cancel']);
+  for (const f of tabs) assert.equal(f.log().filter((m) => m.method === 'session/prompt').length, 1);
+
+  // Without a desktop recipient, the same full-access session must not advertise cards.
+  const hidden = fakeAcp({ turns: [[said('No panel'), { reply: { stopReason: 'end_turn' } }]] });
+  assert.equal((await askOld(hidden.bin, hidden.dir)).status, 'done');
+  assert.deepEqual(hidden.log().find((m) => m.method === 'initialize').params.clientCapabilities, {});
+});
+
+test('P01S15C06: stopping or losing a form interrupts the card without a replacement prompt', async () => {
+  for (const mode of ['stop', 'kill', 'disconnect', 'unconfirmed', 'cancel-unconfirmed']) {
+    const tail: AcpStep[] = mode === 'stop' ? [{ waitCancel: true }] : mode === 'kill' ? [{ hang: true }]
+      : mode === 'disconnect' ? [{ disconnect: true }] : [{ awaitReply: 1 }, { disconnect: true }];
+    const fake = fakeAcp({ turns: [
+      [{ ...geminiForm(1), async: true }, { rpc: { id: 99, method: 'mystery', params: {} } }, said('Before.'), ...tail],
+      [said('Should not run'), { reply: { stopReason: 'end_turn' } }],
+    ] });
+    const msg: ChatMessage = { id: 'm', role: 'agent', status: 'streaming', createdAt: 1, parts: [] };
+    const registry = new Questions(() => {});
+    const ac = new AbortController();
+    const out = await new GeminiAdapter(() => fake.bin).run({
+      cwd: fake.dir, autonomy: 'full', prompt: 'Test', askUser: registry.forRun(msg, ac.signal),
+    }, (e) => {
+      if (e.kind !== 'text' || e.delta !== 'Before.') return;
+      if (mode === 'kill' || mode === 'stop') ac.abort();
+      if (mode === 'cancel-unconfirmed' && msg.questions?.length) registry.answer(msg.questions[0].id, { cancel: true });
+      if (mode === 'unconfirmed' && msg.questions?.length) registry.answer(msg.questions[0].id, { answers: { q1: { options: ['2'] } } });
+    }, ac.signal);
+    assert.equal(out.ok, false, mode);
+    assert.equal(out.sessionId, 'S-new');
+    if (mode === 'kill') await new Promise((r) => setTimeout(r, 500));
+    assert.equal(msg.questions?.[0].status, 'interrupted', mode);
+    assert.equal(msg.questions?.[0].answers, undefined);
+    if (mode === 'kill') assert.ok(!alive(Number(readFileSync(join(fake.dir, 'tool.pid'), 'utf8'))));
+    registry.answer(msg.questions![0].id, { answers: { q1: { options: ['1'] } } });
+    assert.equal(fake.log().filter((m) => m.id === 1 && m.result).length, mode.endsWith('unconfirmed') ? 1 : 0);
+    assert.equal(fake.log().filter((m) => m.method === 'session/cancel').length, ac.signal.aborted ? 1 : 0);
+    assert.equal(fake.log().filter((m) => m.method === 'session/prompt').length, 1);
+    assert.ok(!alive(fake.log()[0].pid));
+  }
 });

@@ -17,8 +17,8 @@ export class AcpError extends Error {
 }
 
 export interface AcpHandlers {
-  /** A request the CLI sends us (`session/request_permission`). Throw to answer with an error. */
-  request(method: string, params: any): Promise<unknown> | unknown;
+  /** Throw for a protocol error. An abandoned request (stop or disconnect) resolves to undefined. */
+  request(method: string, params: any, id: string | number): Promise<unknown> | unknown;
   /** A notification the CLI sends us (`session/update`). */
   notification(method: string, params: any): void;
 }
@@ -164,16 +164,16 @@ export class AcpConnection {
       return;
     }
     Promise.resolve()
-      .then(() => this.handlers.request(msg.method, msg.params))
+      .then(() => this.handlers.request(msg.method, msg.params, msg.id))
       .then(
-        (result) => this.reply({ jsonrpc: '2.0', id: msg.id, result: result ?? null }),
+        (result) => { if (result !== undefined) this.reply({ jsonrpc: '2.0', id: msg.id, result }); },
         (e) => this.reply({ jsonrpc: '2.0', id: msg.id, error: { code: e instanceof AcpError ? e.code : -32603, message: String(e?.message ?? e) } }),
       );
   }
 
   /** A reply to the CLI's own request, unless the process is gone meanwhile. */
   private reply(packet: object): void {
-    if (!this.done) this.send(packet);
+    if (!this.done && this.child.stdin!.writable) this.send(packet);
   }
 
   private exitText(cmd: string, code: number | null): string {

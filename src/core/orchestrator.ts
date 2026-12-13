@@ -1526,7 +1526,7 @@ export class Orchestrator {
           systemPrompt: o.ephemeral ? prompts().suggestionHint : teamBrief(route.agent, this.deps.cwd()),
           ephemeral: o.ephemeral,
           inbox,
-          askUser: interactive || local ? this.questions.forRun(msg, ac.signal) : undefined,
+          askUser: interactive || local || (eligible && route.agent === 'gemini' && route.autonomy === 'full') ? this.questions.forRun(msg, ac.signal) : undefined,
           memberTool: member?.tool,
           answering: o.answering,
           native: o.native,

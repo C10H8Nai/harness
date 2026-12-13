@@ -265,6 +265,7 @@ export const en = {
     codexUnavailable: 'Codex questions are unavailable for this run.',
     codexInvalid: 'Invalid Codex question form. Check question IDs and option labels and values.',
     codexConfidential: 'Codex cannot accept this form. Confidential answers are not supported because tool results enter the conversation history.',
+    geminiForm: 'Gemini requested a form with unsupported fields or constraints. No answer was sent.',
     unsupported: 'This Claude CLI does not support interactive questions. Future runs will use ordinary chat until reload.',
     waiting: 'Waiting for your answer', sending: 'Sending…', answered: 'Answered', cancelled: 'Cancelled', interrupted: 'Interrupted',
     multiple: 'Select all that apply', other: 'Other', text: 'Your answer', hidden: 'Answer not saved',
