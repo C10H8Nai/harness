@@ -12,6 +12,8 @@ import { shortPath } from './claude';
 
 /** A member that runs OpenCode, as its `harness.extraAgents` entry describes it. */
 export interface OpenCodeMember {
+  /** Only for local models that need the text protocol instead of native questions. */
+  textQuestions?: boolean;
   /** The CLI; empty: `opencode` on PATH, then the one OpenCode Desktop ships. */
   path?: string;
   /** The member's own config folder (`OPENCODE_CONFIG_DIR`); empty: OpenCode's own. */
@@ -40,7 +42,8 @@ interface Rule {
  * Both paths apply the same permission override and member home.
  */
 export class OpenCodeAdapter implements AgentAdapter {
-  readonly interactiveQuestions = true;
+  get textQuestions(): boolean { return this.member().textQuestions === true; }
+  get interactiveQuestions(): boolean { return !this.textQuestions; }
 
   constructor(
     readonly id: AgentId,
@@ -73,7 +76,7 @@ export class OpenCodeAdapter implements AgentAdapter {
       expired ??= limit === 'idle' ? t().cli.idleTimeout(idleSeconds) : t().cli.maxTimeout(maxSeconds);
       ac.abort();
     });
-    const interactive = !!req.askUser && !!req.inbox && acceptsQuestions(req);
+    const interactive = !!req.askUser && !!req.inbox && acceptsQuestions(req) && !this.textQuestions;
     let ready: (ok: boolean) => void = () => {};
     if (req.memberTool && req.inbox) {
       req.inbox.memberReady = new Promise((resolve) => { ready = resolve; });
@@ -128,7 +131,8 @@ export class OpenCodeAdapter implements AgentAdapter {
       if (req.ephemeral) args.push('--archived');
       if (autonomy === 'full') args.push('--auto');
       // No system prompt flag: new sessions get the brief inline, as with Codex.
-      const prompt = !req.sessionId && req.systemPrompt ? `${req.systemPrompt}\n\n---\n\n${req.prompt}` : req.prompt;
+      const brief = !req.sessionId && req.systemPrompt ? req.systemPrompt + '\n\n---\n\n' : '';
+      const prompt = brief + req.prompt;
       const runEnv = { ...env, OPENCODE_CONFIG_CONTENT: opencodeConfig(autonomy, req.cwd, home, agents) };
 
       // Full access has a shell, which no permission rule stops from writing the member's config: say so afterwards.
@@ -137,18 +141,21 @@ export class OpenCodeAdapter implements AgentAdapter {
       let res: Pick<JsonlRun, 'code' | 'stderr'> = { code: 0, stderr: '' };
       let used = false;
       try {
-        if (interactive) {
+        if (interactive || req.textTurn) {
           used = await runInteractive({
             binary: path, agents, agent, req, timers, env, signal: ac.signal, prompt, ready,
             config: (tools) => opencodeConfig(autonomy, req.cwd, home, agents, tools),
             handle: (event) => state.handle(event),
           });
+          // A fresh CLI invocation could silently create a conversation under a missing ID.
+          if (!used && req.textTurn && (req.textFallback === undefined || !req.textTurn())) return fail(t().question.localUnavailable);
           if (!used) notice = t().question.opencodeUnavailable;
         }
         if (!used && !req.answering && !ac.signal.aborted) {
           ready(false);
           // The non-interactive command reads through EOF before it begins.
-          res = await runJsonl(path, args, { cwd: req.cwd, stdin: prompt, signal: ac.signal, env: runEnv, log: this.log }, (line) => {
+          const stdin = req.textTurn ? brief + req.textFallback : prompt;
+          res = await runJsonl(path, args, { cwd: req.cwd, stdin, signal: ac.signal, env: runEnv, log: this.log }, (line) => {
             if (!expired) timers.event();
             state.handle(tryParseJson(line));
           });

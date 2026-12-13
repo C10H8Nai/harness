@@ -7,6 +7,7 @@ import { addressed, agentName, agentTitle, mentionMatch, mentionTarget, nameProb
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
 import { isBuiltIn, manualMembers } from './roster';
 import { prompts } from './prompts';
+import { runLocalQuestion } from './localQuestions';
 import { MemberQuestions } from './memberQuestions';
 import type { Logger } from './proc';
 import { truncate } from './proc';
@@ -40,6 +41,7 @@ import {
   type RouteInfo,
   type RunInbox,
   type RunOutcome,
+  type RunRequest,
   type Tier,
   type ToolPart,
   type StopWork,
@@ -275,6 +277,8 @@ export class Orchestrator {
   /** The tab was closed (P01S01C03): nothing new starts until the run in progress has ended. */
   private halting = false;
 
+  // A short text answer (including an @mention) may be echoed verbatim by a local model.
+  private readonly localReplies = new WeakSet<ChatMessage>();
   readonly questions = new Questions(() => { this.deps.onChange(); this.checkpoint(); });
 
   private canQuestion(agent: AgentId): boolean {
@@ -1311,7 +1315,7 @@ export class Orchestrator {
         message: msg,
       });
       t.status = taskStatus(msg);
-      if (msg.outOfQuota && !signal.aborted) this.reassign(t, prefs, msg);
+      if (msg.outOfQuota && !this.localReplies.has(msg) && !signal.aborted) this.reassign(t, prefs, msg);
       this.deps.onSettled(this.conversation); // persist progress: team runs can take hours
     };
 
@@ -1412,7 +1416,7 @@ export class Orchestrator {
     const asks = new Map<AgentId, ChatMessage[]>();
     const skipped = new Set<AgentId>();
     for (const m of replies) {
-      if (m.status !== 'done' || !m.agent || !HANDOFF_KINDS.has(m.kind)) continue;
+      if (m.status !== 'done' || !m.agent || !HANDOFF_KINDS.has(m.kind) || this.localReplies.has(m)) continue;
       const { agents, all } = handoffMentions(messageText(m), this.deps.fromPhone?.());
       for (const agent of all ? AGENT_IDS : agents) {
         if (agent === m.agent || (all && !available.includes(agent))) continue;
@@ -1491,7 +1495,10 @@ export class Orchestrator {
     // call reads it after, as before.
     const inbox: RunInbox | undefined = o.ephemeral || o.side ? undefined : {};
     if (inbox) this.inboxes.set(msg.id, inbox);
-    const interactive = this.canQuestion(route.agent) && acceptsQuestions(o) && !this.deps.fromPhone?.() && inbox;
+    const adapter = this.deps.adapters[route.agent];
+    const eligible = acceptsQuestions(o) && !this.deps.fromPhone?.() && inbox;
+    const interactive = this.canQuestion(route.agent) && eligible;
+    const local = eligible && !interactive && !o.answering && adapter.textQuestions;
     const member = interactive && o.kind !== 'review' ? this.members.open(route.agent, msg, interactive) : undefined;
     try {
       let session = o.ephemeral ? undefined : o.side ? o.resume : conv.sessions[route.agent];
@@ -1505,39 +1512,45 @@ export class Orchestrator {
         const hint = session ? prompts().suggestionHint : '';
         const head = [[renamed, context].filter(Boolean).join('\n\n'), hint].filter(Boolean).join('\n\n---\n\n');
         const prompt = head ? `${head}\n\n---\n\n${o.task}` : o.task;
-        const outcome = await this.deps.adapters[route.agent].run(
-          {
-            prompt: member && this.deps.available().some((id) => this.deps.adapters[id]?.interactiveQuestions)
-              ? prompt + '\n\n[Harness] Teammate IDs for ask_member: ' + this.deps.available().filter((id) => id !== route.agent && this.canQuestion(id))
-                .map((id) => id + ' (' + agentName(id) + ')').join(', ')
-              : prompt,
-            cwd: this.deps.cwd(),
-            model: route.model,
-            effort: route.effort,
-            autonomy: route.autonomy,
-            sessionTitle: conv.title,
-            sessionId: session?.id,
-            systemPrompt: o.ephemeral ? prompts().suggestionHint : teamBrief(route.agent, this.deps.cwd()),
-            ephemeral: o.ephemeral,
-            inbox,
-            askUser: interactive ? this.questions.forRun(msg, ac.signal) : undefined,
-            memberTool: member?.tool,
-            answering: o.answering,
-            native: o.native,
-          },
-          (ev) => {
-            // Kept as soon as the CLI names it, not when the run ends: a run cut off by a crash is then carried on by
-            // the next prompt in the same session (P01S13).
-            // Recorded as at the end of a run: a side answer's session isn't kept, and the context the member card shows
-            // stays while the session is the same one (P01S12).
-            if (ev.kind === 'session' && !o.ephemeral && !o.side) {
-              const context = session?.id === ev.id ? session.context : undefined;
-              conv.sessions[route.agent] = { id: ev.id, seen: Math.max(session?.seen ?? -1, o.seenAfter), names, ...(context && { context }) };
-            }
-            this.apply(msg, ev);
-          },
-          ac.signal,
-        );
+        const req: RunRequest = {
+          prompt: member && this.deps.available().some((id) => this.deps.adapters[id]?.interactiveQuestions)
+            ? prompt + '\n\n[Harness] Teammate IDs for ask_member: ' + this.deps.available().filter((id) => id !== route.agent && this.canQuestion(id))
+              .map((id) => id + ' (' + agentName(id) + ')').join(', ')
+            : prompt,
+          cwd: this.deps.cwd(),
+          model: route.model,
+          effort: route.effort,
+          autonomy: route.autonomy,
+          sessionTitle: conv.title,
+          sessionId: session?.id,
+          systemPrompt: o.ephemeral ? prompts().suggestionHint : teamBrief(route.agent, this.deps.cwd()),
+          ephemeral: o.ephemeral,
+          inbox,
+          askUser: interactive || local ? this.questions.forRun(msg, ac.signal) : undefined,
+          memberTool: member?.tool,
+          answering: o.answering,
+          native: o.native,
+        };
+        let owner = session?.id;
+        const current = () => this.conversation === conv && this.deps.adapters[route.agent] === adapter &&
+          this.deps.available().includes(route.agent) && conv.sessions[route.agent]?.id === owner;
+        const emit = (event: AgentEvent) => {
+          // Kept as soon as the CLI names it, not when the run ends: a run cut off by a crash is then carried on by
+          // the next prompt in the same session (P01S13).
+          // Recorded as at the end of a run: a side answer's session isn't kept, and the context the member card shows
+          // stays while the session is the same one (P01S12).
+          if (event.kind === 'session' && !o.ephemeral && !o.side &&
+              (!local || (current() && (!owner || owner === event.id)))) {
+            owner = event.id;
+            const context = session?.id === event.id ? session.context : undefined;
+            conv.sessions[route.agent] = { id: event.id, seen: Math.max(session?.seen ?? -1, o.seenAfter), names, ...(context && { context }) };
+          }
+          this.apply(msg, event);
+        };
+        const outcome = local
+          ? await runLocalQuestion(adapter, req, emit, ac.signal, current)
+          : await adapter.run(req, emit, ac.signal);
+        if (local && msg.questions?.length) this.localReplies.add(msg);
 
         // A stale native session (deleted, other machine): start fresh once.
         // A CLI command belongs to this session: it doesn't move to a new one (P01S16C01).
@@ -1550,7 +1563,7 @@ export class Orchestrator {
         }
         ran = outcome.sessionId ?? session?.id;
 
-        if (outcome.sessionId && !o.ephemeral && !o.side) {
+        if (outcome.sessionId && !o.ephemeral && !o.side && (!local || (current() && (!owner || outcome.sessionId === owner)))) {
           const context = sessionContext(session, outcome);
           conv.sessions[route.agent] = { id: outcome.sessionId, seen: Math.max(session?.seen ?? -1, o.seenAfter), names, ...(context && { context }) };
         }
@@ -1604,7 +1617,7 @@ export class Orchestrator {
       if (reply && (reply.status === 'stopped' || this.halted.has(reply))) this.halted.add(msg);
       else if (reply) this.readReplies.set(msg, reply);
     }
-    if (msg.outOfQuota && o.failover) return (await this.takeOver(o, msg)) ?? msg;
+    if (msg.outOfQuota && o.failover && !this.localReplies.has(msg)) return (await this.takeOver(o, msg)) ?? msg;
     // Nobody takes a hand-picked role over (P01S08): the CEO is told which role to pick again.
     if (msg.outOfQuota && o.picked) {
       const n = t().notices;

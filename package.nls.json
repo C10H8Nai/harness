@@ -41,6 +41,7 @@
   "config.extraAgents.autoPick": "The router and unnamed brainstorms may call it without anyone naming it.",
   "config.extraAgents.cliAgents": "The OpenCode agent for each permission: readonly, auto (edits), full. Left out: the default agent.",
   "config.extraAgents.idleSeconds": "Stop a run after this many seconds without any output.",
+  "config.extraAgents.textQuestions": "For local models without a question tool. Use a structured text question and answer in the next turn of the same session. Disables native questions and teammate tools.",
   "config.extraAgents.maxSeconds": "Stop a run after this many seconds in all.",
   "config.team.maxIterations": "Team autopilot: how many “plan → tasks → check” iterations the lead may run without you until the goal is reached.",
   "config.team.maxHandoffs": "How many times in a row agents may hand the turn to each other by @mention (`@codex, check this`) before Harness stops and waits for you. `0`: mentioning an agent does not pass the turn.",

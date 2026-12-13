@@ -114,7 +114,13 @@ export async function runInteractive(o: Options): Promise<boolean> {
   let attempted = false;
   let writable = false;
   try {
-    const config = JSON.parse(o.config(['question', ...(mcp?.names ?? [])]));
+    const config = JSON.parse(o.config(req.textTurn ? [] : ['question', ...(mcp?.names ?? [])]));
+    if (req.textTurn) {
+      // Even full-access agents can have the question tool enabled in their own config.
+      const deny = { action: 'question', resource: '*', effect: 'deny' };
+      config.permissions.push(deny);
+      for (const id of o.agents) config.agents[id].permissions.push(deny);
+    }
     if (mcp) config.mcp = await mcp.listen();
     await server.start(o.binary, req.cwd, { ...o.env, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) });
     const api = server.api.bind(server);
@@ -158,7 +164,8 @@ export async function runInteractive(o: Options): Promise<boolean> {
       (mcp ? ' ' + memberInstructions + ' Tools for this run: ' + mcp.names.join(', ') + '.' : '');
     attempted = true;
     let cancelled = false;
-    let first = await prompt(o.prompt + '\n\n[Harness] ' + hint);
+    if (req.textTurn && !req.textTurn()) throw Error(t().question.localUnavailable);
+    let first = await prompt(req.textTurn ? o.prompt : o.prompt + '\n\n[Harness] ' + hint);
     handle({ sessionID: session.id });
     if (req.inbox && mcp) {
       writable = true;
