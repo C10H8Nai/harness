@@ -1,5 +1,5 @@
 import type { LookChange, LookOwner } from './core/appearance';
-import type { AgentId, Autonomy, QuestionReply, ComposerDraft, NativeCommand, Prefs, TurnStop } from './core/types';
+import type { AgentId, Autonomy, QuestionReply, ComposerDraft, NativeCommand, PreferencePick, Prefs, TurnStop } from './core/types';
 import type { StateFrame } from './viewSync';
 
 /** Webview → extension host. */
@@ -21,7 +21,7 @@ export type ToHost =
    * since makes the choice void. `turn`: "Stop this turn only", which ends no run and spares those tasks.
    */
   | { type: 'stop'; turn?: boolean; chat?: string; runs?: string[]; tasks?: string[] }
-  | { type: 'prefs'; prefs: Prefs }
+  | { type: 'prefs'; prefs: Prefs; picked?: PreferencePick }
   | { type: 'newChat' }
   | { type: 'openChat'; id: string }
   | { type: 'deleteChat'; id: string }

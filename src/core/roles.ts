@@ -1,6 +1,7 @@
+import { pickReviewer } from './members';
 import { formatReset, t } from '../i18n';
 import { spentUntil } from './quota';
-import { AGENT_IDS, type AgentId, type AgentLimits, type Mode, type Prefs, type Role } from './types';
+import { AGENT_IDS, type AgentId, type AgentLimits, type Mode, type PreferencePick, type Prefs, type Role } from './types';
 
 /**
  * Roles the CEO may hand-pick per chat (P01S08). Each sits next to its mode in the mode menu. A picked agent keeps
@@ -22,7 +23,7 @@ export function withValidRoles<T extends Partial<Prefs>>(prefs: T): T {
   return (Object.keys(kept).length ? { ...rest, roles: kept } : rest) as T;
 }
 
-/** Prefs for a chat that starts now: every role automatic, whatever the chat they came from had picked. */
+/** Phone requests do not inherit the desktop's role picks. */
 export function withoutRoles<T extends Partial<Prefs>>(prefs: T): T {
   if (prefs.roles === undefined) return prefs;
   const { roles: _, ...rest } = prefs;
@@ -61,4 +62,18 @@ export function roleBlocked(
   const spent = spentUntil(limits);
   if (spent !== undefined) return why.outOfQuota(formatReset(spent));
   return scope && !scope.includes(agent) ? why.notRecipient : undefined;
+}
+
+/** A send from another tab carries that tab's stale picks. Only a menu action changes the selected field. */
+export function chatDefaults(previous: Prefs, current: Prefs, picked?: PreferencePick): Prefs {
+  const next = {
+    ...withoutRoles(current),
+    mode: picked === 'mode' ? current.mode : previous.mode,
+    ...(previous.roles && { roles: previous.roles }),
+  };
+  const base = pickReviewer(next, picked === 'reviewer' ? current.reviewer : previous.reviewer);
+  switch (picked) {
+    case 'owner': case 'lead': case 'moderator': return pickRole(base, picked, current.roles?.[picked]);
+    default: return base;
+  }
 }

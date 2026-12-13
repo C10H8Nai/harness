@@ -4,7 +4,7 @@ import { exhaustedUntil, spentUntil } from '../core/quota';
 import { agentName, setLooks } from '../core/appearance';
 import { panelMemory } from '../core/restore';
 import { registerMembers } from '../core/roster';
-import { waitingForUser, sameStopWork, stopWork, type QuestionCard, type AgentId, type ChatMessage, type Mode, type Prefs, type ViewState } from '../core/types';
+import { waitingForUser, sameStopWork, stopWork, type QuestionCard, type AgentId, type ChatMessage, type Mode, type PreferencePick, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
 import { ViewReceiver } from '../viewSync';
@@ -160,9 +160,9 @@ export function App() {
     stick.current = true;
   };
 
-  const updatePrefs = useCallback((p: Prefs) => {
+  const updatePrefs = useCallback((p: Prefs, picked?: PreferencePick) => {
     setLocalPrefs(p);
-    post({ type: 'prefs', prefs: p });
+    post({ type: 'prefs', prefs: p, picked });
   }, []);
 
   const pick = useCallback((text: string, mode: Mode) => composer.current?.fill(text, mode), []);
@@ -173,7 +173,7 @@ export function App() {
   const spent = spentUntil(agents.find((a) => a.id === prefs?.reviewer)?.limits);
   const actions = useMemo(() => {
     if (!prefs) return null;
-    const review: ReviewChoice = { agents, reviewer: prefs.reviewer, pick: (id) => updatePrefs(pickReviewer(prefs, id)) };
+    const review: ReviewChoice = { agents, reviewer: prefs.reviewer, pick: (id) => updatePrefs(pickReviewer(prefs, id), 'reviewer') };
     return { busy, review };
   }, [busy, agents, prefs, spent, updatePrefs]);
 

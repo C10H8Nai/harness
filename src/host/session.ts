@@ -4,7 +4,7 @@ import { chatMembers } from '../core/members';
 import { withValidPrefs } from '../core/restore';
 import { withoutRoles } from '../core/roles';
 import { newConversation, Orchestrator, parseMentions, type OrchestratorDeps } from '../core/orchestrator';
-import { keptChat, type AgentId, type ComposerDraft, type Conversation, type Prefs, type QueuedView } from '../core/types';
+import { keptChat, type AgentId, type ComposerDraft, type Conversation, type PreferencePick, type Prefs, type QueuedView } from '../core/types';
 import type { ToHost, ToWebview } from '../protocol';
 import type { ConversationStore } from './store';
 
@@ -37,7 +37,7 @@ export class ChatSession {
     private readonly store: ConversationStore,
     private readonly changed: () => void,
     private readonly historyChanged: () => void,
-    private readonly savePrefs: (prefs: Prefs) => void,
+    private readonly savePrefs: (prefs: Prefs, picked?: PreferencePick) => void,
   ) {
     this.orch = new Orchestrator({
       ...deps,
@@ -68,10 +68,10 @@ export class ChatSession {
     });
   }
 
-  setPrefs(value: Prefs): void {
+  setPrefs(value: Prefs, picked?: PreferencePick): void {
     const prefs = withValidPrefs(value);
     this.prefs = prefs;
-    this.savePrefs(prefs);
+    this.savePrefs(prefs, picked);
     this.changed();
   }
 

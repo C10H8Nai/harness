@@ -14,7 +14,7 @@ import { GeminiAdapter } from '../core/agents/gemini';
 import { ChatSession, type SharedDeps } from './session';
 import type { BridgeTarget } from './telegram/bridge';
 import { pickReviewer, withoutEmptyPick } from '../core/members';
-import { withoutRoles } from '../core/roles';
+import { chatDefaults, pickRole } from '../core/roles';
 import { readPanelMemory, withValidPrefs } from '../core/restore';
 import { OpenCodeAdapter, openCodeCandidates, type OpenCodeMember } from '../core/agents/opencode';
 import { mentionTaken } from '../core/orchestrator';
@@ -115,7 +115,6 @@ export class Controller implements vscode.Disposable {
   private limits: Partial<Record<AgentId, AgentLimits>>;
   private limitsReadAt: Partial<Record<AgentId, number>> = {};
   private readonly pollTimer: NodeJS.Timeout;
-  private defaultPrefs: Prefs;
   readonly telegram: TelegramService;
   /** The CEO's names, colors and pictures for the agents; `avatar` is a file name in `avatarDir`. */
   private readonly looks: LookStore;
@@ -154,7 +153,6 @@ export class Controller implements vscode.Disposable {
 
     this.store = new ConversationStore(context, () => this.scheduleEmit());
     this.limits = context.globalState.get('harness.limits', {});
-    this.defaultPrefs = withoutRoles(pickReviewer(withoutEmptyPick(withValidPrefs({ ...DEFAULT_PREFS, ...context.globalState.get<Partial<Prefs>>('harness.prefs', {}) }))));
     this.avatarDir = vscode.Uri.joinPath(context.globalStorageUri, 'avatars');
     // Shared by every window; another window's change re-renders this one.
     this.looks = new LookStore(context.globalStorageUri.fsPath, context.globalState.get<Looks>('harness.looks'), () => this.emitAll());
@@ -374,13 +372,21 @@ export class Controller implements vscode.Disposable {
 
   // ---------- Webviews ----------
 
+  private get defaultPrefs(): Prefs {
+    // The memento may have changed since this window opened.
+    let prefs = withoutEmptyPick(withValidPrefs({ ...DEFAULT_PREFS, ...this.context.globalState.get<Partial<Prefs>>('harness.prefs', {}) }));
+    const disabled = (id?: AgentId) => id && !isBuiltIn(id) && !this.isEnabled(id);
+    for (const role of ['owner', 'lead', 'moderator'] as const) {
+      if (disabled(prefs.roles?.[role])) prefs = pickRole(prefs, role);
+    }
+    return disabled(prefs.reviewer) ? pickReviewer(prefs) : prefs;
+  }
+
   private createSession(kind: 'sidebar' | 'panel', prefs = this.defaultPrefs): ChatSession {
     const session: ChatSession = new ChatSession(kind, withValidPrefs(prefs), this.sharedDeps, this.store,
-      () => this.scheduleEmit(session), () => this.scheduleEmit(), (value) => {
-        // A new chat takes the last prefs but reviews automatically until it picks a reviewer itself, and its roles
-        // start automatic until it picks its own (P01S08).
-        this.defaultPrefs = withoutRoles(pickReviewer(withoutEmptyPick(value)));
-        void this.context.globalState.update('harness.prefs', this.defaultPrefs);
+      () => this.scheduleEmit(session), () => this.scheduleEmit(), (value, picked) => {
+        const defaults = chatDefaults(this.defaultPrefs, withoutEmptyPick(value), picked);
+        void this.context.globalState.update('harness.prefs', defaults);
         if (session.kind === 'sidebar') void this.context.workspaceState.update('harness.sidebarPrefs', value);
       });
     this.sessions.add(session);
@@ -463,9 +469,7 @@ export class Controller implements vscode.Disposable {
       }).finally(() => { this.takeDraft = undefined; this.requestDraft = undefined; });
       session.incomingDraft = draft.text || draft.attachments.length ? draft : undefined;
     }
-    // The chat moves to the tab with its roles; the fresh sidebar chat starts with every role automatic, and with
-    // everyone if the moving chat's members were all removed.
-    const replacement = this.createSession('sidebar', withoutRoles(withoutEmptyPick(session.prefs)));
+    const replacement = this.createSession('sidebar', chatDefaults(this.defaultPrefs, withoutEmptyPick(session.prefs)));
     void this.context.workspaceState.update('harness.sidebarPrefs', replacement.prefs);
     replacement.webview = session.webview;
     session.webview = undefined;
@@ -622,7 +626,7 @@ export class Controller implements vscode.Disposable {
 
   newSidebarChat(): void {
     this.sidebarTouched = true;
-    const next = this.createSession('sidebar', this.sidebar.prefs);
+    const next = this.createSession('sidebar', chatDefaults(this.defaultPrefs, this.sidebar.prefs));
     this.displaySidebar(next);
     void this.store.setLast(undefined);
   }
@@ -878,7 +882,7 @@ export class Controller implements vscode.Disposable {
           );
         return session.orch.nativeCommand(m.text, m.agent, m.name, m.args, lookup, m.prefs);
       }
-      case 'prefs': return session.setPrefs(m.prefs);
+      case 'prefs': return session.setPrefs(m.prefs, m.picked);
       case 'moreHistory':
         session.historyPages++;
         return this.scheduleEmit();

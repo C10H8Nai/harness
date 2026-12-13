@@ -3,7 +3,7 @@ import { lookOf, mentionLabel, mentionTarget } from '../../core/appearance';
 import { usable } from '../../core/members';
 import { acceptDraft, appendDraft, chatMissingNote, draftOf } from '../../core/restore';
 import { pickedFor, ROLE_OF_MODE } from '../../core/roles';
-import { AGENT_LABELS, parseNativeCommand, type AgentId, type AgentSession, type AgentView, type Autonomy, type ComposerDraft, type Mode, type NativeCommand, type Prefs, type Profile } from '../../core/types';
+import { AGENT_LABELS, parseNativeCommand, type AgentId, type AgentSession, type AgentView, type Autonomy, type ComposerDraft, type Mode, type NativeCommand, type PreferencePick, type Prefs, type Profile } from '../../core/types';
 import { t } from '../../i18n';
 import { IMAGE_FILE } from '../../core/paths';
 import type { ToWebview } from '../../protocol';
@@ -30,7 +30,7 @@ export type CommandLists = Partial<Record<AgentId, { list?: NativeCommand[]; err
 
 interface Props {
   prefs: Prefs;
-  onPrefs: (p: Prefs) => void;
+  onPrefs: (p: Prefs, picked?: PreferencePick) => void;
   agents: AgentView[];
   running: boolean;
   pending: ReactNode;
@@ -662,7 +662,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
           icon={(MODES.find((m) => m.id === prefs.mode) ?? MODES[0]).icon}
           value={prefs.mode}
           options={MODES.map(({ id }) => ({ id, ...(id === 'auto' ? autoMode : c.modes[id]) }))}
-          onChange={(mode) => onPrefs({ ...prefs, mode })}
+          onChange={(mode) => onPrefs({ ...prefs, mode }, 'mode')}
           label={c.mode}
           aside={(mode) => <RolePicker role={ROLE_OF_MODE[mode]} agents={agents} prefs={prefs} onPrefs={onPrefs} />}
           warn={roleWarning}

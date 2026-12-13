@@ -18,7 +18,7 @@ export function pickBlocked(agents: AgentView[], agent: AgentId): string | undef
  * chat's members. Picking changes the role only; the mode, the draft and the open menu stay. A pick that can't work
  * now keeps its name with a warning, so the CEO sees which role to pick again.
  */
-export function RolePicker({ role, agents, prefs, onPrefs }: { role: Role; agents: AgentView[]; prefs: Prefs; onPrefs: (p: Prefs) => void }) {
+export function RolePicker({ role, agents, prefs, onPrefs }: { role: Role; agents: AgentView[]; prefs: Prefs; onPrefs: (p: Prefs, picked: Role) => void }) {
   const c = t().composer;
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
@@ -40,7 +40,7 @@ export function RolePicker({ role, agents, prefs, onPrefs }: { role: Role; agent
   }, [open]);
 
   const choose = (agent?: AgentId) => {
-    onPrefs(pickRole(prefs, role, agent));
+    onPrefs(pickRole(prefs, role, agent), role);
     setOpen(false);
     chip.current?.focus();
   };

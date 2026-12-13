@@ -46,6 +46,7 @@ export type Mode = 'auto' | 'team' | 'brainstorm';
  * the lead plans and checks team work, the moderator sums up a discussion.
  */
 export type Role = 'owner' | 'lead' | 'moderator';
+export type PreferencePick = 'mode' | Role;
 /** Spend profile: shifts the routed tier down (eco) or up (max). */
 export type Profile = 'eco' | 'balanced' | 'max';
 

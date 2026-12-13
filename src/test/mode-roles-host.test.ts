@@ -24,27 +24,60 @@ async function moveSidebar(sidebar: Web) {
   return mock.panels.at(-1)!;
 }
 
-test('roles (review 7): the sidebar moved to a tab keeps its roles there; the new sidebar is automatic, after a reload too', async () => {
+test('roles (review 7): the sidebar moved to a tab keeps its roles there; the new sidebar inherits the pick, after a reload too', async () => {
   const globalState = memento(), workspaceState = memento();
   const picked: Prefs = { ...PREFS, roles: { lead: 'codex' } };
   let host = startHost({ globalState, workspaceState });
   try {
     await snapshot(host.sidebar);
-    await host.sidebar.send({ type: 'prefs', prefs: picked });
+    await host.sidebar.send({ type: 'prefs', prefs: picked, picked: 'lead' });
     assert.deepEqual(workspaceState.get<Prefs>('harness.sidebarPrefs')?.roles, { lead: 'codex' }, 'the sidebar saves its pick');
-    assert.equal(globalState.get<Prefs>('harness.prefs')?.roles, undefined, 'new chats do not inherit it');
+    assert.deepEqual(globalState.get<Prefs>('harness.prefs')?.roles, { lead: 'codex' });
 
     const tab = await moveSidebar(host.sidebar);
     assert.deepEqual((await snapshot(tab.webview)).prefs.roles, { lead: 'codex' }, 'the chat keeps its roles in the tab');
-    assert.equal((await snapshot(host.sidebar)).prefs.roles, undefined, 'the new sidebar chat is automatic');
-    assert.equal(workspaceState.get<Prefs>('harness.sidebarPrefs')?.roles, undefined, 'and saved so');
+    assert.deepEqual((await snapshot(host.sidebar)).prefs.roles, { lead: 'codex' });
+    assert.deepEqual(workspaceState.get<Prefs>('harness.sidebarPrefs')?.roles, { lead: 'codex' });
   } finally {
     await deactivate();
     host.dispose();
   }
   host = startHost({ globalState, workspaceState });
   try {
-    assert.equal((await snapshot(host.sidebar)).prefs.roles, undefined, 'a reload brings the sidebar back automatic');
+    assert.deepEqual((await snapshot(host.sidebar)).prefs.roles, { lead: 'codex' });
+  } finally {
+    await deactivate();
+    host.dispose();
+  }
+});
+
+test('P01S08C02: only the field explicitly chosen sets the next tab default, even from a stale tab', async () => {
+  const globalState = memento(), workspaceState = memento();
+  const host = startHost({ globalState, workspaceState });
+  try {
+    await snapshot(host.sidebar);
+    const tab = (await moveSidebar(host.sidebar)).webview;
+    const team: Prefs = { ...PREFS, mode: 'team', roles: { lead: 'claude' } };
+    await tab.send({ type: 'prefs', prefs: { ...PREFS, mode: 'team' }, picked: 'mode' });
+    await tab.send({ type: 'prefs', prefs: team, picked: 'lead' });
+    const aside: Prefs = { ...PREFS, roles: { moderator: 'codex' } };
+    await host.sidebar.send({ type: 'prefs', prefs: aside, picked: 'moderator' });
+    await host.sidebar.send({ type: 'prefs', prefs: { ...aside, autopilot: true } });
+    await host.sidebar.send({ type: 'send', text: '', prefs: aside });
+    await tab.send({ type: 'newChat' });
+    const fresh = mock.panels.at(-1)!.webview;
+    const prefs = (await snapshot(fresh)).prefs;
+    assert.equal(prefs.mode, 'team');
+    assert.deepEqual(prefs.roles, { lead: 'claude', moderator: 'codex' });
+    assert.deepEqual((await snapshot(tab)).prefs.roles, team.roles);
+    await tab.send({ type: 'prefs', picked: 'lead', prefs: { ...team, roles: undefined } });
+    assert.deepEqual(globalState.get<Prefs>('harness.prefs')?.roles, { moderator: 'codex' });
+    assert.deepEqual((await snapshot(fresh)).prefs.roles, prefs.roles);
+    // The memento can also be updated by another window while this controller is alive.
+    await globalState.update('harness.prefs', { ...prefs, mode: 'brainstorm' });
+    await tab.send({ type: 'prefs', prefs: team });
+    await tab.send({ type: 'newChat' });
+    assert.equal((await snapshot(mock.panels.at(-1)!.webview)).prefs.mode, 'brainstorm');
   } finally {
     await deactivate();
     host.dispose();
