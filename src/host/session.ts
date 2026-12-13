@@ -3,7 +3,7 @@ import type * as vscode from 'vscode';
 import { chatMembers, withValidMembers } from '../core/members';
 import { withValidRoles, withoutRoles } from '../core/roles';
 import { newConversation, Orchestrator, type OrchestratorDeps } from '../core/orchestrator';
-import type { AgentId, Conversation, Prefs } from '../core/types';
+import type { AgentId, Conversation, PreferencePick, Prefs } from '../core/types';
 import type { ToHost } from '../protocol';
 import type { ConversationStore } from './store';
 
@@ -34,7 +34,7 @@ export class ChatSession {
     private readonly store: ConversationStore,
     private readonly changed: () => void,
     private readonly historyChanged: () => void,
-    private readonly savePrefs: (prefs: Prefs) => void,
+    private readonly savePrefs: (prefs: Prefs, picked?: PreferencePick) => void,
   ) {
     this.orch = new Orchestrator({
       ...deps,
@@ -52,10 +52,10 @@ export class ChatSession {
     });
   }
 
-  setPrefs(value: Prefs): void {
+  setPrefs(value: Prefs, picked?: PreferencePick): void {
     const prefs = withValidRoles(withValidMembers(value));
     this.prefs = prefs;
-    this.savePrefs(prefs);
+    this.savePrefs(prefs, picked);
     this.changed();
   }
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { usable, withMembers } from '../core/members';
 import { exhaustedUntil } from '../core/quota';
 import { panelMemory } from '../core/restore';
-import { AGENT_LABELS, type Mode, type Prefs, type ViewState } from '../core/types';
+import { AGENT_LABELS, type Mode, type PreferencePick, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
 import { Composer, type ComposerHandle } from './components/Composer';
@@ -89,9 +89,9 @@ export function App() {
     stick.current = true;
   };
 
-  const updatePrefs = useCallback((p: Prefs) => {
+  const updatePrefs = useCallback((p: Prefs, picked?: PreferencePick) => {
     setLocalPrefs(p);
-    post({ type: 'prefs', prefs: p });
+    post({ type: 'prefs', prefs: p, picked });
   }, []);
 
   const pick = useCallback((text: string, mode: Mode) => composer.current?.fill(text, mode), []);

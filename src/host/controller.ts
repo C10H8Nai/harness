@@ -8,7 +8,7 @@ import { GeminiAdapter } from '../core/agents/gemini';
 import { ChatSession, type SharedDeps } from './session';
 import type { BridgeTarget } from './telegram/bridge';
 import { withValidMembers } from '../core/members';
-import { withValidRoles, withoutRoles } from '../core/roles';
+import { chatDefaults, withValidRoles } from '../core/roles';
 import { readPanelMemory } from '../core/restore';
 import type { Logger } from '../core/proc';
 import { Router, type RouterConfig } from '../core/router';
@@ -58,7 +58,6 @@ export class Controller implements vscode.Disposable {
   private limits: Partial<Record<AgentId, AgentLimits>>;
   private limitsReadAt: Partial<Record<AgentId, number>> = {};
   private readonly pollTimer: NodeJS.Timeout;
-  private defaultPrefs: Prefs;
   readonly telegram: TelegramService;
   private emitTimer?: NodeJS.Timeout;
   /** Loading the chat the window was last on; a restored panel waits for it before picking its own. */
@@ -83,7 +82,6 @@ export class Controller implements vscode.Disposable {
 
     this.store = new ConversationStore(context);
     this.limits = context.globalState.get('harness.limits', {});
-    this.defaultPrefs = withoutRoles(withValidMembers({ ...DEFAULT_PREFS, ...context.globalState.get<Partial<Prefs>>('harness.prefs', {}) }));
 
     this.sharedDeps = {
       adapters: this.adapters,
@@ -205,12 +203,16 @@ export class Controller implements vscode.Disposable {
 
   // ---------- Webviews ----------
 
+  private get defaultPrefs(): Prefs {
+    // The memento may have changed since this window opened.
+    return withValidRoles(withValidMembers({ ...DEFAULT_PREFS, ...this.context.globalState.get<Partial<Prefs>>('harness.prefs', {}) }));
+  }
+
   private createSession(kind: 'sidebar' | 'panel', prefs = this.defaultPrefs): ChatSession {
     const session: ChatSession = new ChatSession(kind, withValidRoles(withValidMembers(prefs)), this.sharedDeps, this.store,
-      () => this.scheduleEmit(session), () => this.scheduleEmit(), (value) => {
-        // A new chat takes the last prefs, but its roles start automatic until it picks its own (P01S08).
-        this.defaultPrefs = withoutRoles(value);
-        void this.context.globalState.update('harness.prefs', this.defaultPrefs);
+      () => this.scheduleEmit(session), () => this.scheduleEmit(), (value, picked) => {
+        const defaults = chatDefaults(this.defaultPrefs, value, picked);
+        void this.context.globalState.update('harness.prefs', defaults);
         if (session.kind === 'sidebar') void this.context.workspaceState.update('harness.sidebarPrefs', value);
       });
     this.sessions.add(session);
@@ -279,8 +281,7 @@ export class Controller implements vscode.Disposable {
       }).finally(() => { this.takeDraft = undefined; this.requestDraft = undefined; });
       session.incomingDraft = draft || undefined;
     }
-    // The chat moves to the tab with its roles; the fresh sidebar chat starts with every role automatic.
-    const replacement = this.createSession('sidebar', withoutRoles(session.prefs));
+    const replacement = this.createSession('sidebar', chatDefaults(this.defaultPrefs, session.prefs));
     void this.context.workspaceState.update('harness.sidebarPrefs', replacement.prefs);
     replacement.webview = session.webview;
     session.webview = undefined;
@@ -351,6 +352,7 @@ export class Controller implements vscode.Disposable {
 
   newSidebarChat(): void {
     this.sidebarTouched = true;
+    this.sidebar.setPrefs(chatDefaults(this.defaultPrefs, this.sidebar.prefs));
     void this.sidebar.load();
   }
 
@@ -409,7 +411,7 @@ export class Controller implements vscode.Disposable {
         return this.scheduleEmit(session);
       case 'send': case 'stop': case 'review': case 'fix': case 'rerun': case 'debate': case 'continueTeam': case 'unqueue': case 'sendQueued':
         return session.run(m);
-      case 'prefs': return session.setPrefs(m.prefs);
+      case 'prefs': return session.setPrefs(m.prefs, m.picked);
       case 'newChat':
         if (phone) return session.load();
         return this.newChat(session);

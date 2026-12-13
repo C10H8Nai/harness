@@ -1,4 +1,4 @@
-import type { AgentId, Prefs, ViewState } from './core/types';
+import type { AgentId, PreferencePick, Prefs, ViewState } from './core/types';
 
 /** Webview → extension host. */
 export type ToHost =
@@ -9,7 +9,7 @@ export type ToHost =
   /** `priority`: "Send ahead" (P01S04), only for a busy chat; without it (older views, Telegram) — a plain send. */
   | { type: 'send'; text: string; prefs: Prefs; priority?: boolean; /** Sent from Telegram (P01S08). */ phone?: boolean }
   | { type: 'stop' }
-  | { type: 'prefs'; prefs: Prefs }
+  | { type: 'prefs'; prefs: Prefs; picked?: PreferencePick }
   | { type: 'newChat' }
   | { type: 'openChat'; id: string }
   | { type: 'deleteChat'; id: string }

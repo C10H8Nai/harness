@@ -2,7 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type Keyb
 import { usable } from '../../core/members';
 import { acceptDraft, chatMissingNote } from '../../core/restore';
 import { pickedFor, ROLE_OF_MODE } from '../../core/roles';
-import { AGENT_LABELS, type AgentView, type Autonomy, type Mode, type Prefs, type Profile, type QueuedView } from '../../core/types';
+import { AGENT_LABELS, type AgentView, type Autonomy, type Mode, type PreferencePick, type Prefs, type Profile, type QueuedView } from '../../core/types';
 import { t } from '../../i18n';
 import { AGENT_SHORT, cx } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
@@ -16,7 +16,7 @@ export interface ComposerHandle {
 
 interface Props {
   prefs: Prefs;
-  onPrefs: (p: Prefs) => void;
+  onPrefs: (p: Prefs, picked?: PreferencePick) => void;
   agents: AgentView[];
   running: boolean;
   queue: QueuedView[];
@@ -311,7 +311,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
           icon={(MODES.find((m) => m.id === prefs.mode) ?? MODES[0]).icon}
           value={prefs.mode}
           options={MODES.map(({ id }) => ({ id, ...(id === 'auto' ? autoMode : c.modes[id]) }))}
-          onChange={(mode) => onPrefs({ ...prefs, mode })}
+          onChange={(mode) => onPrefs({ ...prefs, mode }, 'mode')}
           label={c.mode}
           aside={(mode) => <RolePicker role={ROLE_OF_MODE[mode]} agents={agents} prefs={prefs} onPrefs={onPrefs} />}
           warn={roleWarning}
