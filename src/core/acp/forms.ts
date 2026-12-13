@@ -57,7 +57,7 @@ type Receipt = 'completed' | 'failed' | 'interrupted';
 /** Scoped to one connection. The RPC id routes the reply, the tool id confirms delivery. */
 export class AcpForms {
   private readonly seen = new Set<string | number>();
-  private readonly pending = new Map<string, (status: Receipt) => void>();
+  private readonly pending = new Map<string, (status: Receipt) => boolean>();
 
   constructor(private readonly ask: AskUser) {}
 
@@ -84,15 +84,18 @@ export class AcpForms {
       this.pending.set(tool, (status) => {
         if (!sent) resolve(undefined);
         // A declined tool can finish as failed. Losing the connection is never a receipt.
-        finish(!!sent && (status === 'completed' || (sent === 'cancel' && status === 'failed')));
+        const delivered = !!sent && (status === 'completed' || (sent === 'cancel' && status === 'failed'));
+        finish(delivered);
+        return delivered;
       });
     });
   }
 
-  end(tool: string, status: Receipt): void {
+  /** A confirmed cancellation completes the question even if the CLI marks the tool failed. */
+  end(tool: string, status: Receipt): boolean {
     const finish = this.pending.get(tool);
     this.pending.delete(tool);
-    finish?.(status);
+    return finish?.(status) ?? false;
   }
 
   close(): void {

@@ -4748,6 +4748,8 @@ test('P01S15C06: multiple forms on the original prompt, interleaved permission, 
   assert.ok(events.some((e) => e.kind === 'tool_done' && e.id === 'form-1' && e.ok));
   assert.deepEqual(msg.questions?.map((q) => q.status), ['answered', 'answered', 'interrupted', 'cancelled']);
   assert.doesNotMatch(JSON.stringify(msg), /private-metadata/);
+  assert.ok(events.some((e) => e.kind === 'tool_done' && e.id === 'form-3' && !e.ok));
+  assert.ok(events.some((e) => e.kind === 'tool_done' && e.id === 'form-4' && e.ok));
   assert.deepEqual(msg.questions?.[0].questions.map((q) => [q.id, q.multiple, q.allowOther]), [['q1', false, true], ['q2', true, true]]);
   assert.equal(msg.questions?.[1].questions[0].allowOther, false);
   const replies = fake.log().filter((m) => !m.method && m.id !== undefined);
