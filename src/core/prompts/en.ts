@@ -77,6 +77,8 @@ export const en = {
     return `\n(${ceo(true)} sent this while you are working on this reply. Take it into account from your next step on, in this same reply.)`;
   },
 
+  sideNote: '\n\n[Harness] This is a read-only side answer. Mentions here do not contact teammates. Do not promise or report a handoff.',
+
   handoff: (single: string | undefined, quoted: string) =>
     [
       single ? `${single} addressed you in the team chat:` : 'Colleagues addressed you in the team chat:',

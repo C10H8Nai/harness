@@ -8,7 +8,7 @@ import test from 'node:test';
 import { prompts } from '../core/prompts';
 import { appendDraft, draftOf } from '../core/restore';
 import { messageText, type AgentId, type Conversation } from '../core/types';
-import { runPieces } from '../webview/util';
+import { messageRows, runPieces } from '../webview/util';
 import type { ChatSession } from '../host/session';
 import { until } from './session-host';
 import { PREFS, send, team, texts, tick } from './stand-in-team';
@@ -641,4 +641,30 @@ test('codex steer: an uncertain copy survives another member exhausting quota, a
   assert.deepEqual(a.orch.returned, []);
   assert.deepEqual(a.orch.conversation.followups, [card]);
   assert.deepEqual(hanging(a), [['@codex @gemini add a summary', 'codex']]);
+});
+
+test('guide fix: a steer stays after intervening side answers and each run continues below it once', () => {
+  const row = (id: string, role: 'user' | 'agent', ...texts: string[]): Conversation['messages'][number] => ({
+    id, role, createdAt: 0, status: 'done', parts: texts.map((text) => ({ type: 'text', text })),
+  });
+  const a = row('a', 'agent', 'A0', 'A1', 'A2');
+  const b = row('b', 'agent', 'B0', 'B1');
+  const side = row('s', 'agent', 'side answer');
+  side.side = true;
+  const chat = [a, b, row('q', 'user', 'aside'), side, row('u', 'user', 'guide'), row('v', 'user', 'second')];
+  a.splits = [{ at: 1, message: 'u' }, { at: 2, message: 'v' }];
+  b.splits = [{ at: 1, message: 'u' }];
+  const stored = JSON.stringify(chat);
+  for (const messages of [chat, JSON.parse(stored)]) {
+    const rows = messageRows(messages);
+    assert.deepEqual(rows.map(({ message, piece }) => (piece?.parts ?? message.parts)[0]),
+      ['A0', 'B0', 'aside', 'side answer', 'guide', 'A1', 'B1', 'second', 'A2'].map((text) => ({ type: 'text', text })));
+    assert.equal(new Set(rows.map((r) => r.key)).size, rows.length);
+    assert.deepEqual(rows.filter((r) => r.message.id === 'a').map((r) => [r.piece?.first, r.piece?.last]),
+      [[true, false], [false, false], [false, true]]);
+  }
+  assert.equal(JSON.stringify(chat), stored);
+  const empty = row('empty', 'agent');
+  empty.splits = [{ at: 0, message: 'u' }, { at: 0, message: 'v' }];
+  assert.deepEqual(messageRows([empty, ...chat.slice(2)]).map((r) => r.message.id), ['q', 's', 'u', 'v', 'empty']);
 });

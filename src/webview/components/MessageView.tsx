@@ -20,7 +20,7 @@ import {
 } from '../../core/types';
 import { t, teamStatusLabel } from '../../i18n';
 import { usePreview } from '../previews';
-import { cx, formatDuration, formatTokens, isFileTool, messageTime, toolIcon } from '../util';
+import { type Piece, cx, formatDuration, formatTokens, isFileTool, messageTime, toolIcon } from '../util';
 import { post } from '../vscode';
 import { hideStreamingSuggestion } from '../suggestion';
 import { AvatarFace } from './Looks';
@@ -42,15 +42,6 @@ const TASK_STATUS_ICONS: Record<TaskStatus, string> = {
   stopped: 'debug-stop',
   skipped: 'circle-slash',
 };
-
-/** One stretch of a run cut by the CEO messages it took in (P01S04C06). */
-export interface Piece {
-  parts: Part[];
-  /** Carries the head: badge, model, routing. */
-  first: boolean;
-  /** Carries the status and the footer. */
-  last: boolean;
-}
 
 // Only the action bar needs to react to a change of availability or reviewer.
 export const MessageActions = createContext<{ busy: boolean; review: ReviewChoice } | null>(null);
@@ -224,6 +215,7 @@ function AgentMessage({ message: m, incoming, handOver, piece }: Props) {
         )}
         {tail && m.status === 'stopped' && <div className="stopped">{m.interrupted ? s.interrupted : s.stopped}</div>}
 
+        {tail && m.sideMention && <div className="msg-subtitle side-mention" role="status">{s.sideMention}</div>}
         {tail && !live && <Footer m={m} text={text} handOver={handOver} />}
       </div>
     </div>

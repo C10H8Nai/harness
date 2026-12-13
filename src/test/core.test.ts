@@ -4251,6 +4251,53 @@ function memberSession(autonomy: Autonomy = 'readonly', local = false) {
   return { adapters: adapters as Record<AgentId, AgentAdapter>, calls, limits, session, send, ask, peak: () => peak, conv: session.orch.conversation };
 }
 
+test('guide fix: a woken colleague sees confirmed directions once without skipping the still-running reply', async () => {
+  const { calls, conv, send, ask, session } = memberSession();
+  conv.sessions.claude = { id: 'old-page-A', seen: -1 };
+  const run = send('@codex long job');
+  await send('@codex ALLOW-42', true);
+  await eventually(() => conv.messages.some((m) => !!m.steered), 'read in the turn');
+  assert.ok(session.orch.hang('pending', 'PRIVATE-PENDING', 'codex', Date.now()));
+  conv.messages[1].parts.push({ type: 'text', text: 'PARTIAL-DRAFT' });
+
+  const first = ask(0, 'claude');
+  assert.equal(calls[1].agent, 'claude');
+  assert.equal(calls[1].req.sessionId, 'old-page-A');
+  assert.match(calls[1].req.prompt, /ALLOW-42/);
+  assert.doesNotMatch(calls[1].req.prompt, /PRIVATE-PENDING|PARTIAL-DRAFT/);
+  assert.equal(calls[0].inputs.length, 1);
+  assert.ok(session.orch.retract('pending'));
+  calls[1].req.memberTool!('reply_member', { question_id: conv.messages[1].questions![0].id, answer: ['ok'] }, () => true)(true);
+  first.ack(true);
+  calls[1].finish();
+  await eventually(() => !session.orch.busyAgents().has('claude'), 'answer delivered');
+  assert.equal(conv.sessions.claude!.seen, 0, 'the original job is still running');
+
+  const aside = send('@gemini ASIDE-ONLY', true);
+  await eventually(() => calls.length === 3, 'independent side question');
+  calls[2].finish('OTHER-ANSWER');
+  await aside;
+  await send('@codex SECOND-43', true);
+  await eventually(() => conv.messages.filter((m) => !!m.steered).length === 2, 'second steer');
+  const second = ask(0, 'claude');
+  assert.match(calls[3].req.prompt, /SECOND-43/);
+  assert.doesNotMatch(calls[3].req.prompt, /ALLOW-42|PARTIAL-DRAFT|ASIDE-ONLY|OTHER-ANSWER/);
+  calls[3].req.memberTool!('reply_member', { question_id: conv.messages[1].questions![1].id, answer: ['ok'] }, () => true)(true);
+  second.ack(true);
+  calls[3].finish();
+  conv.messages[1].parts = [];
+  calls[0].finish('LATER-RESULT');
+  await run;
+  const next = send('@claude continue');
+  await eventually(() => calls.length === 5, 'normal dispatch');
+  assert.match(calls[4].req.prompt, /LATER-RESULT/);
+  assert.doesNotMatch(calls[4].req.prompt, /ALLOW-42|SECOND-43/);
+  assert.match(calls[4].req.prompt, /OTHER-ANSWER/);
+  calls[4].finish();
+  await next;
+  assert.equal(conv.sessions.claude!.seenSteers, undefined, 'contiguous history has caught up');
+});
+
 test('P01S15C03: idle work uses current page permissions and session, no relay or fallback on failure', async () => {
   for (const autonomy of ['readonly', 'auto', 'full'] as const) {
     const { session, calls, conv, send, ask, limits } = memberSession();

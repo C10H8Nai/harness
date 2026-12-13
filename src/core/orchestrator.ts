@@ -1503,7 +1503,12 @@ export class Orchestrator {
     try {
       let session = o.ephemeral ? undefined : o.side ? o.resume : conv.sessions[route.agent];
       for (let attempt = 0; attempt < 2; attempt++) {
-        const context = o.ephemeral || o.native ? '' : this.contextFor(route.agent, session?.seen ?? -1, o.contextUntil, o.excludeIds ?? [], o.side);
+        const seen = session?.seen ?? -1;
+        const ahead = new Set(session?.seenSteers);
+        const context = o.ephemeral || o.native ? '' : this.contextFor(route.agent, seen, o, ahead);
+        const through = Math.max(seen, o.seenAfter);
+        const seenSteers = [...ahead].filter((i) => i > through);
+        const cursor = { seen: through, ...(seenSteers.length ? { seenSteers } : {}) };
         // The brief only reaches new sessions: one that began under other names hears the new ones once.
         const tag = prompts().userTag;
         const names = rosterKey(undefined, tag);
@@ -1511,7 +1516,7 @@ export class Orchestrator {
         // Resuming a native session skips the system prompt, including for chats created before suggestions existed.
         const hint = session ? prompts().suggestionHint : '';
         const head = [[renamed, context].filter(Boolean).join('\n\n'), hint].filter(Boolean).join('\n\n---\n\n');
-        const prompt = head ? `${head}\n\n---\n\n${o.task}` : o.task;
+        const prompt = (head ? `${head}\n\n---\n\n${o.task}` : o.task) + (o.side ? prompts().sideNote : '');
         const req: RunRequest = {
           prompt: member && this.deps.available().some((id) => this.deps.adapters[id]?.interactiveQuestions)
             ? prompt + '\n\n[Harness] Teammate IDs for ask_member: ' + this.deps.available().filter((id) => id !== route.agent && this.canQuestion(id))
@@ -1543,7 +1548,7 @@ export class Orchestrator {
               (!local || (current() && (!owner || owner === event.id)))) {
             owner = event.id;
             const context = session?.id === event.id ? session.context : undefined;
-            conv.sessions[route.agent] = { id: event.id, seen: Math.max(session?.seen ?? -1, o.seenAfter), names, ...(context && { context }) };
+            conv.sessions[route.agent] = { id: event.id, ...cursor, names, ...(context && { context }) };
           }
           this.apply(msg, event);
         };
@@ -1565,7 +1570,7 @@ export class Orchestrator {
 
         if (outcome.sessionId && !o.ephemeral && !o.side && (!local || (current() && (!owner || outcome.sessionId === owner)))) {
           const context = sessionContext(session, outcome);
-          conv.sessions[route.agent] = { id: outcome.sessionId, seen: Math.max(session?.seen ?? -1, o.seenAfter), names, ...(context && { context }) };
+          conv.sessions[route.agent] = { id: outcome.sessionId, ...cursor, names, ...(context && { context }) };
         }
         if (outcome.usage) msg.usage = outcome.usage;
         if (outcome.notice) this.notice(outcome.notice, msg.id);
@@ -1593,6 +1598,10 @@ export class Orchestrator {
     } finally {
       member?.close();
       finishRunSuggestion(msg);
+      if (msg.side && msg.status === 'done') {
+        const { agents, all } = handoffMentions(messageText(msg));
+        if (all || agents.some((id) => id !== route.agent)) msg.sideMention = true;
+      }
       this.controllers.delete(ac);
       delete msg.reconnectNotice;
       this.questions.close(msg);
@@ -1876,12 +1885,17 @@ export class Orchestrator {
    * Chat messages this agent hasn't seen yet, as a compact transcript. `side`: for a side question's session of its
    * own — the agent's replies too, and what the replies still running have shown so far.
    */
-  private contextFor(agent: AgentId, seen: number, until: number, exclude: string[], side = false): string {
+  private contextFor(agent: AgentId, seen: number, o: DispatchOpts, ahead: Set<number>): string {
+    const { contextUntil: until, excludeIds: exclude = [], side } = o;
     const msgs = this.conversation.messages;
     const lines: string[] = [];
     let budget = CONTEXT_CHAR_BUDGET;
-    for (let i = Math.min(until, msgs.length - 1); i > seen && budget > 0; i--) {
+    // A question can wake someone while its sender is still working. Cross that gap only for
+    // already published user directions, never for a partial answer or a pending inbox item.
+    const end = o.answering ? msgs.length - 1 : Math.min(until, msgs.length - 1);
+    for (let i = end; i > seen && budget > 0; i--) {
       const m = msgs[i];
+      if (ahead.has(i) || (i > until && !(m.role === 'user' && m.steered?.length))) continue;
       const live = side && m.status === 'streaming';
       if (exclude.includes(m.id) || m.role === 'system' || (m.status !== 'done' && !live)) continue;
       // A resumed native session already holds the agent's own replies (synthesis runs and side questions don't, so
@@ -1891,6 +1905,7 @@ export class Orchestrator {
       if (m.steered?.includes(agent) && !side && seen >= 0) continue;
       const entry = formatForContext(m, live);
       if (!entry) continue;
+      if (i > until) ahead.add(i);
       budget -= entry.length;
       lines.unshift(entry);
     }

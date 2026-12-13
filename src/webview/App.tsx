@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { pickReviewer, withMembers } from '../core/members';
 import { exhaustedUntil, spentUntil } from '../core/quota';
 import { agentName, setLooks } from '../core/appearance';
@@ -13,18 +13,14 @@ import { EmptyState } from './components/EmptyState';
 import { FollowupCard } from './components/FollowupCard';
 import { Header } from './components/Header';
 import { LookStyles } from './components/Looks';
-import { MessageActions, MessageView, type Piece, RoundHeader } from './components/MessageView';
+import { MessageActions, MessageView, RoundHeader } from './components/MessageView';
 import type { ReviewChoice } from './components/ReviewPicker';
 import { StopChoice, type StopChoosing } from './components/StopChoice';
 import { TrustNotice } from './components/TrustNotice';
 import { pageSuggestion } from './suggestion';
-import { runPieces } from './util';
+import { messageRows, type Piece } from './util';
 import { loadUiState, post, saveUiState } from './vscode';
 
-// Split ranges belong to one immutable webview message. Keep the first fragment even before
-// the first cut so a tool list stays open when a steering message is inserted below it.
-type Stretch = { before: string[]; piece?: Piece };
-const uncut: Stretch[] = [{ before: [] }];
 // Keep the memoized responder stable unless a linked source card changes.
 const incomingCards = new WeakMap<ChatMessage, (QuestionCard | undefined)[]>();
 function linkedCards(m: ChatMessage, byId: ReadonlyMap<string, ChatMessage>) {
@@ -34,19 +30,6 @@ function linkedCards(m: ChatMessage, byId: ReadonlyMap<string, ChatMessage>) {
   if (old && old.length === cards.length && cards.every((card, i) => card === old[i])) return old;
   incomingCards.set(m, cards);
   return cards;
-}
-
-const stretches = new WeakMap<ChatMessage, Stretch[]>();
-
-function messageStretches(m: ChatMessage): Stretch[] {
-  if (!m.splits?.length) return uncut;
-  const saved = stretches.get(m);
-  if (saved) return saved;
-  const rows = runPieces(m).map(({ before, parts }, k, all) => ({
-    before, piece: { parts, first: k === 0, last: k === all.length - 1 },
-  }));
-  stretches.set(m, rows);
-  return rows;
 }
 
 export function App() {
@@ -219,11 +202,7 @@ export function App() {
   const followups = (state.conversation.followups ?? []).filter((f) => !f.back);
   const outOfQuota = new Set(state.agents.filter((a) => exhaustedUntil(a.limits)).map((a) => a.id));
   const handOver = (m: ChatMessage) => (m.status === 'error' || m.status === 'stopped') && !!m.agent && outOfQuota.has(m.agent);
-  // A message a run took in mid-turn shows inside that run, where it was read (P01S04C06); the earliest run has it.
-  // Every run renders as its pieces, one before any cut, so the first cut keeps what is already shown (open tool lists).
   const byId = new Map(messages.map((m) => [m.id, m]));
-  const takenIn = new Map<string, string>();
-  for (const m of messages) for (const cut of m.splits ?? []) if (!takenIn.has(cut.message)) takenIn.set(cut.message, m.id);
   const day = new Date().toDateString();
   const view = (m: ChatMessage, piece?: Piece) => (
     <MessageView
@@ -256,22 +235,14 @@ export function App() {
             {messages.length === 0 ? (
               <EmptyState agents={agents} workspace={state.workspace} trusted={state.trusted} onPick={pick} />
             ) : (
-              messages.map((m, i) => {
-                if (takenIn.has(m.id)) return null;
+              messageRows(messages).map(({ key, message: m, index: i, piece }) => {
                 const startsRound =
-                  m.round && (m.kind === 'brainstorm' || m.kind === 'debate') && messages[i - 1]?.round !== m.round;
+                  piece?.first !== false && m.round && (m.kind === 'brainstorm' || m.kind === 'debate') && messages[i - 1]?.round !== m.round;
                 return (
-                  <div key={m.id} id={`msg-${m.id}`}>
+                  <div key={key} id={`msg-${key}`}>
                     {startsRound && <RoundHeader kind={m.kind!} agents={rounds.get(m.round!)?.join(', ') ?? ''} locale={state.locale} />}
-                    {m.role === 'agent'
-                      ? messageStretches(m).map(({ before, piece }, k) => (
-                          <Fragment key={k}>
-                            {before.map((id) => (takenIn.get(id) === m.id ? byId.get(id) : undefined)).map((u) => u && <Fragment key={u.id}>{view(u)}</Fragment>)}
-                            {view(m, piece)}
-                          </Fragment>
-                        ))
-                      : view(m)}
-                    {followups
+                    {view(m, piece)}
+                    {piece?.last !== false && followups
                       .filter((f) => f.work === m.id)
                       .map((f) => (
                         <FollowupCard key={`${f.id}:${f.agent}`} followup={f} locked={followups.some((g) => g.id === f.id && g.steering)} />
