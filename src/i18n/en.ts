@@ -373,6 +373,14 @@ export const en = {
     noAnswer: (cli: string) => `${cli} ended the run without an answer`,
     items: (n: number) => `${n} items`,
     inPath: (pattern: string, path: string) => `${pattern} in ${path}`,
+    // Not "session not found": the orchestrator reads that as a stale session and starts a new one.
+    cannotResume: (cli: string) => `${cli} cannot continue an earlier conversation (it offers neither session/resume nor session/load); nothing was sent`,
+    blocked: (what: string) => `Harness refused: ${what}`,
+    unexpectedAsk: (tool: string) => `${tool} (it asked for permission, which full access never grants)`,
+    noTargetPath: (tool: string) => `${tool} (no file path to check)`,
+    outsideWorkspace: (paths: string) => `${paths} (outside the workspace)`,
+    maxTokens: (cli: string) => `${cli} hit its output limit: the answer is cut off`,
+    maxTurns: (cli: string) => `${cli} hit its limit of model requests for one turn: the work is unfinished`,
   },
 };
 

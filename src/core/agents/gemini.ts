@@ -5,6 +5,8 @@ import { t } from '../../i18n';
 import { prompts } from '../prompts';
 import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, LimitWindow, RunOutcome, RunRequest, Usage } from '../types';
 import { type JsonlRun, type Logger, nullLogger, resolveBinary, runJsonl, runText, truncate, tryParseJson } from '../proc';
+import { insideWorkspace, refuseAll } from '../acp/permission';
+import { type ConfigOption, runAcpTurn } from '../acp/run';
 import { shortPath } from './claude';
 
 /** Linux caps a single argv string at 128 KiB, and `agy -p` only takes the prompt as an argument. */
@@ -17,6 +19,19 @@ const EFFORT_IN_SLUG = /-(low|medium|high)$/;
 const MODEL_GLITCH = /improperly formatted function call|malformed function call|model output must contain either output text or tool calls|stream was interrupted|stream idle timeout/i;
 const GLITCH_RETRIES = 2;
 const MAX_EXTRA_DIRS = 16;
+/**
+ * Editable work stays on `agy -p` until Harness can hold the workspace boundary over ACP (P01S17 D9). Checked with
+ * agy 1.5.29 on Windows (2026-12-12): in ACP's default mode the file tools wrote inside the workspace without asking,
+ * so Harness never sees those writes, and --sandbox did not stop a shell command writing outside the workspace.
+ */
+const EDITABLE_OVER_ACP = false;
+/**
+ * Whether agy's `session/prompt` usage covers that turn only is not verified yet (P01S17C01 task 1.2): until it is,
+ * a resumed ACP turn shows no token figures rather than possibly the whole conversation's.
+ */
+const ACP_TURN_USAGE = false;
+/** Thought levels a model slug may end with, when the CLI doesn't list its own. */
+const LEVEL_IN_SLUG = /-(low|medium|high|xhigh|max)$/;
 
 /**
  * Drives the official Antigravity CLI: `agy -p <prompt> --output-format stream-json`.
@@ -45,6 +60,7 @@ export class GeminiAdapter implements AgentAdapter {
 
   async run(req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
     const path = (await resolveBinary(this.binary())) ?? this.binary();
+    if (overAcp(req)) return this.runAcp(path, req, onEvent, signal);
     const autonomy = req.ephemeral ? 'readonly' : req.autonomy;
     const brief = !req.sessionId && req.systemPrompt ? `${req.systemPrompt}\n\n---\n\n` : '';
     // Read-only = plan mode without auto-approval: shell commands are denied (--sandbox does not stop
@@ -93,6 +109,53 @@ export class GeminiAdapter implements AgentAdapter {
     return { ok: false, text, sessionId, usage: s.usage, error: failure(s, res) };
   }
 
+  /**
+   * Full access, and editable once it passes the gate, over `agy acp` (P01S17): one process per turn that resumes
+   * the tab's conversation, the same one print mode resumes for reviews and side questions.
+   */
+  private async runAcp(path: string, req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
+    const editable = req.autonomy === 'auto';
+    const brief = !req.sessionId && req.systemPrompt ? `${req.systemPrompt}\n\n---\n\n` : '';
+    const dirs = outermost([...((req.sessionId && this.extraDirs.get(req.sessionId)) || []), ...outsideDirs(req.prompt, req.cwd)]);
+    const turn = (prompt: string, sessionId: string | undefined, emit: (e: AgentEvent) => void) =>
+      runAcpTurn(
+        {
+          cli: 'agy',
+          binary: path,
+          // Editable asks Harness before each write (D9); full access approves everything itself (D8).
+          args: ['acp', editable ? '--sandbox' : '--dangerously-skip-permissions'],
+          cwd: req.cwd,
+          sessionId,
+          prompt,
+          config: (options) => acpConfig(options, req.model, req.effort),
+          policy: editable ? insideWorkspace : refuseAll,
+          turnUsage: ACP_TURN_USAGE,
+          log: this.log,
+        },
+        emit,
+        signal,
+      );
+    const { window: _window, ...first } = await turn(brief + req.prompt, req.sessionId, onEvent);
+    let out: RunOutcome = first;
+    // A broken model reply or a cut stream: resume the conversation, as print mode does. Not after a stop or a quota.
+    for (let retry = 1; retry <= GLITCH_RETRIES && !out.ok && !signal.aborted && out.sessionId && MODEL_GLITCH.test(out.error ?? ''); retry++) {
+      this.log.info(`agy: the ACP turn ended on ${truncate(out.error ?? '', 120)}, resuming ${out.sessionId} (${retry}/${GLITCH_RETRIES})`);
+      let opened = false;
+      const before = out;
+      // The text of every attempt adds up to one reply: the next attempt starts a new paragraph.
+      const { window: _w, ...next } = await turn(prompts().glitchGemini, out.sessionId, (e) => {
+        if (e.kind === 'text' && !opened && before.text) e = { ...e, newBlock: true };
+        if (e.kind === 'text') opened = true;
+        onEvent(e);
+      });
+      const usage = before.usage && next.usage ? { input: before.usage.input + next.usage.input, output: before.usage.output + next.usage.output, cached: (before.usage.cached ?? 0) + (next.usage.cached ?? 0) } : undefined;
+      out = { ...next, text: [before.text, next.text].filter(Boolean).join('\n\n'), usage };
+    }
+    // Later read-only runs in print mode read those folders with --add-dir, whichever path named them.
+    if (out.sessionId && dirs.length) this.extraDirs.set(out.sessionId, dirs);
+    return out;
+  }
+
   /** `/usage` is answered locally in print mode, without a model call. */
   async readLimits(): Promise<AgentLimits | undefined> {
     const path = await resolveBinary(this.binary());
@@ -106,6 +169,39 @@ export class GeminiAdapter implements AgentAdapter {
     if (!path) return [];
     return parseAgyModels(await runText(path, ['models'], 30_000));
   }
+}
+
+/**
+ * Read-only work, routing, structured output and one-shot calls stay in print mode (P01S17 D2): `agy acp` has no
+ * --settings for the deny rules and no --json-schema.
+ */
+function overAcp(req: RunRequest): boolean {
+  if (req.ephemeral || req.jsonSchema) return false;
+  return req.autonomy === 'full' || (req.autonomy === 'auto' && EDITABLE_OVER_ACP);
+}
+
+/**
+ * The member's model and thought level as ACP config options (D7: a resumed session falls back to the account's
+ * defaults). Model slugs carry the level ("gemini-4-argon-high"); ACP takes the model and the level apart.
+ */
+export function acpConfig(options: ConfigOption[], model?: string, effort?: string): [string, string][] {
+  const values = (id: string) => (options.find((o) => o.id === id)?.options ?? []).flatMap((v: any) => (Array.isArray(v?.options) ? v.options : [v])).map((v: any) => String(v?.value ?? ''));
+  const offered = (id: string) => options.some((o) => o.id === id);
+  let base = model;
+  let level: string | undefined = effort;
+  if (model) {
+    const suffix = values('thought_level').find((l) => l && model.endsWith(`-${l}`)) ?? LEVEL_IN_SLUG.exec(model)?.[1];
+    if (suffix && model.length > suffix.length + 1) {
+      base = model.slice(0, -(suffix.length + 1));
+      level = suffix;
+    }
+  }
+  const out: [string, string][] = [];
+  if (base && offered('model')) out.push(['model', base]);
+  if (level && offered('thought_level')) out.push(['thought_level', level]);
+  // Permissions follow the launch flags and Harness's answers; a mode left over from elsewhere must not change them.
+  if (offered('mode')) out.push(['mode', 'default']);
+  return out;
 }
 
 /**
