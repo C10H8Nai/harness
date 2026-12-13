@@ -261,6 +261,9 @@ export interface ViewState {
   historyBlock?: 'busy' | 'conflict' | 'broken' | 'removed';
   historyProblem?: boolean;
   historyProject?: string;
+  historyRunning?: string[];
+  historyUnsaved?: string[];
+  historyFocus?: import('./historySearch').SearchFocus;
   moreHistory?: boolean;
   morePinned?: boolean;
   moreArchived?: boolean;

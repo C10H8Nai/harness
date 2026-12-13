@@ -1,3 +1,4 @@
+import { useHistoryFocus } from './historyFocus';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { exhaustedUntil } from '../core/quota';
 import { AGENT_LABELS, type Mode, type Prefs, type ViewState } from '../core/types';
@@ -45,6 +46,8 @@ export function App() {
     stick.current = true;
     setAtBottom(true);
   }, [conversationId]);
+
+  useHistoryFocus(state?.historyFocus, conversationId, scroller, stick);
 
   // Content also grows without a state change (fonts, expanding tool lists): keep following it.
   useEffect(() => {
@@ -113,7 +116,7 @@ export function App() {
                 ? messages.filter((x) => x.round === m.round && x.kind !== 'synthesis' && x.agent).map((x) => AGENT_LABELS[x.agent!])
                 : [];
               return (
-                <div key={m.id} id={`msg-${m.id}`}>
+                <div key={m.id} data-message={m.id} id={`msg-${m.id}`}>
                   {startsRound && <RoundHeader kind={m.kind!} agents={roundAgents} />}
                   <MessageView message={m} busy={state.running || !state.trusted || !!state.historyBlock} canReview={canReview} outOfQuota={outOfQuota} />
                 </div>

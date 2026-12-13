@@ -38,6 +38,15 @@ export class ConversationStore {
 
   readonly shared?: SharedHistory;
   readonly ready: Promise<void>;
+  historyChanged?: () => void;
+  private readonly localVersions = new Map<string, number>();
+
+  // A search only sees persisted data, even if a newer in-memory save failed.
+  searchEntries() {
+    return (this.shared?.entries() ?? this.index()).map(entry => ({
+      entry, version: this.shared ? this.shared.version(entry.id) : this.localVersions.get(entry.id) ?? 0,
+    }));
+  }
 
   constructor(private readonly context: vscode.ExtensionContext, private readonly changed?: () => void,
     private readonly external?: () => void, base?: string) {
@@ -46,7 +55,7 @@ export class ConversationStore {
     const profile = context.globalStorageUri;
     if (!vscode.env.remoteName && first?.scheme === 'file' &&
       (profile?.scheme === 'file' || profile?.scheme === 'vscode-userdata') && isAbsolute(profile.fsPath)) {
-      this.shared = SharedHistory.local(first.fsPath, context.globalStorageUri.fsPath, () => this.external?.(), base);
+      this.shared = SharedHistory.local(first.fsPath, context.globalStorageUri.fsPath, () => { this.historyChanged?.(); this.external?.(); }, base);
     }
     this.ready = this.shared?.init(context.storageUri?.scheme === 'file' ? this.dir.fsPath : undefined) ?? Promise.resolve();
   }
@@ -145,6 +154,7 @@ export class ConversationStore {
     const a = pages.pinned * 100, b = pages.recent * 100, c = pages.archived * 100;
     return {
       historyProject: this.project,
+      ...(this.unsaved.size && { historyUnsaved: [...this.unsaved.keys()] }),
       history: [...pinned.slice(0, a), ...recent.slice(0, b), ...archived.slice(0, c)],
       ...(pinned.length > a && { morePinned: true }),
       ...(recent.length > b && { moreHistory: true }),
@@ -191,10 +201,12 @@ export class ConversationStore {
     await this.writes;
     const failed = this.unsaved.get(id);
     if (failed) return failed.chat;
-    if (this.shared) {
-      await this.shared.refresh();
-      return this.shared.load(id).catch(() => undefined);
-    }
+    await this.shared?.refresh();
+    return this.readSaved(id);
+  }
+
+  async readSaved(id: string): Promise<Conversation | undefined> {
+    if (this.shared) return this.shared.load(id).catch(() => undefined);
     try {
       const bytes = await vscode.workspace.fs.readFile(vscode.Uri.joinPath(this.dir, `${id}.json`));
       return JSON.parse(Buffer.from(bytes).toString('utf8')) as Conversation;
@@ -250,6 +262,10 @@ export class ConversationStore {
       if (last) await this.context.workspaceState.update(LAST_KEY, entry.id);
     }).then(
       () => {
+        if (!this.shared) {
+          this.localVersions.set(entry.id, (this.localVersions.get(entry.id) ?? 0) + 1);
+          this.historyChanged?.();
+        }
         if (this.unsaved.delete(entry.id)) this.changed?.();
       },
       error => {
@@ -289,6 +305,8 @@ export class ConversationStore {
         INDEX_KEY,
         this.index().filter((e) => e.id !== id),
       );
+      this.localVersions.delete(id);
+      if (!this.shared) this.historyChanged?.();
     });
   }
 

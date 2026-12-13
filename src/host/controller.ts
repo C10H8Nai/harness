@@ -23,6 +23,7 @@ import {
 import { locale, resolveLocale, setLocale, t } from '../i18n';
 import type { ToHost, ToWebview } from '../protocol';
 import { ConversationStore } from './store';
+import { HistorySearch } from './historySearch';
 import { manageHistory } from './historyActions';
 import { renderHtml } from './html';
 import { TelegramService } from './telegram/service';
@@ -38,6 +39,7 @@ export class Controller implements vscode.Disposable {
   private readonly adapters: Record<AgentId, AgentAdapter>;
   private readonly orch: Orchestrator;
   private readonly store: ConversationStore;
+  private readonly search: HistorySearch;
   private readonly webviews = new Set<vscode.Webview>();
   private readonly statusItem: vscode.StatusBarItem;
   private readonly disposables: vscode.Disposable[] = [];
@@ -74,6 +76,7 @@ export class Controller implements vscode.Disposable {
     const router = new Router(() => this.routerConfig(), this.adapters, () => scratch);
 
     this.store = new ConversationStore(context, () => this.scheduleEmit(), () => void this.refreshShared(), historyBase);
+    this.search = new HistorySearch(this.store);
     this.limits = context.globalState.get('harness.limits', {});
     this.prefs = { ...DEFAULT_PREFS, ...context.globalState.get<Partial<Prefs>>('harness.prefs', {}) };
 
@@ -188,6 +191,7 @@ export class Controller implements vscode.Disposable {
     const sub = webview.onDidReceiveMessage((m: ToHost) => this.handle(m, false, webview).catch((e) => this.log.error(`handler: ${String(e)}`)));
     return new vscode.Disposable(() => {
       sub.dispose();
+      this.search.close(webview);
       this.webviews.delete(webview);
     });
   }
@@ -233,6 +237,20 @@ export class Controller implements vscode.Disposable {
   }
 
   private async handle(m: ToHost, phone = false, view?: vscode.Webview): Promise<void> {
+    if (m.type === 'searchHistory') return !phone && view ? this.search.start(view, m) : undefined;
+    if (m.type === 'historyLocated') return !phone && view ? this.search.located(view, m.token) : undefined;
+    if (m.type === 'openHistoryHit') {
+      if (phone || !view) return;
+      await this.search.open(view, m, () => this.orch.conversation.id === m.id ? this.orch.conversation : undefined, async saved => {
+        if (this.orch.conversation.id !== saved.id) {
+          if (this.orch.running) return;
+          this.orch.load(saved, !!this.store.blocked(saved));
+          await this.store.setLast(saved.id);
+        }
+        return view;
+      });
+      return this.scheduleEmit();
+    }
     if (m.type === 'syncHistory') return this.store.refresh();
     if (m.type === 'historyAction') {
       if (phone) return;
@@ -375,7 +393,10 @@ export class Controller implements vscode.Disposable {
 
   private emit(): void {
     const msg: ToWebview = { type: 'state', state: this.viewState(true) };
-    for (const w of this.webviews) void w.postMessage(msg);
+    for (const w of this.webviews) {
+      const historyFocus = this.search.target(w, this.orch.conversation.id);
+      void w.postMessage(historyFocus ? { ...msg, state: { ...msg.state, historyFocus } } : msg);
+    }
     this.telegram.notify();
   }
 
@@ -388,6 +409,7 @@ export class Controller implements vscode.Disposable {
       historyProblem: desktop && this.store.shared?.problem,
       externalHistory: !desktop && !!this.store.blocked(this.orch.conversation),
       ...page,
+      ...(desktop && this.orch.running && { historyRunning: [this.orch.conversation.id] }),
       saveStatus: desktop ? this.store.saveStatus(this.orch.conversation.id) : undefined,
       agents: AGENT_IDS.map((id) => ({
         id,
@@ -503,6 +525,7 @@ export class Controller implements vscode.Disposable {
       this.orch.stop();
       await this.store.save(this.orch.conversation);
       await this.store.finish(this.orch.conversation.id);
+      this.search.dispose();
       this.store.dispose();
     })();
   }

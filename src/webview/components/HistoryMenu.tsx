@@ -3,6 +3,7 @@ import type { ViewState } from '../../core/types';
 import { t } from '../../i18n';
 import type { ToHost } from '../../protocol';
 import { cx } from '../util';
+import { HistoryResults } from './HistoryResults';
 import { post } from '../vscode';
 
 type Row = ViewState['history'][number];
@@ -22,6 +23,25 @@ export function HistoryMenu({ state, status, onClose }: Props) {
   const popup = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<Menu>();
   const [expanded, setExpanded] = useState(false);
+  const [input, setInput] = useState('');
+  const query = input.trim();
+  const position = useRef({ top: 0, id: '', offset: 0 });
+  function change(value: string) {
+    const el = list.current;
+    if (el && !query && value.trim()) {
+      const start = el.scrollTop + (el.firstElementChild?.clientHeight ?? 0);
+      const row = [...el.querySelectorAll<HTMLElement>('[data-history-id]')].find(node => node.offsetTop >= start);
+      position.current = { top: el.scrollTop, id: row?.dataset.historyId ?? '', offset: (row?.offsetTop ?? 0) - el.scrollTop };
+    }
+    setInput(value);
+  }
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (!el) return;
+    const { top, id, offset } = position.current;
+    const row = [...el.querySelectorAll<HTMLElement>('[data-history-id]')].find(n => n.dataset.historyId === id);
+    el.scrollTop = query ? 0 : row ? row.offsetTop - offset : top;
+  }, [query]);
   const items = state.history;
   const pinned = items.filter(h => h.pinned && !h.archived);
   const recent = items.filter(h => !h.pinned && !h.archived);
@@ -47,6 +67,7 @@ export function HistoryMenu({ state, status, onClose }: Props) {
       e.preventDefault();
       e.stopPropagation();
       if (menu) dismiss();
+      else if (input) setInput('');
       else {
         list.current?.closest('header')?.querySelector<HTMLButtonElement>('.title-button')?.focus();
         onClose();
@@ -58,7 +79,7 @@ export function HistoryMenu({ state, status, onClose }: Props) {
       document.removeEventListener('mousedown', outside);
       document.removeEventListener('keydown', escape, true);
     };
-  }, [onClose, menu]);
+  }, [onClose, menu, input]);
 
   useLayoutEffect(() => {
     const node = popup.current;
@@ -95,7 +116,7 @@ export function HistoryMenu({ state, status, onClose }: Props) {
     const title = h.name || h.title || s.newChat;
     const info = h.blocked ? s.host.shared[h.blocked] : status(h);
     return (
-      <div key={h.id} className={cx('history-item', h.id === state.conversation.id && 'current')}
+      <div key={h.id} data-history-id={h.id} className={cx('history-item', h.id === state.conversation.id && 'current')}
         onContextMenu={e => {
           e.preventDefault();
           const trigger = e.currentTarget.querySelector<HTMLButtonElement>('.history-actions')!;
@@ -140,22 +161,32 @@ export function HistoryMenu({ state, status, onClose }: Props) {
       e.stopPropagation();
       dismiss();
     }}>
-      <button className="history-item new" onClick={() => { post({ type: 'newChat' }); onClose(); }}>
-        <i className="codicon codicon-add" /> {s.newChat}
-      </button>
-      {!items.length && <div className="history-empty">{labels.historyEmpty}</div>}
-      {!!pinned.length && <div className="history-label">{labels.pinned}</div>}
-      {pinned.map(row)}
-      {state.morePinned && more('pinned')}
-      {!!pinned.length && !!recent.length && <div className="history-label">{labels.recent}</div>}
-      {recent.map(row)}
-      {state.moreHistory && more()}
-      {!!archived.length && <button className="history-item new history-archive" aria-expanded={expanded}
-        onClick={() => setExpanded(!expanded)}>
-        <i className={cx('codicon', expanded ? 'codicon-chevron-down' : 'codicon-chevron-right')} /> {labels.archived}
-      </button>}
-      {expanded && archived.map(row)}
-      {expanded && state.moreArchived && more('archived')}
+      <div className="history-search">
+        <input type="search" value={input} aria-label={labels.search} placeholder={labels.search}
+          onChange={e => change(e.target.value)} />
+      </div>
+      {query && state.historyProject ?
+        <HistoryResults key={state.historyProject + ':' + query} project={state.historyProject} query={query}
+          status={row => state.historyUnsaved?.includes(row.id) ? labels.searchUnsaved
+            : state.historyRunning?.includes(row.id) ? labels.searchRunning : status(row)}
+          onClose={onClose} /> : <>
+          <button className="history-item new" onClick={() => { post({ type: 'newChat' }); onClose(); }}>
+            <i className="codicon codicon-add" /> {s.newChat}
+          </button>
+          {!items.length && <div className="history-empty">{labels.historyEmpty}</div>}
+          {!!pinned.length && <div className="history-label">{labels.pinned}</div>}
+          {pinned.map(row)}
+          {state.morePinned && more('pinned')}
+          {!!pinned.length && !!recent.length && <div className="history-label">{labels.recent}</div>}
+          {recent.map(row)}
+          {state.moreHistory && more()}
+          {!!archived.length && <button className="history-item new history-archive" aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}>
+            <i className={cx('codicon', expanded ? 'codicon-chevron-down' : 'codicon-chevron-right')} /> {labels.archived}
+          </button>}
+          {expanded && archived.map(row)}
+          {expanded && state.moreArchived && more('archived')}
+      </>}
       {menu && <div className="history-popup" ref={popup} role="menu" tabIndex={-1} onKeyDown={navigate}
         onContextMenu={e => e.preventDefault()} aria-label={labels.actions}>
         <div className="history-label">{menu.row.name || menu.row.title || s.newChat}</div>

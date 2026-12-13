@@ -3,6 +3,9 @@ import type { AgentId, Prefs, ViewState } from './core/types';
 /** Webview → extension host. */
 export type ToHost =
   | { type: 'syncHistory' }
+  | { type: 'searchHistory'; project: string; request: string; query: string }
+  | { type: 'openHistoryHit'; project: string; request: string; id: string; hit: import('./core/historySearch').SearchHit }
+  | { type: 'historyLocated'; token: string }
   | { type: 'moreHistory'; section?: 'pinned' | 'archived' }
   | { type: 'retrySave'; id: string }
   | { type: 'ready' }
@@ -27,5 +30,8 @@ export type ToHost =
 
 /** Extension host → webview. */
 export type ToWebview =
+  | { type: 'historyResults'; project: string; request: string; rows: import('./core/historySearch').SearchRow[];
+      removed: string[]; done: boolean; partial: boolean }
+  | { type: 'historyOpened'; request: string }
   | { type: 'historyRejected'; text: string }
   | { type: 'state'; state: ViewState };
