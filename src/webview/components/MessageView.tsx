@@ -77,6 +77,8 @@ function AgentMessage({ message: m, byId, busy, canReview, outOfQuota, piece }: 
   const live = m.status === 'streaming' || m.status === 'routing';
   const head = piece?.first ?? true;
   const tail = piece?.last ?? true;
+  // Only pending or legacy cards without a recorded position belong at the end.
+  const shows = (id: string) => piece?.card === id || (tail && !m.questionCuts?.some((cut) => cut.card === id));
   const whole = head && tail;
   const asking = m.questions?.some((q) => q.status === 'waiting' || q.status === 'sending');
   const raw = messageText(m);
@@ -119,11 +121,12 @@ function AgentMessage({ message: m, byId, busy, canReview, outOfQuota, piece }: 
           {/* The turn over and only background tasks left (P01S14): its tools show as done, none is still going. */}
           <Parts parts={parts} live={live && tail && !asking && !m.turnEnded} />
         </div>
-        {tail && m.incoming?.map((ref) => {
+        {m.incoming?.map((ref) => {
+          if (!shows(ref.id)) return null;
           const card = byId.get(ref.source)?.questions?.find((c) => c.id === ref.id);
           return card && <IncomingQuestion key={ref.id} card={card} from={ref.from} />;
         })}
-        {tail && m.questions?.map((card) => <QuestionForm key={card.id} card={card} />)}
+        {m.questions?.map((card) => shows(card.id) && <QuestionForm key={card.id} card={card} />)}
         {tail && isPlan && live && !asking && raw.includes('```team-') && (
           <div className="thinking">
             {raw.includes('```team-plan') ? s.assigning : s.summing}

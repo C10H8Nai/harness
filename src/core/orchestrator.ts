@@ -205,6 +205,7 @@ export class Orchestrator {
   readonly questions = new Questions(() => this.deps.onChange());
 
   readonly members = new MemberQuestions({
+    latest: () => this.conversation.messages.at(-1)?.id,
     changed: () => this.deps.onChange(),
     unavailable: (agent) => {
       if (agent !== 'claude' && agent !== 'codex') return 'unsupported';
@@ -1457,7 +1458,9 @@ export class Orchestrator {
       case 'text': {
         const last = msg.parts[msg.parts.length - 1];
         // Text after a message the run took in starts its own part, shown below that message (P01S04C06).
-        const cut = msg.splits?.some((s) => s.at === msg.parts.length);
+        // A question or proxy answer can arrive mid-token. Keep the current Markdown block intact.
+        const cut = msg.splits?.some((s) => s.at === msg.parts.length) ||
+          (ev.newBlock && msg.questionCuts?.at(-1)?.at === msg.parts.length);
         if (last?.type === 'text' && !cut) last.text += (ev.newBlock ? '\n\n' : '') + ev.delta;
         else msg.parts.push({ type: 'text', text: ev.delta });
         break;

@@ -355,6 +355,8 @@ export interface ChatMessage {
    * itself stays one message.
    */
   splits?: { at: number; message: string }[];
+  /** Cards end the preceding stretch. The next one follows the last visible message and any earlier exchanges. */
+  questionCuts?: { at: number; after: string; order: number; steers: number; card?: string }[];
   /** Tasks this run left running in the background, and how each ended (P01S14). */
   background?: BackgroundTask[];
   /**
