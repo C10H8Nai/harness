@@ -397,6 +397,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   /** `priority`: "Send ahead" for this message (P01S04); the mode Enter uses is `ahead`. */
   const send = (priority = false) => {
     setSendMenu(false);
+    if (attaching) return;
     const cmd = parseNativeCommand(text);
     // A slash command needs a member to run it; `@Gemini /x` and other members without a list stay text.
     if (cmd && !cmd.mention) return setCmdNote(s.commands.pickMember);
@@ -413,7 +414,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
     }
     // Attachments go at the end of the message, one path in backticks per line: the chat shows the images among them as pictures.
     const body = [text.trim(), attachments.map((p) => `\`${p}\``).join('\n')].filter(Boolean).join('\n\n');
-    if (!body || attaching) return;
+    if (!body) return;
     post({ type: 'send', text: body, prefs, ...(priority && { priority: true }) });
     setText('');
     setAttachments([]);
@@ -640,8 +641,6 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
                     role="menuitemradio"
                     aria-checked={(k === 'priority') === ahead}
                     className={cx('picker-option', (k === 'priority') === ahead && 'selected')}
-                    // While attachments are still coming in, nothing can be sent: the mode isn't picked either.
-                    disabled={attaching > 0}
                     onClick={() => pick(k === 'priority')}
                   >
                     <i className={cx('codicon', (k === 'priority') === ahead ? 'codicon-check' : 'codicon-blank')} />
