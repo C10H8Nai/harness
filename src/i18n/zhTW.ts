@@ -265,6 +265,7 @@ export const zhTW: Strings = {
     codexUnavailable: '這一輪無法使用 Codex 提問卡。',
     codexInvalid: 'Codex 提問格式有誤，請檢查題目代號、選項名稱與值。',
     codexConfidential: '工具結果會留在 Codex 對話紀錄中，無法接收含保密題的表單。',
+    geminiForm: 'Gemini 表單有不支援的欄位或限制，未送出答案。',
     unsupported: '這版 Claude CLI 不支援互動提問。重載之前，後續工作會使用一般對話。',
     waiting: '等你回答', sending: '送出中…', answered: '已回答', cancelled: '已取消', interrupted: '已中斷',
     multiple: '可複選', other: '其他', text: '你的回答', hidden: '未儲存回答',
