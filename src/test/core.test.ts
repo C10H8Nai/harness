@@ -2724,7 +2724,7 @@ test('P01S15C03: loss, missed input, failed receipts, reload and stop never repl
 });
 
 function memberSession(autonomy: Autonomy = 'readonly', local = false) {
-  const calls: { agent: AgentId; req: RunRequest; finish(text?: string, error?: string): void; inputs: string[] }[] = [];
+  const calls: { agent: AgentId; req: RunRequest; emit: (ev: AgentEvent) => void; finish(text?: string, error?: string, usage?: { input: number; output: number; cached: number }): void; inputs: string[] }[] = [];
   const limits: Partial<Record<AgentId, AgentLimits>> = {};
   let concurrent = 0, peak = 0;
   const adapter = (agent: AgentId): AgentAdapter => ({
@@ -2734,11 +2734,11 @@ function memberSession(autonomy: Autonomy = 'readonly', local = false) {
       const inputs: string[] = [];
       if (req.inbox) req.inbox.write = async (text, taken) => { inputs.push(text); taken?.(false); return 'adopted'; };
       return new Promise((resolve) => {
-        const finish = (text = 'ok', error?: string) => {
+        const finish = (text = 'ok', error?: string, usage?: { input: number; output: number; cached: number }) => {
           if (agent === 'codex') concurrent--;
-          resolve({ ok: !error, text, error, sessionId: req.sessionId ?? agent + '-session' });
+          resolve({ ok: !error, text, error, usage, sessionId: req.sessionId ?? agent + '-session' });
         };
-        calls.push({ agent, req, finish, inputs });
+        calls.push({ agent, req, emit: _event, finish, inputs });
         signal.addEventListener('abort', () => finish('', 'stopped'), { once: true });
       });
     },
@@ -2756,7 +2756,7 @@ function memberSession(autonomy: Autonomy = 'readonly', local = false) {
     const ack = calls[i].req.memberTool!('ask_member', { member, question: 'Which?' }, (v) => !!log.push(v));
     return { log, ack };
   };
-  return { calls, limits, session, send, ask, peak: () => peak, conv: session.orch.conversation };
+  return { adapters: adapters as Record<AgentId, AgentAdapter>, calls, limits, session, send, ask, peak: () => peak, conv: session.orch.conversation };
 }
 
 test('P01S15C03: idle work uses current page permissions and session, no relay or fallback on failure', async () => {
@@ -3202,8 +3202,11 @@ const cfg = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');
 log({action, name, cfg, home:process.env.OPENCODE_CONFIG_DIR, limited:process.env.OPENCODE_DISABLE_PROJECT_CONFIG});
 if (action === 'debug') return console.log(mode === 'no-list' ? '[]' : '[{"id":"maid"},{"id":"other"}]');
 if (action === 'session') return console.log('{}');
-if (action === 'run') return console.log(JSON.stringify({type:'text',part:{text:'plain'}}));
-if (action !== 'serve' || mode === 'legacy') process.exit(1);
+if (action === 'run') {
+  if (mode.startsWith('no-service')) log({stdin:fs.readFileSync(0,'utf8'),args});
+  return console.log(JSON.stringify({type:'text',part:{text:'plain'}}));
+}
+if (action !== 'serve' || mode === 'legacy' || mode.startsWith('no-service')) process.exit(1);
 const id='ses_'+mode;
 let started=false, done=false, cancelled=false, permission=false;
 const server=http.createServer(async (req,res)=>{
@@ -3223,7 +3226,9 @@ const server=http.createServer(async (req,res)=>{
     log({input:body.text,delivery:body.delivery});
     if(cancelled) { cancelled=false; done=true; }
     started=true;
-    return send({id:'input',sessionID:id,type:'user'});
+    if(mode.startsWith('text')) done=true;
+    if(mode==='text-lost') return process.exit(2);
+    return send({id:'input',sessionID:mode==='text-other'?'wrong':id,type:'user'});
   }
   if(url==='permission')return send(permission?[]:[{id:'ask',sessionID:id},{id:'foreign',sessionID:'another'}]);
   if(url.startsWith('permission/')){
@@ -3358,6 +3363,36 @@ server.listen(0,'127.0.0.1',()=>{
     assert.equal(outcome.text, 'plain');
     assert.equal(other.trace().filter((x) => x.input).length, 0);
   }
+  for (const role of ['first', 'answer', 'stale']) {
+    const name = 'no-service-' + role;
+    const turn = start(name, { askUser: undefined, memberTool: undefined, prompt: 'private data',
+      textTurn: () => role !== 'stale', textFallback: role === 'answer' ? undefined : 'hello' });
+    const result = await turn.result;
+    const calls = turn.trace();
+    assert.equal(calls.filter((c) => c.action === 'serve').length, 1);
+    assert.equal(result.ok, role === 'first', role);
+    assert.equal(calls.filter((c) => c.action === 'run').length, role === 'first' ? 1 : 0);
+    if (role === 'first') {
+      assert.equal(result.text, 'plain');
+      assert.equal(result.notice, t().question.opencodeUnavailable);
+      const plain = calls.find((c) => c.stdin);
+      assert.equal(plain.stdin, 'hello');
+      assert.equal(plain.args[plain.args.indexOf('--session') + 1], 'ses_' + name);
+    } else assert.equal(result.error, t().question.localUnavailable);
+  }
+  // A text-only turn has no native forms or MCP server, and must not fall back to a new session.
+  for (const mode of ['text', 'text-lost', 'text-other', 'text-stale']) {
+    const turn = start(mode, { askUser: undefined, memberTool: undefined, autonomy: 'full', textTurn: () => mode !== 'text-stale' });
+    const result = await turn.result;
+    assert.equal(result.ok, mode === 'text', mode);
+    const calls = turn.trace();
+    const server = calls.find((x) => x.action === 'serve');
+    assert.ok(server, mode);
+    assert.ok(!server.cfg.mcp);
+    assert.ok(server.cfg.permissions.some((x: any) => x.action === 'question' && x.effect === 'deny'));
+    assert.ok(!calls.some((x) => x.action === 'run' || x.title));
+    assert.deepEqual(calls.filter((x) => x.input).map((x) => x.input), mode === 'text-stale' ? [] : ['test']);
+  }
   const once = start('once', { ephemeral: true });
   assert.equal((await once.result).text, 'plain');
   assert.ok(!once.trace().some((x) => x.action === 'serve'));
@@ -3395,4 +3430,227 @@ test('P01S15C04: an OpenCode teammate can be woken or reached on its existing wo
     await run;
     assert.equal(calls.length, 2);
   }
+});
+
+test('P01S15C05: only an opted-in, complete, successful text turn can create a card', async (ctx) => {
+  registerMembers([{ id: 'maid', label: 'Maid' }], mentionTaken);
+  ctx.after(() => registerMembers([]));
+  const seen = new Set<string>();
+  for (const mode of ['plain', 'mixed', 'unknown', 'wrong', 'missing', 'duplicate', 'flags', 'secret', 'tool', 'error', 'native', 'phone', 'none', 'multiple', 'valid']) {
+    const { session, conv, adapters, calls } = memberSession('readonly', true);
+    Object.assign(adapters.maid, { interactiveQuestions: mode === 'native', textQuestions: mode !== 'none' });
+    const run = session.run({ type: 'send', text: '@maid start', prefs: session.prefs }, mode === 'phone');
+    const c = calls[0];
+    const request = /"request":"([^"]+)"/.exec(c.req.prompt)?.[1];
+    const eligible = !['native', 'phone', 'none'].includes(mode);
+    assert.equal(!!request, eligible, mode);
+    if (request) {
+      assert.ok(!seen.has(request));
+      seen.add(request);
+      assert.equal(c.req.memberTool, undefined);
+    }
+    const q = JSON.stringify({ type: 'ask_user', request: mode === 'wrong' ? 'old' : request, version: mode === 'unknown' ? 2 : 1,
+      question: mode === 'missing' ? undefined : 'Which?', options: ['A', mode === 'duplicate' ? 'A' : 'B'],
+      multiple: mode === 'flags' ? 1 : true, allowOther: false, ...(mode === 'secret' && { secret: true }) });
+    const text = mode === 'plain' ? 'Which?' : mode === 'mixed' ? q + '\n' + q : mode === 'tool' ? 'Done' : q;
+    if (mode === 'tool') c.emit({ kind: 'tool', id: 't', name: 'Read', detail: q });
+    c.emit({ kind: 'session', id: 'maid-session' });
+    c.emit({ kind: 'text', delta: text.slice(0, 3) });
+    c.emit({ kind: 'text', delta: text.slice(3) });
+    const msg = conv.messages.at(-1)!;
+    assert.equal(msg.questions, undefined);
+    if (mode === 'valid') assert.equal(messageText(msg), '');
+    c.finish(text, mode === 'error' ? 'failed' : undefined);
+    if (mode === 'valid' || mode === 'multiple') {
+      await eventually(() => !!msg.questions, 'card after process exit');
+      assert.equal(conv.sessions.maid?.id, 'maid-session');
+      assert.equal(msg.questions!.length, 1);
+      const card = msg.questions![0];
+      assert.ok(card.questions[0].multiple);
+      assert.equal(card.questions[0].allowOther, false);
+      assert.equal(messageText(msg), '');
+      session.orch.questions.answer(card.id, { answers: { 0: { options: [], text: 'no' } } });
+      assert.equal(card.status, 'waiting');
+      if (mode === 'multiple') {
+        session.orch.questions.answer(card.id, { answers: { 0: { options: ['1', '0'] } } });
+        await eventually(() => calls.length === 2, 'multiple selections on a new session');
+        assert.equal(calls[1].req.sessionId, 'maid-session');
+        assert.deepEqual(JSON.parse(calls[1].req.prompt).answer, ['B', 'A']);
+        calls[1].emit({ kind: 'session', id: 'maid-session' });
+        calls[1].finish('B, A');
+        await run;
+        assert.equal(card.status, 'answered');
+        assert.equal(calls.length, 2);
+        continue;
+      }
+      await session.run({ type: 'stop' });
+    }
+    if (mode !== 'valid') {
+      await eventually(() => !!msg.questions || msg.status !== 'streaming', mode);
+      assert.equal(msg.questions, undefined, mode);
+      assert.equal(messageText(msg), text, mode);
+    }
+    await run;
+    assert.equal(calls.length, 1, mode);
+  }
+});
+
+test('P01S15C05: answer or cancel precedes the queue, exact session receipt, stop and stale answers never replay', async (ctx) => {
+  registerMembers([{ id: 'maid', label: 'Maid' }], mentionTaken);
+  ctx.after(() => registerMembers([]));
+  for (const mode of ['answer', 'cancel', 'withdraw', 'stop', 'reload', 'disabled', 'changed', 'missing', 'lost', 'foreign', 'quota', 'accepted-quota']) {
+    const { session, conv, adapters, calls, send } = memberSession('readonly', true);
+    Object.assign(adapters.maid, { interactiveQuestions: false, textQuestions: true });
+    conv.sessions.maid = { id: 'origin', seen: -1 };
+    const run = send('@maid first');
+    const c = calls[0];
+    const request = /"request":"([^"]+)"/.exec(c.req.prompt)?.[1];
+    assert.ok(request);
+    const text = JSON.stringify({ type: 'ask_user', version: 1, request, question: 'Code?' });
+    c.emit({ kind: 'session', id: 'origin' });
+    c.emit({ kind: 'text', delta: text });
+    c.finish(text);
+    const msg = conv.messages.at(-1)!;
+    await eventually(() => !!msg.questions, 'waiting for user');
+    const card = msg.questions![0];
+    const value = '@claude /compact';
+    const reply: QuestionReply = mode === 'cancel' ? { cancel: true } : { answers: { 0: { options: [], text: value } } };
+    const queued = ['answer', 'cancel', 'stop', 'withdraw'].includes(mode);
+    if (queued) {
+      await send('@maid third');
+      assert.equal(session.queue.length, 1);
+      if (mode === 'withdraw') await session.run({ type: 'unqueue', id: session.queue[0].id });
+    }
+    assert.ok(waitingForUser(conv));
+    memberSession().session.orch.questions.answer(card.id, reply);
+    assert.equal(card.status, 'waiting');
+    assert.equal(calls.length, 1);
+    session.setPrefs({ ...session.prefs, autonomy: 'full' });
+    if (mode === 'stop') await session.run({ type: 'stop' });
+    if (mode === 'reload') session.orch.load(structuredClone(conv));
+    if (mode === 'disabled') delete adapters.maid;
+    if (mode === 'changed') conv.sessions.maid = { id: 'new', seen: 1 };
+    session.orch.questions.answer(card.id, reply);
+    session.orch.questions.answer(card.id, reply);
+    if (['stop', 'reload', 'disabled', 'changed'].includes(mode)) {
+      await eventually(() => calls.length !== 1 || card.status !== 'sending', mode);
+      assert.equal(calls.length, 1, mode);
+      await run;
+      assert.equal(card.status, 'interrupted');
+      if (mode === 'reload') assert.equal(session.orch.conversation.messages.at(-1)!.questions![0].status, 'interrupted');
+      if (mode === 'changed') assert.equal(conv.sessions.maid!.id, 'new');
+      continue;
+    }
+    await eventually(() => calls.length === 2, 'answer continuation');
+    const second = calls[1];
+    assert.equal(card.status, 'sending');
+    assert.equal(second.agent, 'maid');
+    assert.equal(second.req.sessionId, 'origin');
+    assert.equal(second.req.autonomy, 'readonly');
+    assert.equal(second.req.systemPrompt, undefined);
+    const data = JSON.parse(second.req.prompt);
+    assert.equal(data.request, request);
+    assert.deepEqual(data.answer, mode === 'cancel' ? null : [value]);
+    const failed = ['lost', 'missing', 'foreign', 'quota'].includes(mode);
+    if (!failed || mode === 'foreign') second.emit({ kind: 'session', id: mode === 'foreign' ? 'other' : 'origin' });
+    if (!failed) assert.equal(card.status, mode === 'cancel' ? 'cancelled' : 'answered');
+    second.finish(failed ? '' : value, mode === 'missing' ? 'session not found' : mode.endsWith('quota') ? 'quota exceeded, try again later' : failed ? 'disconnected' : undefined);
+    if (mode === 'accepted-quota') {
+      await eventually(() => msg.status === 'error', 'quota after receipt');
+      assert.equal(msg.outOfQuota, true);
+      assert.equal(card.status, 'answered');
+    }
+    let ended = false;
+    void run.then(() => { ended = true; });
+    await eventually(() => ended || calls.length > 2, mode);
+    assert.ok(!calls.some((call) => call.agent !== 'maid'), mode);
+    await run;
+    if (failed) assert.equal(card.status, 'interrupted');
+    assert.equal(conv.sessions.maid!.id, 'origin');
+    const third = mode === 'answer' || mode === 'cancel';
+    if (third) {
+      await eventually(() => calls.length >= 3, 'ordinary send after original work');
+      assert.equal(calls[2].agent, 'maid');
+      assert.match(calls[2].req.prompt, /third/);
+      assert.equal(calls[2].req.sessionId, 'origin');
+      calls[2].finish();
+    }
+    assert.equal(calls.length, third ? 3 : 2, mode);
+  }
+});
+
+test('P01S15C05: two questions stay on one job with distinct receipts and summed usage', async (ctx) => {
+  registerMembers([{ id: 'maid', label: 'Maid' }], mentionTaken);
+  ctx.after(() => registerMembers([]));
+  const { session, conv, calls, send, adapters } = memberSession('readonly', true);
+  Object.assign(adapters.maid, { interactiveQuestions: false, textQuestions: true });
+  const run = send('@maid first ask A then B');
+  const msg = conv.messages.at(-1)!;
+  let request = /"request":"([^"]+)"/.exec(calls[0].req.prompt)![1];
+  const sessionId = 'maid-session';
+  const usage = { input: 9, output: 3, cached: 2 };
+  assert.ok(calls[0].req.textFallback?.includes('first ask A'));
+  assert.ok(!calls[0].req.textFallback?.includes(request));
+  for (let i = 0; i < 2; i++) {
+    const c = calls[i];
+    c.emit({ kind: 'session', id: sessionId });
+    const text = JSON.stringify({ type: 'ask_user', version: 1, request, question: 'AB'[i] });
+    c.emit({ kind: 'text', delta: text });
+    c.finish(text, undefined, usage);
+    await eventually(() => msg.questions?.length === i + 1 || msg.status !== 'streaming', 'next card');
+    assert.equal(msg.questions?.length, i + 1);
+    assert.equal(messageText(msg), '');
+    const card = msg.questions![i];
+    const answer = { answers: { 0: { options: [], text: 'answer' + i } } };
+    session.orch.questions.answer(card.id, answer);
+    session.orch.questions.answer(msg.questions![0].id, answer);
+    await eventually(() => calls.length === i + 2, 'one continuation per card');
+    const follow = calls[i + 1].req;
+    assert.equal(follow.sessionId, sessionId);
+    assert.equal(follow.textFallback, undefined);
+    const data = JSON.parse(follow.prompt);
+    assert.equal(data.request, request);
+    assert.deepEqual(data.answer, ['answer' + i]);
+    assert.ok(data.nextQuestion?.request && data.nextQuestion.request !== request);
+    request = data.nextQuestion.request;
+  }
+  calls[2].emit({ kind: 'session', id: sessionId });
+  calls[2].emit({ kind: 'usage', usage });
+  assert.deepEqual(msg.usage, { input: 27, output: 9, cached: 6 });
+  calls[2].finish('Done', undefined, usage);
+  await run;
+  assert.equal(calls.length, 3);
+  assert.deepEqual(msg.questions!.map((q) => q.status), ['answered', 'answered']);
+  assert.equal(messageText(msg), 'Done');
+  assert.deepEqual(msg.usage, { input: 27, output: 9, cached: 6 });
+});
+
+test('P01S15C05: automatic routing never assigns an accepted answer to a substitute on quota', async (ctx) => {
+  registerMembers([{ id: 'maid', label: 'Maid', autoPick: true }], mentionTaken);
+  ctx.after(() => registerMembers([]));
+  ctx.mock.method(Router.prototype, 'route', async function (this: Router, text: string, context: Parameters<Router['route']>[1]) {
+    return { route: this.forAgent('maid', text, context), team: false };
+  });
+  const { session, conv, calls, send, adapters } = memberSession('readonly', true);
+  Object.assign(adapters.maid, { interactiveQuestions: false, textQuestions: true });
+  const run = send('ask me');
+  await eventually(() => calls.length === 1, 'automatic dispatch');
+  const request = /"request":"([^"]+)"/.exec(calls[0].req.prompt)![1];
+  const text = JSON.stringify({ type: 'ask_user', version: 1, request, question: 'Which?' });
+  calls[0].emit({ kind: 'session', id: 'maid-session' });
+  calls[0].emit({ kind: 'text', delta: text });
+  calls[0].finish(text);
+  const msg = conv.messages.at(-1)!;
+  await eventually(() => !!msg.questions, 'pending');
+  session.orch.questions.answer(msg.questions![0].id, { answers: { 0: { options: [], text: 'blue' } } });
+  await eventually(() => calls.length === 2, 'continuation');
+  calls[1].emit({ kind: 'session', id: 'maid-session' });
+  calls[1].finish('', 'quota exceeded');
+  let done = false;
+  void run.then(() => { done = true; });
+  await eventually(() => done || calls.length > 2, 'no automatic failover');
+  assert.equal(calls.length, 2);
+  await run;
+  assert.equal(msg.outOfQuota, true);
+  assert.equal(msg.questions![0].status, 'answered');
 });

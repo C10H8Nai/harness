@@ -120,6 +120,10 @@ export type AskUser = (questions: Question[], send: (reply: QuestionReply) => bo
 
 /** A single call into an agent CLI. */
 export interface RunRequest {
+  /** Text-only question turn. Check the live owner immediately before sending. Never fall back to a new session. */
+  textTurn?: () => boolean;
+  /** Original input without the format hint. Never supplied for answers or cancellations. */
+  textFallback?: string;
   memberTool?: MemberTool;
   /** A wake is useless without reply_member. Never degrade it to an ordinary prompt. */
   answering?: boolean;
@@ -240,6 +244,8 @@ export interface AgentStatus {
 }
 
 export interface AgentAdapter {
+  /** Opt-in only: can resume exactly, disable native forms, and emit session after the prompt is accepted. */
+  readonly textQuestions?: boolean;
   /** Implements interactive questions for a custom member, subject to a live transport check. */
   readonly interactiveQuestions?: boolean;
   readonly id: AgentId;

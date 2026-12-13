@@ -195,6 +195,7 @@ export const en = {
       stopped: 'Question interrupted.',
     },
     opencodeUnavailable: 'OpenCode cannot accept questions in this run.',
+    localUnavailable: 'The local question could not continue in the original session. No answer was resent.',
     opencodeLost: 'The OpenCode question connection closed. Delivery is unconfirmed. Nothing was resent.',
     codexUnavailable: 'Codex questions are unavailable for this run.',
     codexInvalid: 'Invalid Codex question form. Check question IDs and option labels and values.',
