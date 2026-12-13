@@ -23,6 +23,7 @@ import {
 import { locale, resolveLocale, setLocale, t } from '../i18n';
 import type { ToHost, ToWebview } from '../protocol';
 import { ConversationStore } from './store';
+import { manageHistory } from './historyActions';
 import { renderHtml } from './html';
 import { TelegramService } from './telegram/service';
 
@@ -51,7 +52,7 @@ export class Controller implements vscode.Disposable {
   private panel?: vscode.WebviewPanel;
   readonly telegram: TelegramService;
   private emitTimer?: NodeJS.Timeout;
-  private historyPages = 1;
+  private readonly historyPages = { pinned: 1, recent: 1, archived: 1 };
   private saveTimer?: NodeJS.Timeout;
 
   constructor(
@@ -233,6 +234,16 @@ export class Controller implements vscode.Disposable {
 
   private async handle(m: ToHost, phone = false, view?: vscode.Webview): Promise<void> {
     if (m.type === 'syncHistory') return this.store.refresh();
+    if (m.type === 'historyAction') {
+      if (phone) return;
+      await manageHistory(this.store, m, {
+        current: () => this.orch.conversation.id === m.id ? this.orch.conversation : undefined,
+        replace: chat => this.replaceSnapshot(chat),
+        deleted: () => { if (this.orch.conversation.id === m.id) this.newChat(); },
+        closed: () => !!this.closing,
+      });
+      return this.scheduleEmit();
+    }
     const shared = this.store.shared;
     if (!shared) return this.dispatch(m, phone);
     await this.store.ready;
@@ -304,7 +315,7 @@ export class Controller implements vscode.Disposable {
       case 'prefs':
         return this.setPrefs(m.prefs);
       case 'moreHistory':
-        this.historyPages++;
+        this.historyPages[m.section === 'pinned' || m.section === 'archived' ? m.section : 'recent']++;
         return this.scheduleEmit();
       case 'retrySave':
         if (m.id === this.orch.conversation.id) await this.store.retry(this.orch.conversation);
@@ -319,11 +330,6 @@ export class Controller implements vscode.Disposable {
         this.orch.load(conv, !!this.store.blocked(conv));
         return this.store.setLast(conv.id);
       }
-      case 'deleteChat':
-        try { await this.store.remove(m.id); }
-        catch { return void vscode.window.showWarningMessage(t().host.shared.occupied); }
-        if (this.orch.conversation.id === m.id) this.newChat();
-        return this.scheduleEmit();
       case 'review':
         return this.orch.review(m.id, this.prefs);
       case 'fix':
@@ -375,15 +381,13 @@ export class Controller implements vscode.Disposable {
 
   private viewState(desktop = false): ViewState {
     const busy = this.orch.busyAgents();
-    const entries = desktop ? this.store.history() : this.store.list();
-    const limit = desktop ? this.historyPages * 100 : 100;
+    const page = desktop ? this.store.page(this.historyPages) : { history: this.store.list().slice(0, 100) };
     return {
       conversation: this.orch.conversation,
       historyBlock: desktop ? this.store.blocked(this.orch.conversation) : undefined,
       historyProblem: desktop && this.store.shared?.problem,
       externalHistory: !desktop && !!this.store.blocked(this.orch.conversation),
-      history: entries.slice(0, limit),
-      ...(desktop && entries.length > limit && { moreHistory: true }),
+      ...page,
       saveStatus: desktop ? this.store.saveStatus(this.orch.conversation.id) : undefined,
       agents: AGENT_IDS.map((id) => ({
         id,

@@ -713,6 +713,13 @@ test('shared controller: a busy chat cannot be mutated or selected by phone, the
   const b = await launch('B');
   const store = a.ctrl['store'];
   assert.ok(store.shared);
+  const request = { type: 'historyAction', project: b.state().historyProject!, id: chat.id, action: 'pin' } as const;
+  await b.ctrl['telegram']['host'].post(request);
+  assert.equal((await store.load(chat.id))?.pinned, undefined);
+  await b.web.send({ ...request, project: 'wrong-project' });
+  assert.equal((await store.load(chat.id))?.pinned, undefined);
+  await b.web.send(request);
+  await until(() => a.state().conversation.pinned && b.state().history[0]?.pinned, 'pin visible on both surfaces');
   const run = { type: 'send', text: '@claude continue', prefs: b.state().prefs };
   let warnings = 0;
   b.ctrl['telegram'].historyBusy = async () => { warnings++; };
@@ -724,7 +731,9 @@ test('shared controller: a busy chat cannot be mutated or selected by phone, the
     await b.web.send(run);
     await until(() => b.web.posted.some(m => m.type === 'historyRejected' && m.text === run.text), 'draft restored');
     await b.web.send({ type: 'stop' });
-    await b.web.send({ type: 'deleteChat', id: chat.id });
+    await b.web.send({ ...request, action: 'archive' });
+    assert.equal((await b.ctrl['store'].load(chat.id))?.archived, undefined);
+    await b.web.send({ ...request, action: 'delete' });
     await b.web.send({ type: 'ready' });
     assert.equal(b.state().conversation.id, chat.id);
     assert.equal(b.state().conversation.messages.length, 2);
@@ -752,4 +761,206 @@ test('shared controller: a busy chat cannot be mutated or selected by phone, the
   await until(() => a.state().conversation.messages.length >= 4 && !a.state().historyBlock, 'idle A follows B');
   assert.equal(a.state().conversation.messages[1].id, 'busy');
   assert.equal(a.state().conversation.messages.filter(m => m.role === 'user').length, 2);
+});
+
+test('history actions: partition before paging, preserve activity and phone order on legacy storage', async t => {
+  const { ConversationStore } = await import('../host/store');
+  const { newConversation } = await import('../core/orchestrator');
+  const { rm } = await import('node:fs/promises');
+  const root = mkdtempSync(join(tmpdir(), 'harness-pages-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const context: any = { storageUri: vscode.Uri.file(root), workspaceState: vscode.memento() };
+  const store = new ConversationStore(context);
+  const oldest = newConversation();
+  oldest.name = 'first';
+  oldest.updatedAt = 1;
+  await store.save(oldest);
+  const entries = store.list();
+  for (let i = 2; i <= 304; i++) {
+    entries.unshift({ id: 'c' + i, title: 'Row', updatedAt: i, pinned: i <= 102, archived: i > 203 });
+  }
+  await context.workspaceState.update('harness.conversations', entries);
+  const limits = { pinned: 1, recent: 1, archived: 1 };
+  const first = store.page(limits);
+  assert.ok(first.morePinned && first.moreHistory && first.moreArchived);
+  assert.equal(first.history.length, 300);
+  assert.equal(first.history[0].id, 'c102');
+  assert.equal(first.history[100].id, 'c203');
+  assert.equal(first.history[200].id, 'c304');
+  assert.equal(store.page({ ...limits, recent: 2 }).history.filter(e => !e.archived).at(-1)?.id, oldest.id);
+  const phone = store.list();
+  oldest.pinned = true;
+  await store.save(oldest, false, 'detached');
+  oldest.archived = true;
+  await store.save(oldest, false, 'detached');
+  const reloaded = new ConversationStore(context);
+  const reopened = await reloaded.load(oldest.id);
+  assert.ok(reopened?.archived && reopened.pinned);
+  assert.equal(reopened.updatedAt, 1);
+  assert.deepEqual(reloaded.list(), phone);
+  const all = reloaded.page({ pinned: 2, recent: 2, archived: 2 });
+  assert.equal(all.history.length, 304);
+  assert.equal(new Set(all.history.map(r => r.id)).size, 304);
+  assert.equal(all.history.at(-1)?.id, oldest.id);
+});
+
+test('history actions: live writes, unopened rows, stale prompts, delete failures and phone isolation', async t => {
+  if (process.platform !== 'win32' && process.platform !== 'linux') return t.skip();
+  const { ConversationStore } = await import('../host/store');
+  const { manageHistory } = await import('../host/historyActions');
+  const { newConversation } = await import('../core/orchestrator');
+  const { rm } = await import('node:fs/promises');
+  const root = mkdtempSync(join(tmpdir(), 'harness-actions-'));
+  const old = { path: vscode.mock.workspaceDir, remote: vscode.env.remoteName, ask: vscode.window.showInputBox };
+  vscode.mock.workspaceDir = root;
+  vscode.env.remoteName = undefined;
+  const open = (who: string) => new ConversationStore({
+    globalStorageUri: vscode.Uri.file(join(root, 'profile')), storageUri: vscode.Uri.file(join(root, who)),
+    workspaceState: vscode.memento(),
+  } as any, undefined, undefined, join(root, 'private'));
+  const a = open('A'), b = open('B');
+  t.after(async () => {
+    a.dispose(); b.dispose();
+    vscode.mock.workspaceDir = old.path;
+    vscode.env.remoteName = old.remote;
+    vscode.window.showInputBox = old.ask;
+    vscode.mock.confirmNextWarning = false;
+    await rm(root, { recursive: true, force: true });
+  });
+  await Promise.all([a.ready, b.ready]);
+  const chat = newConversation();
+  chat.title = 'old title';
+  chat.updatedAt = 14;
+  chat.messages.push({ id: 'm', role: 'user', createdAt: 1, status: 'done', parts: [] });
+  const { id } = chat;
+  const unchanged = newConversation();
+  unchanged.name = 'last open';
+  await a.use(unchanged, x => a.save(x));
+  await a.use(chat, x => a.save(x, false));
+  const phone = a.list();
+  let live: typeof chat | undefined;
+  let deleted = 0;
+  const act = (store: InstanceType<typeof ConversationStore>, action: Parameters<typeof manageHistory>[1]['action'], project = store.project) =>
+    manageHistory(store, { type: 'historyAction', project, id, action }, {
+      current: () => live, replace: current => { live = current; },
+      deleted: () => { deleted++; }, closed: () => false,
+    });
+  const read = async () => (await b.load(id))!;
+  assert.equal((await read()).pinned, undefined);
+  const warnings = vscode.mock.warnings.length;
+  await act(b, 'archive', a.project);
+  assert.equal(vscode.mock.warnings.length, warnings + 1);
+  assert.equal((await read()).archived, undefined);
+  // A failed edit of a closed row cannot shadow the next reply saved by another window.
+  const prepare = b.shared!.prepare.bind(b.shared!);
+  b.shared!.prepare = () => async () => { throw new Error('ENOSPC'); };
+  await act(b, 'pin');
+  assert.equal(vscode.mock.warnings.length, warnings + 2);
+  assert.equal(vscode.mock.warnings.at(-1), (await import('../i18n')).t().header.historyFailed);
+  assert.equal(b.saveStatus(id), undefined);
+  await a.use(chat, async current => {
+    current.messages[0].parts.push({ type: 'text', text: 'newer' });
+    await a.save(current, false);
+  });
+  const latest = await read();
+  assert.deepEqual(latest.messages[0].parts, [{ type: 'text', text: 'newer' }]);
+  assert.equal(latest.pinned, undefined);
+  // An open chat can retry its write, without subscribing this workspace's phone to a foreign row.
+  live = latest;
+  await act(b, 'pin');
+  live = undefined;
+  assert.equal(b.saveStatus(id), 'failed');
+  assert.equal((await a.load(id))?.pinned, undefined);
+  b.shared!.prepare = prepare;
+  const dirty = (await b.load(id))!;
+  await b.use(dirty, latest => b.retry(latest));
+  assert.equal(b.saveStatus(id), undefined);
+  assert.deepEqual(b.list(), []);
+  assert.equal(b.lastId(), undefined);
+  await until(() => a.history().find(e => e.id === id)?.pinned, 'other window sees pin');
+  assert.equal(a.page({ pinned: 1, recent: 1, archived: 1 }).history[0].id, id);
+  await a.use(chat, async current => {
+    live = current;
+    assert.equal(current.pinned, true);
+    current.messages.push({ ...current.messages[0], id: 'answer', status: 'streaming' });
+    await act(a, 'archive');
+    assert.equal(current.archived, true);
+    assert.equal((await read()).messages[1].id, 'answer');
+    current.messages[1].status = 'done';
+    await a.save(current, false);
+    live = undefined;
+  });
+  assert.deepEqual(a.list(), phone);
+  assert.equal(a.lastId(), unchanged.id);
+  const after = await read();
+  assert.ok(after.archived && after.pinned);
+  assert.equal(after.messages[1].status, 'done');
+  assert.equal(after.updatedAt, 14);
+  await act(b, 'unarchive');
+  assert.ok((await read()).pinned);
+  await act(a, 'unpin');
+  assert.equal((await read()).pinned, false);
+  assert.equal((await read()).archived, false);
+
+  vscode.window.showInputBox = async () => 'first rename';
+  await act(a, 'rename');
+  assert.equal(a.lastId(), unchanged.id);
+  assert.equal(a.list().find(row => row.id === id)?.title, 'old title');
+  assert.equal((await read()).name, 'first rename');
+  for (const answer of [undefined, '   ', '  renamed  ']) {
+    vscode.window.showInputBox = async () => answer;
+    await act(b, 'rename');
+    assert.equal((await read()).name, answer?.trim() || 'first rename');
+  }
+  let release!: () => void;
+  let writer!: Promise<boolean>;
+  vscode.window.showInputBox = async () => {
+    await new Promise<void>(resolve => {
+      writer = a.use(chat, async current => {
+        current.title = 'new title';
+        await a.save(current, false);
+        await new Promise<void>(unlock => { release = unlock; resolve(); });
+      });
+    });
+    return 'lost race';
+  };
+  try { await act(b, 'rename'); } finally { release(); await writer; }
+  assert.equal((await read()).name, 'renamed');
+  vscode.window.showInputBox = async () => { vscode.mock.workspaceDir = join(root, 'other'); return 'wrong root'; };
+  try { await act(b, 'rename'); } finally { vscode.mock.workspaceDir = root; }
+  assert.equal((await read()).name, 'renamed');
+  await act(b, 'delete');
+  assert.ok(vscode.mock.warnings.at(-1)?.includes('renamed'));
+  assert.equal(deleted, 0);
+  // Another window can rename the chat while the confirmation still shows its previous name.
+  const warn = vscode.window.showWarningMessage;
+  vscode.window.showWarningMessage = async (message, options, button) => {
+    if (!options?.modal) return warn(message);
+    assert.ok(message.includes('renamed'));
+    vscode.window.showInputBox = async () => 'changed during confirmation';
+    await act(a, 'rename');
+    return button;
+  };
+  try { await act(b, 'delete'); } finally { vscode.window.showWarningMessage = warn; }
+  assert.equal(deleted, 0);
+  assert.equal((await read()).name, 'changed during confirmation');
+  // Force the actual write path to fail after the user confirms deletion.
+  const remove = b.shared!.remove;
+  let attempts = 0;
+  b.shared!.remove = async () => { attempts++; throw new Error('ENOSPC'); };
+  vscode.mock.confirmNextWarning = true;
+  await act(b, 'delete');
+  assert.equal(deleted, 0);
+  b.shared!.remove = remove;
+  assert.equal(attempts, 1);
+  assert.ok(await read());
+  vscode.window.showInputBox = async () => {
+    vscode.mock.confirmNextWarning = true;
+    await act(a, 'delete');
+    return 'too late';
+  };
+  await act(b, 'rename');
+  assert.equal(deleted, 1);
+  assert.equal(await read(), undefined);
+  assert.equal(await a.load(id), undefined);
 });

@@ -3,7 +3,7 @@ import type { AgentId, Prefs, ViewState } from './core/types';
 /** Webview → extension host. */
 export type ToHost =
   | { type: 'syncHistory' }
-  | { type: 'moreHistory' }
+  | { type: 'moreHistory'; section?: 'pinned' | 'archived' }
   | { type: 'retrySave'; id: string }
   | { type: 'ready' }
   | { type: 'send'; text: string; prefs: Prefs }
@@ -11,7 +11,7 @@ export type ToHost =
   | { type: 'prefs'; prefs: Prefs }
   | { type: 'newChat' }
   | { type: 'openChat'; id: string }
-  | { type: 'deleteChat'; id: string }
+  | { type: 'historyAction'; id: string; project: string; action: 'rename' | 'pin' | 'unpin' | 'archive' | 'unarchive' | 'delete' }
   | { type: 'review'; id: string }
   | { type: 'fix'; id: string }
   | { type: 'rerun'; id: string; stronger: boolean }

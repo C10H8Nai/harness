@@ -216,6 +216,9 @@ export interface AgentSession {
 }
 
 export interface Conversation {
+  name?: string;
+  pinned?: boolean;
+  archived?: boolean;
   id: string;
   title: string;
   createdAt: number;
@@ -257,11 +260,14 @@ export interface TelegramView {
 export interface ViewState {
   historyBlock?: 'busy' | 'conflict' | 'broken' | 'removed';
   historyProblem?: boolean;
+  historyProject?: string;
   moreHistory?: boolean;
+  morePinned?: boolean;
+  moreArchived?: boolean;
   externalHistory?: boolean;
   saveStatus?: 'failed' | 'retrying' | 'retryFailed';
   conversation: Conversation;
-  history: { id: string; blocked?: 'busy' | 'conflict' | 'broken' | 'removed'; title: string; updatedAt: number }[];
+  history: { id: string; blocked?: 'busy' | 'conflict' | 'broken' | 'removed'; title: string; pinned?: boolean; archived?: boolean; name?: string; updatedAt: number }[];
   agents: AgentView[];
   running: boolean;
   /** Messages the CEO sent while the team was busy. */

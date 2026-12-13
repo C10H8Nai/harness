@@ -11,6 +11,8 @@ export interface HistoryEntry {
   title: string;
   updatedAt: number;
   name?: string;
+  pinned?: boolean;
+  archived?: boolean;
   blank?: true;
   blocked?: 'busy' | 'conflict' | 'broken' | 'removed';
 }
@@ -27,8 +29,11 @@ function checkChat(c: Conversation, id: string): void {
 }
 
 export function summary(chat: Conversation): HistoryEntry {
-  const name = (chat as Conversation & { name?: string }).name;
-  return { id: chat.id, title: chat.title, updatedAt: chat.updatedAt, ...(name && { name }), ...(!chat.messages.length && { blank: true as const }) };
+  const { id, title, updatedAt, name, pinned, archived } = chat;
+  return {
+    id, title, updatedAt, ...(name && { name }), ...(!chat.messages.length && { blank: true as const }),
+    ...(pinned === true && { pinned }), ...(archived === true && { archived }),
+  };
 }
 
 async function read(path: string): Promise<string | undefined> {

@@ -56,6 +56,7 @@ export const mock = {
   commands: new Map<string, (...a: any[]) => any>(),
   opened: [] as { path: string; selection?: Range }[],
   warnings: [] as string[],
+  confirmNextWarning: false,
   clipboard: '',
   /** Answers for the next pickers and prompts: an item's label or id, a string, a button label. */
   quickPick: undefined as string | undefined,
@@ -120,8 +121,12 @@ export const window = {
   showTextDocument: async (uri: Uri, opts?: { selection?: Range }) => {
     mock.opened.push({ path: uri.fsPath, selection: opts?.selection });
   },
-  showWarningMessage: async (m: string) => {
+  showWarningMessage: async (m: string, options?: { modal?: boolean }, button?: string) => {
     mock.warnings.push(m);
+    if (options?.modal && mock.confirmNextWarning) {
+      mock.confirmNextWarning = false;
+      return button;
+    }
   },
   showErrorMessage: async (m: string) => {
     mock.warnings.push(m);
