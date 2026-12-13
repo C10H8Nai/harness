@@ -338,6 +338,8 @@ export interface ChatMessage {
   outOfQuota?: boolean;
   /** A side question's answer (P01S04): read-only, in a CLI session of its own that is neither resumed nor kept. */
   side?: boolean;
+  /** A colleague was addressed in a read-only side answer. No handoff was made. */
+  sideMention?: boolean;
   /** Reads what the CEO sent ahead during this agent's previous run (P01S04 D6): a retry keeps that run's permissions. */
   readAhead?: boolean;
   /**
@@ -400,6 +402,8 @@ export interface AgentSession {
   id: string;
   /** Index of the last conversation message this agent has been shown. */
   seen: number;
+  /** Confirmed directions shown across a gap in the transcript, until `seen` catches up. */
+  seenSteers?: number[];
 }
 
 export function waitingForUser(conv: Pick<Conversation, 'messages'>): boolean {

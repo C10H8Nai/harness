@@ -87,3 +87,61 @@ export function runPieces(m: Pick<ChatMessage, 'parts' | 'splits'>): RunPiece[] 
   pieces.push({ before, parts: m.parts.slice(from) });
   return pieces;
 }
+
+/** One stretch of a run cut by the CEO messages it took in (P01S04C06). */
+export interface Piece {
+  parts: Part[];
+  /** Carries the head: badge, model, routing. */
+  first: boolean;
+  /** Carries the status and the footer. */
+  last: boolean;
+}
+
+interface MessageRow {
+  key: string;
+  message: ChatMessage;
+  index: number;
+  piece?: Piece;
+}
+
+// Each webview update replaces changed messages. Reuse the pieces of unchanged runs for memoized views.
+const stretches = new WeakMap<ChatMessage, { before: string[]; piece: Piece }[]>();
+
+function messageStretches(m: ChatMessage) {
+  const saved = stretches.get(m);
+  if (saved) return saved;
+  const rows = runPieces(m).map(({ before, parts }, k, all) => ({
+    before, piece: { parts, first: k === 0, last: k === all.length - 1 },
+  }));
+  stretches.set(m, rows);
+  return rows;
+}
+
+/** Leave user messages in the transcript. Move only the output after a cut, never an intervening side reply. */
+export function messageRows(messages: readonly ChatMessage[]): MessageRow[] {
+  const positions = new Map<string, number>();
+  const after = new Map<number, MessageRow[]>();
+  const rows: MessageRow[] = [];
+  messages.forEach((m, i) => { if (m.role === 'user') positions.set(m.id, i); });
+  messages.forEach((message, index) => {
+    if (message.role !== 'agent' || !message.splits?.length) {
+      rows.push({ key: message.id, message, index });
+    } else {
+      // Multiple recipients share one bubble. Even if they read copies out of order, each run stays in order.
+      let anchor = index;
+      for (const [k, { before, piece }] of messageStretches(message).entries()) {
+        for (const id of before) anchor = Math.max(anchor, positions.get(id) ?? index);
+        const row = { key: k ? message.id + ':' + k : message.id, message, index, piece };
+        if (anchor === index) rows.push(row);
+        else {
+          const group = after.get(anchor) ?? [];
+          group.push(row);
+          after.set(anchor, group);
+        }
+      }
+    }
+    const continuations = after.get(index);
+    if (continuations) rows.push(...continuations);
+  });
+  return rows;
+}

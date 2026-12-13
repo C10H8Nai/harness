@@ -503,3 +503,24 @@ test('handoffs: stopping on the desktop prevents a finished member relaying; a p
     assert.equal(t.worked().at(-1), 'gemini');
   }
 });
+
+test('guide fix: only addressed side replies flag the blocked handoff, including retries', async () => {
+  const t = team({ replies: { codex: (p) => p.includes('check the build') ? '@gemini check it' : '> @gemini\n```\n@claude\n```\n@codex' } });
+  const chat = t.chat();
+  const release = t.hold('claude');
+  const job = send(chat, '@claude keep working');
+  await until(() => t.worked().includes('claude'), 'work in progress');
+  await send(chat, '@codex quote', true);
+  await send(chat, '@codex check the build', true);
+  const sides = () => chat.orch.conversation.messages.filter((m) => m.side);
+  assert.deepEqual(sides().map((m) => !!m.sideMention), [false, true]);
+  await chat.run({ type: 'rerun', id: sides()[1].id, stronger: false });
+  assert.ok(sides().at(-1)!.sideMention);
+  const runs = t.runs.filter((r) => r.agent === 'codex');
+  assert.equal(runs.length, 3);
+  assert.ok(runs.every((r) => r.autonomy === 'readonly' && r.prompt.includes(prompts().sideNote)));
+  assert.ok(!t.runs[0].prompt.includes(prompts().sideNote));
+  assert.ok(!t.worked().includes('gemini'));
+  release();
+  await job;
+});

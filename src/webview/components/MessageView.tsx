@@ -15,7 +15,7 @@ import {
   messageText,
 } from '../../core/types';
 import { t } from '../../i18n';
-import { AGENT_SHORT, cx, formatDuration, formatTokens, isFileTool, toolIcon } from '../util';
+import { type Piece, AGENT_SHORT, cx, formatDuration, formatTokens, isFileTool, toolIcon } from '../util';
 import { post } from '../vscode';
 import { Markdown } from './Markdown';
 import { IncomingQuestion, QuestionForm } from './QuestionForm';
@@ -34,15 +34,6 @@ const TASK_STATUS_ICONS: Record<TaskStatus, string> = {
   stopped: 'debug-stop',
   skipped: 'circle-slash',
 };
-
-/** One stretch of a run cut by the CEO messages it took in (P01S04C06). */
-export interface Piece {
-  parts: Part[];
-  /** Carries the head: badge, model, routing. */
-  first: boolean;
-  /** Carries the status and the footer. */
-  last: boolean;
-}
 
 interface Props {
   byId: ReadonlyMap<string, ChatMessage>;
@@ -172,6 +163,7 @@ function AgentMessage({ message: m, byId, busy, canReview, outOfQuota, piece }: 
         )}
         {tail && m.status === 'stopped' && <div className="stopped">{s.stopped}</div>}
 
+        {tail && m.sideMention && <div className="msg-subtitle side-mention" role="status">{s.sideMention}</div>}
         {tail && !live && <Footer m={m} busy={busy} canReview={canReview} text={text} handOver={!!m.agent && outOfQuota.has(m.agent)} />}
       </div>
     </div>

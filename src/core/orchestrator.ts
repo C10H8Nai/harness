@@ -82,7 +82,7 @@ interface DispatchOpts {
   route: RouteInfo;
   task: string;
   kind: MessageKind;
-  /** Highest message index the agent may be shown as chat context. */
+  /** End of the contiguous transcript. A colleague answering a question can also see confirmed steers. */
   contextUntil: number;
   /** After the run the agent counts as having seen up to here. */
   seenAfter: number;
@@ -1205,11 +1205,16 @@ export class Orchestrator {
     try {
       let session = o.ephemeral ? undefined : o.side ? o.resume : conv.sessions[route.agent];
       for (let attempt = 0; attempt < 2; attempt++) {
-        const context = o.ephemeral ? '' : this.contextFor(route.agent, session?.seen ?? -1, o.contextUntil, o.excludeIds ?? [], o.side);
+        const seen = session?.seen ?? -1;
+        const ahead = new Set(session?.seenSteers);
+        const context = o.ephemeral ? '' : this.contextFor(route.agent, seen, o, ahead);
+        const through = Math.max(seen, o.seenAfter);
+        const seenSteers = [...ahead].filter((i) => i > through);
+        const cursor = { seen: through, ...(seenSteers.length ? { seenSteers } : {}) };
         const prompt = context ? `${context}\n\n---\n\n${o.task}` : o.task;
         const outcome = await this.deps.adapters[route.agent].run(
           {
-            prompt,
+            prompt: o.side ? prompt + prompts().sideNote : prompt,
             cwd: this.deps.cwd(),
             model: route.model,
             effort: route.effort,
@@ -1237,7 +1242,7 @@ export class Orchestrator {
         ran = outcome.sessionId ?? session?.id;
 
         if (outcome.sessionId && !o.ephemeral && !o.side) {
-          conv.sessions[route.agent] = { id: outcome.sessionId, seen: Math.max(session?.seen ?? -1, o.seenAfter) };
+          conv.sessions[route.agent] = { id: outcome.sessionId, ...cursor };
         }
         if (outcome.usage) msg.usage = outcome.usage;
         if (!msg.parts.some((p) => p.type === 'text') && outcome.text) msg.parts.push({ type: 'text', text: outcome.text });
@@ -1263,6 +1268,10 @@ export class Orchestrator {
       this.deps.log.error(`${route.agent} run failed: ${errorText(e)}`);
     } finally {
       member?.close();
+      if (msg.side && msg.status === 'done') {
+        const { agents, all } = handoffMentions(messageText(msg));
+        if (all || agents.some((id) => id !== route.agent)) msg.sideMention = true;
+      }
       this.questions.close(msg);
       this.controllers.delete(ac);
       this.inboxes.delete(msg.id);
@@ -1499,12 +1508,17 @@ export class Orchestrator {
    * Chat messages this agent hasn't seen yet, as a compact transcript. `side`: for a side question's session of its
    * own — the agent's replies too, and what the replies still running have shown so far.
    */
-  private contextFor(agent: AgentId, seen: number, until: number, exclude: string[], side = false): string {
+  private contextFor(agent: AgentId, seen: number, o: DispatchOpts, ahead: Set<number>): string {
+    const { contextUntil: until, excludeIds: exclude = [], side } = o;
     const msgs = this.conversation.messages;
     const lines: string[] = [];
     let budget = CONTEXT_CHAR_BUDGET;
-    for (let i = Math.min(until, msgs.length - 1); i > seen && budget > 0; i--) {
+    // A question can wake someone while its sender is still working. Cross that gap only for
+    // already published user directions, never for a partial answer or a pending inbox item.
+    const end = o.answering ? msgs.length - 1 : Math.min(until, msgs.length - 1);
+    for (let i = end; i > seen && budget > 0; i--) {
       const m = msgs[i];
+      if (ahead.has(i) || (i > until && !(m.role === 'user' && m.steered?.length))) continue;
       const live = side && m.status === 'streaming';
       if (exclude.includes(m.id) || m.role === 'system' || (m.status !== 'done' && !live)) continue;
       // The agent's own replies already live in its native session (synthesis runs and side questions don't, so keep those).
@@ -1513,6 +1527,7 @@ export class Orchestrator {
       if (m.steered?.includes(agent) && !side && seen >= 0) continue;
       const entry = formatForContext(m, live);
       if (!entry) continue;
+      if (i > until) ahead.add(i);
       budget -= entry.length;
       lines.unshift(entry);
     }

@@ -240,6 +240,7 @@ export const en = {
     expand: 'Show all',
     thinking: 'Thinking',
     error: 'Error',
+    sideMention: 'Mentions in a side answer do not notify teammates. To hand this off, mention them in the input and queue the message.',
     stopped: 'Stopped',
     background: 'Background tasks',
     backgroundRunning: (n: number) => `${n} background task${n === 1 ? '' : 's'} running`,
