@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { t } from '../../i18n';
 import { prompts } from '../prompts';
+import { acceptsQuestions } from '../questions';
 import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, LimitWindow, RunOutcome, RunRequest, Usage } from '../types';
 import { type JsonlRun, type Logger, nullLogger, resolveBinary, runJsonl, runText, truncate, tryParseJson } from '../proc';
 import { insideWorkspace, refuseAll } from '../acp/permission';
@@ -117,6 +118,8 @@ export class GeminiAdapter implements AgentAdapter {
     const editable = req.autonomy === 'auto';
     const brief = !req.sessionId && req.systemPrompt ? `${req.systemPrompt}\n\n---\n\n` : '';
     const dirs = outermost([...((req.sessionId && this.extraDirs.get(req.sessionId)) || []), ...outsideDirs(req.prompt, req.cwd)]);
+    let asked = false;
+    const ask = req.autonomy === 'full' && acceptsQuestions(req) ? req.askUser : undefined;
     const turn = (prompt: string, sessionId: string | undefined, emit: (e: AgentEvent) => void) =>
       runAcpTurn(
         {
@@ -130,6 +133,10 @@ export class GeminiAdapter implements AgentAdapter {
           config: (options) => acpConfig(options, req.model, req.effort),
           policy: editable ? insideWorkspace : refuseAll,
           turnUsage: ACP_TURN_USAGE,
+          askUser: ask && ((questions, send) => {
+            asked = true;
+            return ask(questions, send);
+          }),
           log: this.log,
         },
         emit,
@@ -138,7 +145,8 @@ export class GeminiAdapter implements AgentAdapter {
     const { window: _window, ...first } = await turn(brief + req.prompt, req.sessionId, onEvent);
     let out: RunOutcome = first;
     // A broken model reply or a cut stream: resume the conversation, as print mode does. Not after a stop or a quota.
-    for (let retry = 1; retry <= GLITCH_RETRIES && !out.ok && !signal.aborted && out.sessionId && MODEL_GLITCH.test(out.error ?? ''); retry++) {
+    // After an interactive request, a replacement turn could ask again or consume an unconfirmed answer.
+    for (let retry = 1; retry <= GLITCH_RETRIES && !asked && !out.ok && !signal.aborted && out.sessionId && MODEL_GLITCH.test(out.error ?? ''); retry++) {
       this.log.info(`agy: the ACP turn ended on ${truncate(out.error ?? '', 120)}, resuming ${out.sessionId} (${retry}/${GLITCH_RETRIES})`);
       let opened = false;
       const before = out;

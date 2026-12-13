@@ -2,8 +2,9 @@ import { t } from '../../i18n';
 import { shortPath } from '../agents/claude';
 import { type Logger, truncate } from '../proc';
 import { quotaError } from '../quota';
-import type { AgentEvent, RunOutcome, Usage } from '../types';
+import type { AgentEvent, AskUser, RunOutcome, Usage } from '../types';
 import { AcpConnection, AcpError } from './connection';
+import { AcpForms } from './forms';
 import type { PermissionPolicy } from './permission';
 
 /** After a stop, how long the CLI gets to answer the cancelled prompt before its process tree is ended. */
@@ -27,6 +28,7 @@ export interface AcpTurnSpec {
   /** Config options to set after the session is created or resumed, in order (a model before its thought level). */
   config: (options: ConfigOption[]) => [string, string][];
   policy: PermissionPolicy;
+  askUser?: AskUser;
   /**
    * `session/prompt` reports usage for that turn only. Unverified, a resumed session's figure may cover the whole
    * conversation, so only the first turn of a new session reports tokens (P01S17C01 task 1.2).
@@ -61,13 +63,15 @@ export async function runAcpTurn(spec: AcpTurnSpec, onEvent: (e: AgentEvent) => 
   let killTimer: NodeJS.Timeout | undefined;
   const onAbort = () => {
     // A prompt in flight is cancelled the protocol's way, which ends its tools; otherwise there is nothing to wait for.
+    s.closeForms();
     if (prompting && s.sessionId) conn.notify('session/cancel', { sessionId: s.sessionId });
     else conn.kill();
     killTimer = setTimeout(() => conn.kill(), CANCEL_GRACE_MS);
   };
   signal.addEventListener('abort', onAbort, { once: true });
   try {
-    const init = await conn.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'harness', version: '1' } });
+    const clientCapabilities = spec.askUser ? { elicitation: { form: {} } } : {};
+    const init = await conn.request('initialize', { protocolVersion: 1, clientCapabilities, clientInfo: { name: 'harness', version: '1' } });
     spec.log.info(`${spec.cli}: ACP ${init?.protocolVersion}, ${init?.agentInfo?.name ?? '?'} ${init?.agentInfo?.version ?? ''}`.trim());
     const caps = init?.agentCapabilities ?? {};
     const where = { cwd: spec.cwd, mcpServers: [] };
@@ -95,6 +99,7 @@ export async function runAcpTurn(spec: AcpTurnSpec, onEvent: (e: AgentEvent) => 
     if (model) onEvent({ kind: 'model', model });
     if (signal.aborted) return s.outcome(true);
 
+    if (spec.askUser && init?.protocolVersion === 1) s.forms = new AcpForms(spec.askUser);
     prompting = true;
     await new Promise<void>((done) => {
       let open = 0;
@@ -127,6 +132,7 @@ export async function runAcpTurn(spec: AcpTurnSpec, onEvent: (e: AgentEvent) => 
     s.failure ??= e;
     return s.outcome(signal.aborted);
   } finally {
+    s.closeForms();
     signal.removeEventListener('abort', onAbort);
     await conn.close();
     clearTimeout(killTimer);
@@ -168,7 +174,25 @@ class TurnState {
     this.emit({ kind: 'session', id });
   }
 
-  request(method: string, params: any): unknown {
+  forms?: AcpForms;
+
+  closeForms(): void {
+    this.forms?.close();
+    this.forms = undefined;
+  }
+
+  request(method: string, params: any, id: string | number): unknown {
+    if (method === 'elicitation/create' && this.spec.askUser) {
+      if (!this.forms || params?.sessionId !== this.sessionId || this.tools.get(params?.toolCallId)) {
+        throw new AcpError(method, -32602, 'No matching live form request.');
+      }
+      try {
+        return this.forms.open(id, params);
+      } catch (e) {
+        this.notice(t().question.geminiForm);
+        throw e;
+      }
+    }
     if (method !== 'session/request_permission') throw new AcpError(method, -32601, `Method not found: ${method}`);
     const tc = params?.toolCall ?? {};
     const d = this.spec.policy(tc, this.spec.cwd);
@@ -275,6 +299,7 @@ class TurnState {
     }
     if ((u.status === 'completed' || u.status === 'failed') && !this.tools.get(id)) {
       this.tools.set(id, true);
+      this.forms?.end(id, u.status);
       this.emit({ kind: 'tool_done', id, ok: u.status === 'completed' });
     }
   }

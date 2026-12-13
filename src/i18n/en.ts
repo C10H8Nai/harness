@@ -126,6 +126,7 @@ export const en = {
   },
 
   question: {
+    geminiForm: 'Gemini requested a form with unsupported fields or constraints. No answer was sent.',
     unsupported: 'This Claude CLI does not support interactive questions. Future runs will use ordinary chat until reload.',
     waiting: 'Waiting for your answer', sending: 'Sending…', answered: 'Answered', cancelled: 'Cancelled', interrupted: 'Interrupted',
     multiple: 'Select all that apply', other: 'Other', text: 'Your answer', hidden: 'Answer not saved',
