@@ -213,7 +213,7 @@ export const en = {
     },
     sendAheadNow: 'Steer (Enter). Alt+Enter queues it',
     queuedAhead: 'Steer with this one',
-    /** A message steering a busy member, hanging under that member's work (P01S04 D6, D8). */
+    /** A message steering a busy member (P01S04 D12). */
     followup: 'Steer',
     /** Written into the member's turn in progress; the CLI hasn't confirmed it yet (P01S04C03). */
     readAfterStep: 'Read after this step',
@@ -224,6 +224,14 @@ export const en = {
     unconfirmed: 'Delivery not confirmed',
     retractUnconfirmed: 'It may have been read already. Take it back to the input to decide whether to send it again.',
     readAfterTurn: 'Read after this turn',
+    pendingQueue: 'Queued',
+    pendingHandoff: 'Handoff',
+    pendingMore: (n: number) => `Show ${n} more`,
+    pendingLess: 'Show fewer',
+    pendingStep: 'Sending',
+    pendingTurn: 'After turn',
+    pendingUnknown: 'Unconfirmed',
+    pendingRouting: 'Routing',
     aheadRouting: 'choosing who answers…',
     suggestionHint: 'Press Tab to use the suggestion, then edit it or send it with Enter',
     retract: 'Take back',

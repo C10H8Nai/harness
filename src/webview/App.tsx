@@ -10,7 +10,7 @@ import type { ToWebview } from '../protocol';
 import { ViewReceiver } from '../viewSync';
 import { Composer, type ComposerHandle, type CommandLists } from './components/Composer';
 import { EmptyState } from './components/EmptyState';
-import { FollowupCard } from './components/FollowupCard';
+import { QueueList } from './components/QueueList';
 import { Header } from './components/Header';
 import { LookStyles } from './components/Looks';
 import { MessageActions, MessageView, RoundHeader } from './components/MessageView';
@@ -141,6 +141,7 @@ export function App() {
       if (stick.current) el.scrollTop = el.scrollHeight;
     });
     ro.observe(inner);
+    ro.observe(el); // Expanding the pending list also changes the available chat height.
     return () => ro.disconnect();
   }, [!!state]);
 
@@ -198,8 +199,6 @@ export function App() {
     labels.push(agentName(m.agent));
     rounds.set(m.round, labels);
   }
-  // Those taken back only wait for the input to take their text.
-  const followups = (state.conversation.followups ?? []).filter((f) => !f.back);
   const outOfQuota = new Set(state.agents.filter((a) => exhaustedUntil(a.limits)).map((a) => a.id));
   const handOver = (m: ChatMessage) => (m.status === 'error' || m.status === 'stopped') && !!m.agent && outOfQuota.has(m.agent);
   const byId = new Map(messages.map((m) => [m.id, m]));
@@ -242,27 +241,19 @@ export function App() {
                   <div key={key} id={`msg-${key}`}>
                     {startsRound && <RoundHeader kind={m.kind!} agents={rounds.get(m.round!)?.join(', ') ?? ''} locale={state.locale} />}
                     {view(m, piece)}
-                    {piece?.last !== false && followups
-                      .filter((f) => f.work === m.id)
-                      .map((f) => (
-                        <FollowupCard key={`${f.id}:${f.agent}`} followup={f} locked={followups.some((g) => g.id === f.id && g.steering)} />
-                      ))}
                   </div>
                 );
               })
             )}
-            {followups
-              .filter((f) => !f.agent)
-              .map((f) => (
-                <FollowupCard key={f.id} followup={f} />
-              ))}
           </div>
         </div>
       </MessageActions.Provider>
       {!atBottom && messages.length > 0 && (
-        <button className="scroll-down" onClick={scrollDown} title={t().scrollDown}>
-          <i className="codicon codicon-arrow-down" />
-        </button>
+        <div className="scroll-anchor">
+          <button className="scroll-down" onClick={scrollDown} title={t().scrollDown}>
+            <i className="codicon codicon-arrow-down" />
+          </button>
+        </div>
       )}
       {state.queue.some((item) => !item.handoff) && waitingForUser(state.conversation) && (
         <div className="question-queued" role="status">{t().question.queued}</div>
@@ -274,7 +265,7 @@ export function App() {
           onPrefs={updatePrefs}
           agents={agents}
           running={state.running}
-          queue={state.queue}
+          pending={<QueueList key={conversationId} queue={state.queue} followups={state.conversation.followups} />}
           discussionAutonomy={state.discussionAutonomy}
           chatMissing={state.chatMissing}
           incomingDraft={state.incomingDraft}

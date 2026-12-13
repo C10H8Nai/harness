@@ -3,7 +3,7 @@ import { lookOf, mentionLabel, mentionTarget } from '../../core/appearance';
 import { usable } from '../../core/members';
 import { acceptDraft, appendDraft, chatMissingNote, draftOf } from '../../core/restore';
 import { pickedFor, ROLE_OF_MODE } from '../../core/roles';
-import { AGENT_LABELS, parseNativeCommand, type AgentId, type AgentSession, type AgentView, type Autonomy, type ComposerDraft, type Mode, type NativeCommand, type Prefs, type Profile, type QueuedView } from '../../core/types';
+import { AGENT_LABELS, parseNativeCommand, type AgentId, type AgentSession, type AgentView, type Autonomy, type ComposerDraft, type Mode, type NativeCommand, type Prefs, type Profile } from '../../core/types';
 import { t } from '../../i18n';
 import { IMAGE_FILE } from '../../core/paths';
 import type { ToWebview } from '../../protocol';
@@ -14,7 +14,6 @@ import { appendDraft as appendAsTyped, cx } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
 import { AvatarFace } from './Looks';
 import { MembersPicker } from './MembersPicker';
-import { QueueList } from './QueueList';
 import { pickBlocked, RolePicker } from './RolePicker';
 
 export interface ComposerHandle {
@@ -34,7 +33,7 @@ interface Props {
   onPrefs: (p: Prefs) => void;
   agents: AgentView[];
   running: boolean;
-  queue: QueuedView[];
+  pending: ReactNode;
   /** Brainstorms run with their own permissions (a setting), not the panel's. */
   discussionAutonomy?: Autonomy;
   /** Restored after a reload without its chat: the draft was written for a chat that is gone. */
@@ -124,7 +123,7 @@ function attach(data: DataTransfer): boolean {
   return true;
 }
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, queue, discussionAutonomy, chatMissing, incomingDraft, suggestion, returned, commands, sessions, chat, onStop, above }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ prefs, onPrefs, agents, running, pending, discussionAutonomy, chatMissing, incomingDraft, suggestion, returned, commands, sessions, chat, onStop, above }, ref) {
   const stop = onStop ?? (() => post({ type: 'stop' }));
   const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
   // The missing-chat note travels with the draft in the view's state (read before the first render, like the draft).
@@ -485,11 +484,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ pr
   return (
     <div className="composer">
       <div className="bar-inner">
-      <QueueList
-        queue={queue}
-        onPromote={(id) => post({ type: 'sendQueued', id })}
-        onRemove={(id) => post({ type: 'unqueue', id })}
-      />
+      {pending}
       {above}
 
       {note && (

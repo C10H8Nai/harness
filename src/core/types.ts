@@ -481,8 +481,8 @@ export interface ChatMessage {
 }
 
 /**
- * A message sent ahead to a member who is busy (P01S04 D6): it doesn't wait in the queue but hangs under that member's
- * run and is read right after it. Kept with the chat until read, so a reload can hand it back to the input.
+ * A message sent ahead to a busy member, bound to the run rather than the ordinary queue.
+ * The composer groups unread copies by message ID (P01S04 D12).
  */
 export interface Followup {
   /** The message sent: copies for several busy members share it, and are taken back together. */
@@ -490,7 +490,7 @@ export interface Followup {
   text: string;
   /** Who reads it. None while the router is still choosing whom the message is for. */
   agent?: AgentId;
-  /** The run it hangs under: that member's message. */
+  /** The run this copy targets. */
   work?: string;
   /** The CEO's message already in the chat (a free member answered it aside, or another recipient read it first). */
   posted?: string;
@@ -599,6 +599,8 @@ export interface ComposerDraft {
 
 /** A message waiting for its chat to be free. Those sent ahead never wait here (P01S04 D6). */
 export interface QueuedView {
+  /** Display only. Ordinary messages are still routed when the queue drains. */
+  recipients?: AgentId[] | 'all';
   handoff?: boolean;
   /** Given when it was queued: the view acts on this message even if the queue moved meanwhile. */
   id: string;

@@ -545,67 +545,6 @@ textarea:focus-visible {
   min-width: 0;
 }
 
-/* Sent ahead to a busy member (P01S04 D6): hangs under that member's work, lined up with its text. */
-.followup {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: -6px 0 14px 36px;
-  padding: 6px 8px 6px 10px;
-  border-left: 2px solid var(--agent, var(--accent));
-  border-radius: 0 6px 6px 0;
-  background: var(--surface);
-}
-
-.followup-main {
-  flex: 1;
-  min-width: 0;
-}
-
-.followup-who {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.followup-text {
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 4;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.followup-status {
-  flex: none;
-  color: var(--warn);
-  font-size: 11px;
-}
-
-.followup-retract {
-  flex: none;
-  padding: 1px 8px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  background: none;
-  color: var(--fg);
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.followup-retract:hover:not(:disabled) {
-  background: var(--surface-2);
-}
-
-.followup-retract:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
 /* Under a CEO message a member took into the turn it was running (P01S04C03). */
 .msg.user:has(.msg-steered) {
   flex-wrap: wrap;
@@ -1403,10 +1342,16 @@ kbd {
   background: var(--vscode-button-hoverBackground);
 }
 
+.scroll-anchor {
+  position: relative;
+  flex: none;
+  height: 0;
+}
+
 .scroll-down {
   position: absolute;
   right: 16px;
-  bottom: 128px;
+  bottom: 10px;
   z-index: 5;
   display: grid;
   place-items: center;
@@ -1461,21 +1406,145 @@ kbd {
 }
 
 .queue {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  container-type: inline-size;
   margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 12px;
 }
 
-.queue-item {
+.pending-list {
+  max-height: min(200px, 25vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--surface);
+  border-radius: 6px;
+}
+
+.pending-list > div + div {
+  border-top: 1px solid var(--border);
+}
+
+.pending-line,
+.pending-summary {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 4px 2px 8px;
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--muted);
-  font-size: 12px;
+  white-space: nowrap;
+}
+
+.pending-line {
+  padding: 1px 4px 1px 8px;
+  min-height: 28px;
+}
+
+.pending-line:has(.pending-summary:hover),
+.followup-retract:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.pending-summary {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  min-height: 24px;
+}
+
+.pending-line button:focus-visible {
+  outline-offset: -1px;
+}
+
+.pending-summary strong,
+.pending-summary small,
+.followup-retract,
+.pending-more {
+  font-size: 11px;
+  flex: none;
+}
+
+.followup strong,
+.pending-more {
+  color: var(--accent);
+}
+
+.pending-summary span,
+.pending-names {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.pending-summary span {
+  flex: 1;
+  color: var(--fg);
+}
+
+.pending-names {
+  max-width: 35%;
+}
+
+.pending-recipient {
+  font-weight: 500;
+  color: var(--fg);
+}
+
+.pending-recipient + .pending-recipient {
+  margin-left: 6px;
+}
+
+.pending-recipient::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 4px;
+  vertical-align: 1px;
+  background: var(--agent, var(--accent));
+}
+
+.pending-summary small {
+  color: var(--warn);
+}
+
+.pending-short {
+  display: none;
+}
+
+.followup-retract {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 6px;
+  color: var(--fg);
+}
+
+.pending-detail {
+  padding: 2px 8px 7px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.pending-detail > :last-child {
+  margin-top: 3px;
+  color: var(--fg);
+}
+
+.pending-more {
+  display: block;
+  margin-left: auto;
+  padding: 3px 6px;
+}
+
+.pending-more:hover {
+  text-decoration: underline;
+}
+
+@container (max-width: 360px) {
+  .pending-summary,
+  .pending-line { gap: 4px; }
+  .followup-status { display: none; }
+  .pending-short { display: block; }
+  .pending-names { max-width: 42%; }
 }
 
 .composer-note {
@@ -1488,14 +1557,6 @@ kbd {
   background: var(--surface);
   color: var(--muted);
   font-size: 12px;
-}
-
-.queue-item span {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* ---- Attachments: files on the draft, pictures in the CEO's messages ---- */
