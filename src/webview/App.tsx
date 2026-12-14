@@ -279,6 +279,7 @@ export function App() {
           running={state.running}
           pending={<QueueList key={conversationId} queue={state.queue} followups={state.historyBlock ? undefined : state.conversation.followups} />}
           discussionAutonomy={state.discussionAutonomy}
+          sendMode={state.sendMode}
           chatMissing={state.chatMissing}
           incomingDraft={state.incomingDraft}
           suggestion={pageSuggestion(state)}

@@ -3,7 +3,7 @@ import { lookOf, mentionLabel, mentionTarget } from '../../core/appearance';
 import { usable } from '../../core/members';
 import { acceptDraft, appendDraft, chatMissingNote, draftOf } from '../../core/restore';
 import { pickedFor, ROLE_OF_MODE } from '../../core/roles';
-import { AGENT_LABELS, parseNativeCommand, type AgentId, type AgentSession, type AgentView, type Autonomy, type ComposerDraft, type Mode, type NativeCommand, type PreferencePick, type Prefs, type Profile } from '../../core/types';
+import { AGENT_LABELS, parseNativeCommand, type AgentId, type AgentSession, type AgentView, type Autonomy, type ComposerDraft, type Mode, type NativeCommand, type PreferencePick, type Prefs, type Profile, type SendMode } from '../../core/types';
 import { t } from '../../i18n';
 import { IMAGE_FILE } from '../../core/paths';
 import type { ToWebview } from '../../protocol';
@@ -37,6 +37,8 @@ interface Props {
   pending: ReactNode;
   /** Brainstorms run with their own permissions (a setting), not the panel's. */
   discussionAutonomy?: Autonomy;
+  /** One setting for every chat (P01S04 D14). */
+  sendMode?: SendMode;
   /** Restored after a reload without its chat: the draft was written for a chat that is gone. */
   chatMissing?: boolean;
   incomingDraft?: ComposerDraft;
@@ -124,7 +126,7 @@ function attach(data: DataTransfer): boolean {
   return true;
 }
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ blocked, prefs, onPrefs, agents, running, pending, discussionAutonomy, chatMissing, incomingDraft, suggestion, returned, commands, sessions, chat, onStop, above }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ blocked, prefs, onPrefs, agents, running, pending, discussionAutonomy, sendMode, chatMissing, incomingDraft, suggestion, returned, commands, sessions, chat, onStop, above }, ref) {
   const stop = onStop ?? (() => post({ type: 'stop' }));
   const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
   // The missing-chat note travels with the draft in the view's state (read before the first render, like the draft).
@@ -142,8 +144,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   // The draft the missing-chat note is about includes its attachments.
   const note = chatMissingNote(keptNote, chatMissing, [text, ...attachments].join(' '));
   const [sendMenu, setSendMenu] = useState(false);
-  // The send mode stays as picked (P01S04 D4). Kept with this view: a reload brings it back, a new tab starts plain.
-  const [ahead, setAhead] = useState(() => loadUiState<{ sendAhead: boolean }>().sendAhead === true);
+  // Saving the setting takes a moment. Enter right after a pick already uses it.
+  const [picked, setPicked] = useState<SendMode>();
+  useEffect(() => setPicked(undefined), [sendMode]);
+  const ahead = (picked ?? sendMode) === 'steer';
   const sendWrap = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   // Taken-back texts already in the input: the host's list lags until it hears back.
@@ -434,9 +438,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     setMention(null);
     setSlash(null);
   };
-  const pick = (priority: boolean) => {
-    setAhead(priority);
-    saveUiState({ sendAhead: priority });
+  const pick = (mode: SendMode) => {
+    setPicked(mode);
+    post({ type: 'sendMode', mode });
     setSendMenu(false);
     area.current?.focus();
   };
@@ -654,7 +658,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
                     role="menuitemradio"
                     aria-checked={(k === 'priority') === ahead}
                     className={cx('picker-option', (k === 'priority') === ahead && 'selected')}
-                    onClick={() => pick(k === 'priority')}
+                    onClick={() => pick(k === 'priority' ? 'steer' : 'queue')}
                   >
                     <i className={cx('codicon', (k === 'priority') === ahead ? 'codicon-check' : 'codicon-blank')} />
                     <span>

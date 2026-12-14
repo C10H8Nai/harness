@@ -418,6 +418,20 @@
           "default": "readonly",
           "markdownDescription": "%config.brainstorm.autonomy%"
         },
+        "harness.sendMode": {
+          "type": "string",
+          "enum": [
+            "queue",
+            "steer"
+          ],
+          "enumDescriptions": [
+            "%config.sendMode.queue%",
+            "%config.sendMode.steer%"
+          ],
+          "default": "queue",
+          "scope": "application",
+          "markdownDescription": "%config.sendMode%"
+        },
         "harness.telegram.enabled": {
           "type": "boolean",
           "default": true,
