@@ -3,6 +3,9 @@ import { acceptsQuestions, interruptQuestions, Questions } from '../core/questio
 import { waitingForUser, type QuestionReply } from '../core/types';
 
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import type { ChildProcess } from 'node:child_process';
+import { trackChild, withProcessTracking } from '../core/processTracking';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
@@ -19,7 +22,9 @@ import { OpenCodeAdapter, type OpenCodeMember } from '../core/agents/opencode';
 import { CodexQuestions } from '../core/agents/codexQuestions';
 import { resolveLocale, setLocale, t } from '../i18n';
 import { Orchestrator, discussionTier, handoffMentions, mentionTaken, mergeBackground, newConversation, parseMentions, sessionContext, teamBrief } from '../core/orchestrator';
-import { nullLogger, resolveBinary } from '../core/proc';
+import { nullLogger, resolveBinary, runJsonl } from '../core/proc';
+import { supportsHistoryLock, Writer } from '../host/historyLock';
+import { SharedHistory } from '../host/sharedHistory';
 import { parsePlan, parseStatus, stripPlanBlock } from '../core/plan';
 import { ChatSession } from '../host/session';
 import { prompts } from '../core/prompts';
@@ -2403,7 +2408,7 @@ const args = process.argv.slice(2), action = args[0], name = args[1];
 const log = x => fs.appendFileSync('trace', JSON.stringify(x)+'\\n');
 const mode = fs.readFileSync('mode','utf8');
 const cfg = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}');
-log({action, name, cfg, home:process.env.OPENCODE_CONFIG_DIR, limited:process.env.OPENCODE_DISABLE_PROJECT_CONFIG});
+log({action, name, pid:process.pid, cfg, home:process.env.OPENCODE_CONFIG_DIR, limited:process.env.OPENCODE_DISABLE_PROJECT_CONFIG});
 if (action === 'debug') return console.log(mode === 'no-list' ? '[]' : '[{"id":"maid"},{"id":"other"}]');
 if (action === 'session') return console.log('{}');
 if (action === 'run') {
@@ -2492,10 +2497,13 @@ server.listen(0,'127.0.0.1',()=>{
       }, ...override }, () => {}, ac.signal);
     return { cards, receipts, result, trace, ac, inbox, reply: (v: QuestionReply) => respond(v) };
   };
-  const a = start('A'), b = start('B');
+  const marker = join(dir, 'A.active');
+  const writer = new Writer(marker, () => {});
+  const a = writer.run(() => start('A')), b = start('B');
   await eventually(() => a.cards.length === 1 && b.cards.length === 1, 'two live cards');
   assert.deepEqual(a.cards, ['A']);
   assert.deepEqual(b.cards, ['B']);
+  const active = JSON.parse(readFileSync(marker, 'utf8'));
   assert.equal(holds.mock.callCount(), 2);
   assert.equal(releases.mock.callCount(), 0);
   assert.equal(await a.inbox.writeMember!('only A'), 'adopted');
@@ -2518,6 +2526,9 @@ server.listen(0,'127.0.0.1',()=>{
   assert.deepEqual(a.trace().filter((x) => x.delivery).map((x) => x.delivery), ['steer', 'steer']);
   assert.equal(a.inbox.writeMember, undefined);
   const serve = a.trace().find((x) => x.action === 'serve');
+  assert.deepEqual(active, [process.pid, serve.pid]);
+  await eventually(() => readFileSync(marker, 'utf8') === JSON.stringify([process.pid]), 'private server exits');
+  writer.close();
   assert.equal(serve.home, dir);
   assert.equal(serve.limited, '1');
   const cfg = serve.cfg, key = Object.keys(cfg.mcp.servers)[0];
@@ -3407,17 +3418,26 @@ test('acp: stop cancels the prompt and leaves no process behind; a CLI that igno
   const ws = mkdtempSync(join(tmpdir(), 'harness-ws-'));
   const quiet = { info: () => {}, error: () => {} };
   const tool = { update: { sessionUpdate: 'tool_call', toolCallId: 't1', kind: 'execute', title: 'sleep', status: 'in_progress' } };
+  const marker = join(ws, 'acp.active');
   const stopAt = async (fake: ReturnType<typeof fakeAcp>) => {
+    let active: number[] = [];
     const ac = new AbortController();
     const events: AgentEvent[] = [];
     const run = new GeminiAdapter(() => fake.bin, quiet).run({ prompt: 'x', cwd: ws, autonomy: 'full' }, (e) => {
       events.push(e);
-      if (e.kind === 'tool') setTimeout(() => ac.abort(), 200);
+      if (e.kind === 'tool') {
+        if (existsSync(marker)) active = JSON.parse(readFileSync(marker, 'utf8'));
+        setTimeout(() => ac.abort(), 200);
+      }
     }, ac.signal);
-    return { out: await run, events };
+    return { out: await run, events, active };
   };
   const polite = fakeAcp({ turns: [[said('Working'), tool, { waitCancel: true }]] });
-  const a = await stopAt(polite);
+  const writer = new Writer(marker, () => {});
+  const a = await writer.run(() => stopAt(polite));
+  assert.deepEqual(a.active, [process.pid, polite.log()[0].pid]);
+  assert.deepEqual(JSON.parse(readFileSync(marker, 'utf8')), [process.pid]);
+  writer.close();
   assert.equal(a.out.ok, false);
   assert.equal(a.out.error, t().cli.stopped);
   assert.equal(a.out.text, 'Working', 'what was said stays');
@@ -3428,7 +3448,9 @@ test('acp: stop cancels the prompt and leaves no process behind; a CLI that igno
 
   const stubborn = fakeAcp({ turns: [[tool, { hang: true }]] });
   const started = Date.now();
-  const b = await stopAt(stubborn);
+  const tracked: ChildProcess[] = [];
+  const b = await withProcessTracking(p => tracked.push(p), () => stopAt(stubborn));
+  assert.deepEqual(tracked.map(p => p.pid), [stubborn.log()[0].pid], 'only ACP, never a termination helper');
   assert.equal(b.out.error, t().cli.stopped);
   assert.ok(Date.now() - started < 15_000);
   await new Promise((r) => setTimeout(r, 500));
@@ -5029,4 +5051,166 @@ test('P01S15C08: an incoming question and a proxy answer do not split a table be
     assert.deepEqual(rows.flatMap((r) => r.piece!.parts), [{ type: 'text', text: header }, { type: 'text', text: 'next' }]);
     assert.equal(rows.filter((r) => r.piece?.card === id).length, 1);
   }
+});
+
+test('P01S20C01: core never imports or re-exports host code, including types', () => {
+  // Inspect the source: bundling removes type-only references and unused exports.
+  const ts: typeof import('typescript') = createRequire(__filename)('typescript');
+  const core = resolve(__dirname, '../src/core');
+  const host = resolve(core, '../host');
+  const violations: string[] = [];
+  for (const name of readdirSync(core, { recursive: true, encoding: 'utf8' })) {
+    if (!/\.tsx?$/.test(name)) continue;
+    const file = join(core, name);
+    const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest);
+    function visit(node: import('typescript').Node): void {
+      let ref: import('typescript').Node | undefined;
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) ref = node.moduleSpecifier;
+      else if (ts.isExternalModuleReference(node)) ref = node.expression;
+      else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) ref = node.argument.literal;
+      else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) ref = node.arguments[0];
+      if (ref && ts.isStringLiteralLike(ref)) {
+        const path = resolve(dirname(file), ref.text);
+        if (path === host || path.startsWith(host + sep)) violations.push(name + ' -> ' + ref.text);
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(source);
+  }
+  assert.deepEqual(violations, []);
+});
+
+// Set HARNESS_PROCESS_SOAK=1 for five minutes of alternating between two live pages.
+test('P01S20C01: a shared Codex belongs to both pages, an independent CLI only to its caller',
+  { skip: !supportsHistoryLock() }, async (ctx) => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-pids-'));
+    const hold = join(dir, 'hold');
+    const fake = fakeCodex({ scripts: {
+      A: [{ say: 'active' }, { waitInterrupt: true }],
+      B: [{ say: 'active' }, { hold }, { say: 'finished' }, { done: true }],
+    } });
+    const codex = new CodexAdapter(() => fake.bin);
+    const history = new SharedHistory(dir, 'profile', () => {}, dir);
+    const other = new SharedHistory(dir, 'profile', () => {}, dir);
+    ctx.after(() => {
+      codex.dispose();
+      history.dispose();
+      other.dispose();
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(fake.dir, { recursive: true, force: true });
+    });
+    await history.init();
+    await other.init();
+    const [a, b] = [newConversation(), newConversation()];
+    const marker = (page: Conversation) => join(history.dir, page.id + '.active');
+    const pids = (page: Conversation): number[] => JSON.parse(readFileSync(marker(page), 'utf8'));
+    const soak = process.env.HARNESS_PROCESS_SOAK === '1';
+    const start = performance.now();
+    let cycles = 0;
+    do {
+      const stop = new AbortController(), finish = new AbortController();
+      const events: AgentEvent[][] = [[], []];
+      const run = (page: Conversation, prompt: string, signal: AbortSignal, seen: AgentEvent[]) =>
+        history.use(page, async () => {
+          const out = await codex.run({ prompt, cwd: dir, autonomy: 'auto' }, e => seen.push(e), signal);
+          if (prompt === 'A') assert.equal(out.error, t().cli.stopped);
+          else assert.equal(out.text, 'active\n\nfinished');
+        });
+      const first = run(a, 'A', stop.signal, events[0]);
+      let second: Promise<boolean> | undefined;
+      try {
+        await eventually(() => streamedText(events[0]) === 'active', 'A starts the server');
+        second = run(b, 'B', finish.signal, events[1]);
+        await eventually(() => streamedText(events[1]) === 'active', 'B joins the server');
+        const server = fake.log().filter(m => m.pid).at(-1).pid;
+        assert.ok(running(server));
+        for (const page of [a, b]) assert.deepEqual(pids(page), [process.pid, server]);
+        let child = 0, emitted = 0;
+        await history.nested(a, async () => {
+          const result = await runJsonl(process.execPath, ['-e', 'console.log(process.pid); process.stdin.resume()'],
+            { cwd: dir, signal: stop.signal, onStdin(pipe) {
+              const active = pids(a);
+              pipe.end();
+              child = active[2];
+              assert.deepEqual(active, [process.pid, server, child]);
+              assert.deepEqual(pids(b), [process.pid, server]);
+            } }, line => emitted = Number(line));
+          assert.equal(emitted, child);
+          assert.equal(result.code, 0);
+          assert.ok(child && !running(child));
+          assert.deepEqual(pids(a), [process.pid, server]);
+        });
+        if (soak) await new Promise(r => setTimeout(r, 3000));
+        stop.abort();
+        assert.ok(await first);
+        assert.ok(!existsSync(marker(a)));
+        assert.deepEqual(pids(b), [process.pid, server]);
+        assert.equal(await other.use(b, async () => assert.fail('B is still writing')), false);
+        if (soak) await new Promise(r => setTimeout(r, 3000));
+        writeFileSync(hold, '');
+        assert.ok(await second);
+        await eventually(() => !running(server), 'server exits with B');
+        assert.ok(!existsSync(marker(a)) && !existsSync(marker(b)));
+        rmSync(hold);
+        cycles++;
+        if (soak) console.log({ cycles, server, child, active: 'A: 2+1-1 -> 0, B: 2 -> 0' });
+      } finally {
+        stop.abort();
+        finish.abort();
+        await Promise.allSettled([first, second]);
+      }
+    } while (soak && (performance.now() - start < 300_000 || cycles < 50));
+    const log = fake.log();
+    assert.equal(log.filter(m => m.pid).length, cycles);
+    assert.equal(log.filter(m => m.method === 'turn/start').length, 2 * cycles);
+    assert.equal(log.filter(m => m.method === 'turn/interrupt').length, cycles);
+    if (soak) ctx.diagnostic(JSON.stringify({ cycles, requests: log.filter(m => m.method && m.id != null).length,
+      turns: 2 * cycles, elapsedMs: performance.now() - start }));
+  });
+
+test('P01S20C01: tracking follows nested work across waits and propagates failures', async () => {
+  const a: number[] = [], b: number[] = [], inner: number[] = [];
+  const child = (pid?: number, exitCode: number | null = null, signalCode: string | null = null) =>
+    ({ pid, exitCode, signalCode } as ChildProcess);
+  const failure = new Error('write failed');
+  const first = withProcessTracking(p => a.push(p.pid!), async () => {
+    await Promise.resolve();
+    trackChild(child(1));
+    assert.deepEqual([a, b], [[1], [7]]);
+    const value = await withProcessTracking(p => inner.push(p.pid!), async () => {
+      await Promise.resolve();
+      trackChild(child(2));
+      return 7;
+    });
+    assert.equal(value, 7);
+    await assert.rejects(withProcessTracking(() => { throw failure; }, async () => {
+      await Promise.resolve();
+      trackChild(child(3));
+    }), e => e === failure);
+    trackChild(child(4));
+    trackChild(child());
+    trackChild(child(5, 0));
+    trackChild(child(6, null, 'SIGTERM'));
+  });
+  await withProcessTracking(p => b.push(p.pid!), async () => {
+    trackChild(child(7));
+    await first;
+    trackChild(child(8));
+  });
+  trackChild(child(9));
+  assert.deepEqual([a, b, inner], [[1, 4], [7, 8], [2]]);
+});
+
+test('P01S20C01: standalone output and spawn errors survive without a trackable PID', async () => {
+  const opts = { cwd: WS, signal: new AbortController().signal };
+  let line = '';
+  const out = await runJsonl(process.execPath, ['-e', 'console.log(42)'], opts, text => line = text);
+  assert.equal(out.code, 0);
+  assert.equal(line, '42');
+  const seen: ChildProcess[] = [];
+  const missing = await withProcessTracking(p => seen.push(p), () =>
+    runJsonl(join(WS, 'absent-process-tracking-cli'), [], opts, () => {}));
+  assert.deepEqual(seen, []);
+  assert.match(missing.stderr, /ENOENT/);
 });

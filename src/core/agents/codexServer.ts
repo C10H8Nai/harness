@@ -1,4 +1,4 @@
-import { trackChild } from '../../host/historyLock';
+import { trackChild } from '../processTracking';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';

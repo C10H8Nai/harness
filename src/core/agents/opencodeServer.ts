@@ -1,4 +1,4 @@
-import { trackChild } from '../../host/historyLock';
+import { trackChild } from '../processTracking';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
