@@ -1,4 +1,4 @@
-import { trackChild } from '../../host/historyLock';
+import { trackChild } from '../processTracking';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';

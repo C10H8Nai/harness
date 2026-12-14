@@ -2,12 +2,16 @@
 // on disk even if the reload came mid-run. `vscode` is mocked; stand-in CLIs never spend quota.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { chatMissingNote, panelMemory, readPanelMemory } from '../core/restore';
 import { deactivate } from '../extension';
+import { trackChild } from '../core/processTracking';
+import { supportsHistoryLock } from '../host/historyLock';
 import { SharedHistory } from '../host/sharedHistory';
 import { ConversationStore } from '../host/store';
 import { fakeCli } from './helpers';
@@ -464,3 +468,102 @@ test('missing-chat note: it stays with its draft, through another reload, until 
   assert.equal(chatMissingNote(false, undefined, 'a new draft'), false, 'once gone, a new draft gets no note');
   assert.equal(chatMissingNote(false, true, ''), false, 'no draft, nothing to note');
 });
+
+test('P01S20C01: drain the last save and reject late tracking and exits from a previous writer',
+  { skip: !supportsHistoryLock() }, async (ctx) => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-drain-'));
+    const a = new SharedHistory(dir, 'tests', () => {}, dir);
+    const b = new SharedHistory(dir, 'tests', () => {}, dir);
+    const page = chat('before');
+    const marker = join(a.dir, page.id + '.active');
+    const pids = () => JSON.parse(readFileSync(marker, 'utf8'));
+    const launch = () => spawn(process.execPath, ['-e', 'process.stdin.resume()'], { windowsHide: true });
+    const old = launch(), next = launch();
+    const ready = gate(), save = gate(), late = gate();
+    ctx.after(() => {
+      old.stdin.end();
+      next.stdin.end();
+      a.dispose();
+      b.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    await a.init();
+    await b.init();
+    let pending!: Promise<void>, delayed!: Promise<void>, registrations = 0;
+    const writing = a.use(page, async current => {
+      delayed = late.held.then(() => trackChild(next));
+      pending = a.nested(current, async () => {
+        await Promise.resolve();
+        const listeners = old.listenerCount('exit');
+        trackChild(old);
+        trackChild(old);
+        registrations = old.listenerCount('exit') - listeners;
+        ready.open();
+        await save.held;
+        current.title = 'saved';
+        const publish = a.prepare(current);
+        assert.ok(publish, 'the previous writer must retain ownership through the final save');
+        await publish();
+      });
+    });
+    try {
+      await Promise.race([ready.held, writing]);
+      assert.equal(registrations, 1);
+      assert.deepEqual(pids(), [process.pid, old.pid]);
+      assert.equal(await b.use(page, async () => assert.fail('save still pending')), false);
+    } finally {
+      save.open();
+      const [saved] = await Promise.all([writing, pending]);
+      assert.ok(saved);
+    }
+    assert.ok(!existsSync(marker));
+    assert.ok(await b.use(page, async latest => {
+      assert.equal(latest.title, 'saved');
+      late.open();
+      await delayed;
+      assert.deepEqual(pids(), [process.pid]);
+      trackChild(next);
+      old.stdin.end();
+      await once(old, 'exit');
+      assert.deepEqual(pids(), [process.pid, next.pid]);
+      next.stdin.end();
+      await once(next, 'exit');
+      assert.deepEqual(pids(), [process.pid]);
+    }));
+    assert.ok(!existsSync(marker));
+  });
+
+test('P01S20C01: a surviving CLI or unreadable crash marker blocks takeover, recovery never replays work',
+  { skip: !supportsHistoryLock() }, async (ctx) => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-survivor-'));
+    const history = new SharedHistory(dir, 'tests', () => {}, dir);
+    const cli = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { windowsHide: true });
+    ctx.after(() => {
+      cli.stdin.end();
+      history.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    await history.init();
+    const page = chat('only once');
+    assert.ok(await history.use(page, async current => history.prepare(current)!()));
+    const marker = join(history.dir, page.id + '.active');
+    // Reproduce the marker left by a host that exited before its CLI.
+    const host = spawn(process.execPath, ['-e', ''], { windowsHide: true });
+    await once(host, 'exit');
+    let starts = 0;
+    const take = () => history.use(page, async latest => {
+      starts++;
+      assert.deepEqual(latest.messages, page.messages);
+    });
+    for (const record of ['[', JSON.stringify([host.pid, cli.pid])]) {
+      writeFileSync(marker, record);
+      assert.equal(await take(), false);
+      assert.equal(readFileSync(marker, 'utf8'), record);
+    }
+    assert.equal(starts, 0);
+    cli.stdin.end();
+    await once(cli, 'exit');
+    assert.ok(await take());
+    assert.equal(starts, 1);
+    assert.ok(!existsSync(marker));
+  });

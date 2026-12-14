@@ -1,4 +1,4 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
+import { withProcessTracking } from '../core/processTracking';
 import type { ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -65,12 +65,6 @@ export function alive(pid: number): boolean {
 }
 
 // Keep child identities separate from the transcript. A crashed host may leave a running CLI.
-const active = new AsyncLocalStorage<Writer>();
-export function trackChild(child: ChildProcess): void {
-  const writer = active.getStore();
-  if (writer && child.pid && child.exitCode === null && child.signalCode === null) writer.track(child);
-}
-
 export class Writer {
   private closed = false;
   private readonly children = new Set<number>();
@@ -79,7 +73,7 @@ export class Writer {
     this.record();
   }
 
-  run<T>(fn: () => T): T { return active.run(this, fn); }
+  run<T>(fn: () => T): T { return withProcessTracking(child => this.track(child), fn); }
 
   // A second local command can arrive while the first is flushing its last save.
   async nested<T>(fn: () => Promise<T>): Promise<T> {
@@ -93,7 +87,7 @@ export class Writer {
     while (this.work.size) await Promise.allSettled([...this.work]);
   }
 
-  track(child: ChildProcess): void {
+  private track(child: ChildProcess): void {
     const pid = child.pid!;
     if (this.closed || this.children.has(pid)) return;
     this.children.add(pid);
