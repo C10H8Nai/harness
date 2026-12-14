@@ -40,6 +40,7 @@ test('tabs: move the live sidebar with its draft, independently queue, run, stop
   await until(() => latest(sidebar)?.agents.every((a) => a.installed) || undefined, 'agents installed');
   const aId = latest(sidebar).conversation.id;
   const full: Prefs = { ...PREFS, autonomy: 'full' };
+  await sidebar.send({ type: 'prefs', prefs: full });
   const first = sidebar.send({ type: 'send', text: '@claude first', prefs: full });
   await until(() => existsSync(calls) || undefined, 'first CLI started');
   const a = await moveSidebar(sidebar, 'unsent for A');

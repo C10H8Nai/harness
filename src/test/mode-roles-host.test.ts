@@ -4,7 +4,8 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import type { Prefs, ViewState } from '../core/types';
+import { ClaudeAdapter } from '../core/agents/claude';
+import type { Effort, Prefs, ViewState } from '../core/types';
 import { deactivate } from '../extension';
 import { PREFS, startHost, until } from './session-host';
 import { changeSetting, fakeWebview, memento, mock } from './vscode-mock';
@@ -75,6 +76,58 @@ test('P01S04C10: one send mode for every open chat, new tab and window, saved in
     changeSetting('harness.sendMode', 'later');
     assert.equal((await snapshot(host.sidebar)).sendMode, 'queue', 'a hand-written value Harness does not know');
   } finally {
+    await deactivate();
+    host.dispose();
+  }
+});
+
+test('P01S08C03: a new tab starts from the last choice of each setting, never from what an older tab sends', async () => {
+  const globalState = memento();
+  const { modelEfforts } = ClaudeAdapter.prototype;
+  const host = startHost({ globalState });
+  try {
+    await snapshot(host.sidebar);
+    const a = (await moveSidebar(host.sidebar)).webview;
+    const fresh = async (from: Web) => {
+      await from.send({ type: 'newChat' });
+      return mock.panels.at(-1)!.webview;
+    };
+    const old: Prefs = { ...PREFS, autonomy: 'full', models: { claude: 'opus' }, efforts: { claude: 'max' } };
+    await a.send({ type: 'prefs', prefs: old });
+    const b = await fresh(a);
+    assert.deepEqual((await snapshot(b)).prefs, old);
+    const own: Prefs = { ...PREFS, models: { claude: 'opus', codex: 'gpt' }, efforts: { claude: 'max' }, agents: ['claude', 'codex'] };
+    await b.send({ type: 'prefs', prefs: { ...own, autonomy: 'full' } });
+    await b.send({ type: 'prefs', prefs: own });
+
+    // The older tab still has full access and none of B's picks: a message or a command from it is no choice.
+    await a.send({ type: 'send', text: '', prefs: { ...old, profile: 'eco' } });
+    await a.send({ type: 'nativeCommand', text: '', agent: 'claude', name: 'x', args: '', prefs: old, chat: 'another' });
+    assert.deepEqual((await snapshot(await fresh(a))).prefs, own);
+    // Nor are its other settings when one is changed there: each setting, and each member's model, on its own.
+    await a.send({ type: 'prefs', prefs: { ...old, profile: 'max', autopilot: true, models: {}, efforts: { claude: 'max', gemini: 'low' } } });
+    const c = await fresh(a);
+    assert.deepEqual((await snapshot(c)).prefs, { ...own, profile: 'max', autopilot: true, models: { codex: 'gpt' }, efforts: { claude: 'max', gemini: 'low' } });
+    const { agents: _, ...everyone } = latest(c).prefs;
+    await c.send({ type: 'prefs', prefs: everyone });
+    assert.deepEqual((await snapshot(await fresh(b))).prefs, everyone);
+    assert.equal((await snapshot(a)).prefs.autonomy, 'full', 'open tabs keep their own');
+    assert.deepEqual((await snapshot(b)).prefs, own);
+
+    // Opus 4.6 has no xhigh: the menu unpins it with the switch. An effort picked in another tab meanwhile stays, if it fits.
+    ClaudeAdapter.prototype.modelEfforts = () => ({ older: ['low', 'high'] });
+    const pinned = (model: string, effort?: Effort): Prefs => ({ ...PREFS, models: { claude: model }, efforts: { claude: effort } });
+    for (const [picked, kept] of [['low', 'low'], ['max', undefined]] as const) {
+      await a.send({ type: 'prefs', prefs: pinned('opus') });
+      await a.send({ type: 'prefs', prefs: pinned('opus', 'xhigh') });
+      await b.send({ type: 'prefs', prefs: pinned('opus') });
+      await b.send({ type: 'prefs', prefs: pinned('opus', picked) });
+      await a.send({ type: 'prefs', prefs: pinned('older') });
+      const { models, efforts } = (await snapshot(await fresh(a))).prefs;
+      assert.deepEqual([models?.claude, efforts?.claude], ['older', kept]);
+    }
+  } finally {
+    ClaudeAdapter.prototype.modelEfforts = modelEfforts;
     await deactivate();
     host.dispose();
   }
