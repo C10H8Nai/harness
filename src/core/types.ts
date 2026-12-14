@@ -55,6 +55,19 @@ export interface ModelChoice {
   effort: Effort;
 }
 
+/** What one run's model and effort are picked from. The page's two pins are independent of each other. */
+export interface ModelRequest {
+  /** The tier table's choice. */
+  tier: ModelChoice;
+  /** The model the user pinned for the agent on this page. */
+  pinned?: string;
+  pinnedEffort?: Effort;
+  /** The model the lead gave this team task. A pin on the page wins over it. */
+  assigned?: string;
+  /** The agent's models as the host knows them now. */
+  models: string[];
+}
+
 export interface LimitWindow {
   /** 0..100 */
   usedPercent: number;
@@ -305,11 +318,18 @@ export interface AgentStatus {
 }
 
 export interface AgentAdapter {
-  /** Opt-in only: can resume exactly, disable native forms, and emit session after the prompt is accepted. */
-  readonly textQuestions?: boolean;
-  /** Implements interactive questions for a custom member, subject to a live transport check. */
-  readonly interactiveQuestions?: boolean;
   readonly id: AgentId;
+  /**
+   * How a run with this permission can put questions to the user, by the member's settings now; none: it can't. Only
+   * what the CLI supports: the orchestrator's own limits come first, and the run still checks its transport.
+   * `interactive`: a live channel during the run. `text`: the answer itself carries the form, so the adapter must
+   * resume exactly, disable native forms, and emit session after the prompt is accepted.
+   */
+  userQuestions?(autonomy: Autonomy): 'interactive' | 'text' | undefined;
+  /** Can ask teammates and answer them during a run. Apart from `userQuestions`: a CLI may only reach the user. */
+  readonly memberQuestions?: boolean;
+  /** Picks the model and effort together, for a CLI whose models need more than the usual order (`usualModel`). */
+  chooseModel?(request: ModelRequest): ModelChoice;
   detect(): Promise<AgentStatus>;
   run(req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome>;
   /** Current subscription quota, read without a model call. */

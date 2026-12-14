@@ -18,6 +18,9 @@ export class CodexAdapter implements AgentAdapter {
     this.server = new CodexServer(async () => (await resolveBinary(this.binary())) ?? this.binary(), log);
   }
 
+  readonly memberQuestions = true;
+  userQuestions() { return 'interactive' as const; }
+
   async detect(): Promise<AgentStatus> {
     const path = await resolveBinary(this.binary());
     if (!path) return { id: this.id, installed: false, error: t().cli.notFound(this.binary()) };

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { geminiChoice, geminiEffortFlag } from '../core/geminiModels';
+import { GeminiAdapter } from '../core/agents/gemini';
+import { geminiEffortFlag } from '../core/geminiModels';
 import type { Prefs } from '../core/types';
 import { geminiCard } from '../webview/geminiCard';
 
 const models = ['gemini-neon-xhigh', 'gemini-neon-medium', 'gemini-neon-low', 'gemini-carbon-high', 'gemini-carbon-low', 'gemini-pro-orchestrator'];
 const prefs: Prefs = { mode: 'auto', profile: 'balanced', autonomy: 'readonly', autopilot: true, models: { gemini: models[0], codex: 'other' } };
 const tier = { model: 'gemini-carbon-low', effort: 'low' } as const;
-const route = (p: Prefs) => geminiChoice(tier, p.models?.gemini, p.efforts?.gemini, models);
+const route = (p: Prefs) => new GeminiAdapter(() => '').chooseModel({ tier, pinned: p.models?.gemini, pinnedEffort: p.efforts?.gemini, models });
 
 test('the old Neon xhigh pin opens at xhigh and overrides a low tier', () => {
   const card = geminiCard(models, prefs);

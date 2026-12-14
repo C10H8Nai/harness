@@ -1,10 +1,10 @@
 import { existsSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
-import { geminiEffortFlag } from '../geminiModels';
+import { geminiChoice, geminiEffortFlag, geminiVariant } from '../geminiModels';
 import { t } from '../../i18n';
 import { prompts } from '../prompts';
-import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, ContextUsage, LimitWindow, RunOutcome, RunRequest, Usage } from '../types';
+import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, Autonomy, ContextUsage, LimitWindow, ModelChoice, ModelRequest, RunOutcome, RunRequest, Usage } from '../types';
 import { acceptsQuestions } from '../questions';
 import { type JsonlRun, type Logger, nullLogger, resolveBinary, runJsonl, runText, truncate, tryParseJson } from '../proc';
 import { insideWorkspace, refuseAll } from '../acp/permission';
@@ -55,6 +55,20 @@ export class GeminiAdapter implements AgentAdapter {
     private readonly binary: () => string,
     private readonly log: Logger = nullLogger,
   ) {}
+
+  /** Forms need `agy acp`, which only full access uses (see `overAcp`). It has no tools for asking teammates. */
+  userQuestions(autonomy: Autonomy): 'interactive' | undefined {
+    return autonomy === 'full' ? 'interactive' : undefined;
+  }
+
+  /**
+   * Model slugs can carry the effort. A team task's model is kept as the lead wrote it: taken as a pin, a bare slug
+   * would gain a suffix and become another model.
+   */
+  chooseModel({ tier, pinned, pinnedEffort, assigned, models }: ModelRequest): ModelChoice {
+    const usual = geminiChoice(tier, pinned, pinnedEffort, models);
+    return pinned || !assigned ? usual : { model: assigned, effort: geminiVariant(assigned)?.effort ?? usual.effort };
+  }
 
   async detect(): Promise<AgentStatus> {
     const path = await resolveBinary(this.binary());
@@ -126,7 +140,7 @@ export class GeminiAdapter implements AgentAdapter {
     const brief = !req.sessionId && req.systemPrompt ? `${req.systemPrompt}\n\n---\n\n` : '';
     const dirs = outermost([...((req.sessionId && this.extraDirs.get(req.sessionId)) || []), ...outsideDirs(req.prompt, req.cwd)]);
     let asked = false;
-    const ask = req.autonomy === 'full' && acceptsQuestions(req) ? req.askUser : undefined;
+    const ask = this.userQuestions(req.autonomy) && acceptsQuestions(req) ? req.askUser : undefined;
     const turn = (prompt: string, sessionId: string | undefined, emit: (e: AgentEvent) => void) =>
       runAcpTurn(
         {

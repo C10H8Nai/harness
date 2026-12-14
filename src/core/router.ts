@@ -1,4 +1,3 @@
-import { geminiChoice } from './geminiModels';
 import { t } from '../i18n';
 import { agentName } from './appearance';
 import { prompts } from './prompts';
@@ -16,6 +15,7 @@ import {
   type Effort,
   type LimitWindow,
   type ModelChoice,
+  type ModelRequest,
   type Profile,
   type RouteInfo,
   type Tier,
@@ -42,6 +42,8 @@ export interface RouteContext {
   models?: Partial<Record<AgentId, string>>;
   /** Efforts the CEO pinned per agent. */
   efforts?: Partial<Record<AgentId, Effort>>;
+  /** The model the lead gave the team task being routed. It belongs to that task's agent only. */
+  taskModel?: string;
   /** Members of `available` that only work when named or assigned (core/roster): the router never picks them itself. */
   manual?: AgentId[];
 }
@@ -77,7 +79,7 @@ export class Router {
     private readonly config: () => RouterConfig,
     private readonly adapters: Record<AgentId, AgentAdapter>,
     private readonly scratchDir: () => string,
-    private readonly geminiModels: () => string[] = () => [],
+    private readonly models: (agent: AgentId) => string[] = () => [],
   ) {}
 
   /** Full routing for a message without an explicit @mention. `current`: the context once the assessment is back. */
@@ -105,10 +107,14 @@ export class Router {
 
   finish(agent: AgentId, a: Assessment, ctx: RouteContext, via: RouteInfo['via'], exactTier = false): RouteInfo {
     const tier = exactTier ? a.tier : shiftTier(a.tier, ctx.profile);
-    const choice = this.modelFor(agent, tier);
-    const selected = agent === 'gemini'
-      ? geminiChoice(choice, ctx.models?.gemini, ctx.efforts?.gemini, this.geminiModels())
-      : { model: ctx.models?.[agent] || choice.model, effort: ctx.efforts?.[agent] || choice.effort };
+    const request: ModelRequest = {
+      tier: this.modelFor(agent, tier),
+      pinned: ctx.models?.[agent],
+      pinnedEffort: ctx.efforts?.[agent],
+      assigned: ctx.taskModel,
+      models: this.models(agent),
+    };
+    const selected = this.adapters[agent]?.chooseModel?.(request) ?? usualModel(request);
     return { agent, ...selected, tier, domain: a.domain, autonomy: ctx.autonomy, reason: a.reason, via };
   }
 
@@ -209,6 +215,11 @@ export class Router {
     const team = ctx.available.map((id) => `- ${id} (${AGENT_LABELS[id]}): ${strengths[id]}`).join('\n');
     return prompts().classifier(team, ctx.recent, text.slice(0, 6000));
   }
+}
+
+/** Model and effort each on their own: the page's pin, then the team task's model, then the tier's. */
+export function usualModel({ tier, pinned, pinnedEffort, assigned }: ModelRequest): ModelChoice {
+  return { model: pinned || assigned || tier.model, effort: pinnedEffort || tier.effort };
 }
 
 export function shiftTier(tier: Tier, profile: Profile): Tier {
