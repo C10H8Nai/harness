@@ -1543,6 +1543,7 @@ export class Orchestrator {
           model: route.model,
           effort: route.effort,
           autonomy: route.autonomy,
+          shared: () => this.deps.available().some((id) => id !== route.agent),
           sessionTitle: conv.title,
           sessionId: session?.id,
           systemPrompt: o.ephemeral ? prompts().suggestionHint : teamBrief(route.agent, this.deps.cwd()),

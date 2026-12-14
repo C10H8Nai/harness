@@ -41,6 +41,7 @@
   "config.extraAgents.autoPick": "路由器與沒點名的腦力激盪可以不經點名就叫它。",
   "config.extraAgents.cliAgents": "每種權限用的 OpenCode agent：readonly（唯讀）、auto（可編輯）、full（完全存取）。沒填的用預設 agent。",
   "config.extraAgents.idleSeconds": "這麼多秒沒有任何輸出就停止執行。",
+  "config.extraAgents.privateFiles": "這位成員設定資料夾裡的檔案或資料夾，例如 persona/USER.md。分頁裡還有其他成員時，它不能打開或修改這些位置。文字搜尋仍找得到，請在同一個資料夾的 .ignore 檔也列出來。",
   "config.extraAgents.textQuestions": "供沒有提問工具的本地模型使用。以結構化文字提問，在同一個對話的下一輪接收答案。啟用後會停用原生提問與同事互問。",
   "config.extraAgents.maxSeconds": "整次執行超過這麼多秒就停止。",
   "config.team.maxIterations": "團隊 Autopilot：在目標達成之前，組長可以在沒有你參與的情況下，連續進行幾次「計畫 → 任務 → 檢查」。",

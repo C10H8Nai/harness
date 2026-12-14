@@ -375,6 +375,13 @@
                 "minimum": 1,
                 "description": "%config.extraAgents.idleSeconds%"
               },
+              "privateFiles": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "%config.extraAgents.privateFiles%"
+              },
               "textQuestions": {
                 "type": "boolean",
                 "default": false,
