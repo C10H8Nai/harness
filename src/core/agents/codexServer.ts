@@ -479,9 +479,12 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
       onEvent({ kind: 'session', id: threadId });
     }
     if (signal.aborted) return turn.outcome(threadId);
+    // Codex isn't shown its MCP tools and has to look them up: without their names in the message, a small model
+    // answers as if it had none. How to use them is in the standing rules.
+    const tools = turn.cards ? `\n\n[Harness] Tools on offer: ask_user${req.memberTool ? ', ask_member, reply_member' : ''}.` : '';
     const reply = await server.request('turn/start', {
       threadId,
-      input: [{ type: 'text', text: prompt, text_elements: [] }],
+      input: [{ type: 'text', text: prompt + tools, text_elements: [] }],
       cwd: req.cwd,
       approvalPolicy: 'never',
       sandboxPolicy: sandbox.policy,

@@ -2654,6 +2654,7 @@ server.listen(0,'127.0.0.1',()=>{
   assert.equal(sent.length, 2);
   assert.match(sent[1].input, /user cancelled the question/);
   assert.deepEqual(a.trace().filter((x) => x.delivery).map((x) => x.delivery), ['steer', 'steer']);
+  assert.match(a.trace().find((x) => x.input)!.input, /\[Harness\] Tools on offer: question/);
   assert.equal(a.inbox.writeMember, undefined);
   const serve = a.trace().find((x) => x.action === 'serve');
   assert.deepEqual(active, [process.pid, serve.pid]);
@@ -3940,7 +3941,7 @@ test('P01S15C02: answer B before A on the same server, with matching MCP ids and
   }
   const notices = log.filter((m) => m.advertised).map((m) => m.advertised);
   assert.equal(notices.length, 2);
-  assert.deepEqual(turns.map((m) => m.params.input[0].text).sort(), ['A', 'B']);
+  assert.deepEqual(turns.map((m) => m.params.input[0].text).sort(), ['A', 'B'].map((x) => x + '\n\n[Harness] Tools on offer: ask_user.'), 'their names only: Codex has to look its tools up (P01S22)');
   for (const hint of [...notices, codex.standing.tools]) {
     assert.match(hint, /ask_user.*not request_user_input_async/);
     assert.match(hint, /wait on the same cell until/);
@@ -4039,7 +4040,7 @@ test('P01S15C02: reject secret and misdirected requests, keep plain text and one
   assert.ok(calls[0].params.config);
   assert.deepEqual(calls.slice(1).map((r) => r.params.config), [undefined, undefined, undefined]);
   const inputs = fake.log().filter((r) => r.method === 'turn/start').map((m) => m.params.input[0].text);
-  assert.deepEqual(inputs, ['simple', 'simple', 'simple', 'simple']);
+  assert.deepEqual(inputs, ['simple\n\n[Harness] Tools on offer: ask_user.', 'simple', 'simple', 'simple']);
   for (const bad of ['thread', 'turn', 'call']) assert.equal((await run(bad)).ok, true);
   for (const prompt of ['invalid', 'gone']) {
     assert.equal((await run(prompt)).ok, prompt === 'invalid');
@@ -4766,7 +4767,7 @@ test('P01S15C03: Codex checks the MCP method, arguments and receipt on the resum
   assert.deepEqual(invoked, ['ask_member', 'reply_member']);
   assert.deepEqual(received, [true, false]);
   assert.deepEqual(log.filter((m) => m.allowed).map((m) => m.allowed), [['ask_user', 'ask_member', 'reply_member'], ['ask_user']]);
-  assert.deepEqual(log.filter((m) => m.turn).map((m) => m.text), ['pair', 'solo']);
+  assert.deepEqual(log.filter((m) => m.turn).map((m) => m.text), ['pair\n\n[Harness] Tools on offer: ask_user, ask_member, reply_member.', 'solo\n\n[Harness] Tools on offer: ask_user.']);
   assert.deepEqual(log.filter((m) => m.received).map((m) => !!m.reply.result.isError), [false, false, true, true]);
   ctx.mock.method(CodexQuestions.prototype, 'config', async () => { throw new Error('unavailable'); });
   const inbox: RunInbox = {};
@@ -4801,6 +4802,8 @@ test('P01S22C01: standing rules stay out of the chat; a session under way only h
   const again = await turn('@claude two');
   assert.equal(again.systemPrompt, first.systemPrompt, 'given again, for the next compaction');
   assert.deepEqual(told(again.prompt), [0, 0, 0]);
+  const nudged = (req: RunRequest) => req.prompt.split(prompts().suggestionNudge).length - 1;
+  assert.deepEqual([first, again].map(nudged), [1, 1], 'one line, every turn');
   // This session keeps the list it started with: a member who joins is told once.
   s.off.add('maid');
   assert.match((await turn('@claude three')).prompt, /Teammate IDs for ask_member: codex \([^,\n]+\)\n/, 'nor can it ask one who left');
@@ -4831,7 +4834,7 @@ test('P01S22C01: standing rules stay out of the chat; a session under way only h
   s.off.add('codex');
   const maid = await turn('@maid two');
   assert.ok(maid.sessionId && !maid.systemPrompt!.includes('codex ('));
-  assert.ok(!maid.prompt.includes('Teammate IDs') && !maid.prompt.includes(hint));
+  assert.ok(!maid.prompt.includes('Teammate IDs') && !maid.prompt.includes(hint) && nudged(maid) === 1);
   // A CLI with nowhere to keep them is reminded every turn, as before.
   await turn('@gemini one');
   assert.ok((await turn('@gemini two')).prompt.includes(hint));
