@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import MarkdownIt from 'markdown-it';
 import { formatReset, t } from '../i18n';
 import { addressed, agentName, agentTitle, mentionMatch, mentionTarget, nameProblem, rosterKey, rosterLine, userName, userTagAt } from './appearance';
+import { messageRows } from './messageOrder';
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
 import { isBuiltIn, manualMembers } from './roster';
 import { prompts } from './prompts';
@@ -33,6 +34,7 @@ import {
   type SteerResult,
   type MessageKind,
   type NativeCommand,
+  type Part,
   type PlanTask,
   type Prefs,
   type Profile,
@@ -140,6 +142,8 @@ const CONTEXT_CHAR_BUDGET = 24_000;
 /** How often a chat with runs in progress is saved at most (P01S13): a crash loses no more than this. */
 const CHECKPOINT_MS = 3000;
 const PER_MESSAGE_CHARS = 4_000;
+/** Most files listed as changed by one message. */
+const PER_MESSAGE_FILES = 12;
 
 /** How a tool still running ends with its run: stopped with a stopped run, not failed (P01S14C02). */
 function toolEnd(run: ChatMessage['status']): ToolPart['status'] {
@@ -1903,7 +1907,7 @@ export class Orchestrator {
   private contextFor(agent: AgentId, seen: number, o: DispatchOpts, ahead: Set<number>): string {
     const { contextUntil: until, excludeIds: exclude = [], side } = o;
     const msgs = this.conversation.messages;
-    const lines: string[] = [];
+    const chosen = new Map<ChatMessage, boolean>();
     let budget = CONTEXT_CHAR_BUDGET;
     // A question can wake someone while its sender is still working. Cross that gap only for
     // already published user directions, never for a partial answer or a pending inbox item.
@@ -1911,21 +1915,21 @@ export class Orchestrator {
     for (let i = end; i > seen && budget > 0; i--) {
       const m = msgs[i];
       if (ahead.has(i) || (i > until && !(m.role === 'user' && m.steered?.length))) continue;
-      const live = side && m.status === 'streaming';
+      const live = !!side && m.status === 'streaming';
       if (exclude.includes(m.id) || m.role === 'system' || (m.status !== 'done' && !live)) continue;
       // A resumed native session already holds the agent's own replies (synthesis runs and side questions don't, so
       // keep those). A new one, first or after the old one was lost, holds nothing: they go in like everyone else's.
       if (m.agent === agent && m.kind !== 'synthesis' && !m.side && !side && seen >= 0) continue;
       // So does what it took in mid-turn (P01S04C03); a session started afresh (the old one gone) is shown it again.
       if (m.steered?.includes(agent) && !side && seen >= 0) continue;
-      const entry = formatForContext(m, live);
+      const [entry] = formatForContext(m, live);
       if (!entry) continue;
       if (i > until) ahead.add(i);
       budget -= entry.length;
-      lines.unshift(entry);
+      chosen.set(m, live);
     }
-    if (!lines.length) return '';
-    return [prompts().newMessages, '', ...lines].join('\n');
+    if (!chosen.size) return '';
+    return [prompts().newMessages, '', ...inChatOrder(msgs, chosen)].join('\n');
   }
 
   private routeContext(prefs: Prefs, beforeIdx: number): RouteContext {
@@ -2196,8 +2200,47 @@ function clampTier(tier: Tier, min: Tier, max: Tier): Tier {
   return order[i];
 }
 
-/** `live`: still running — what it has shown so far. */
-function formatForContext(m: ChatMessage, live = false): string {
+interface Stretch {
+  text: string;
+  files: string[];
+}
+
+/** What these parts of a message tell a colleague. A plan's tasks go with its last stretch. */
+function stretchOf(m: ChatMessage, parts: Part[], last: boolean): Stretch {
+  const said = messageText({ ...m, parts });
+  const edits = parts.flatMap((p) => (p.type === 'tool' && /edit|write/i.test(p.name) && p.detail ? [p.detail] : []));
+  return {
+    text: m.kind !== 'plan' ? said : last ? planForContext(m, said) : stripPlanBlock(said),
+    files: [...new Set(edits)],
+  };
+}
+
+/**
+ * The chosen messages in the order the chat shows them (P01S21). A run is split only where another chosen message comes
+ * between, so a run without one reads exactly as a single entry. `chosen`: each message, and whether it still runs.
+ */
+function inChatOrder(messages: readonly ChatMessage[], chosen: ReadonlyMap<ChatMessage, boolean>): string[] {
+  const order: { message: ChatMessage; parts: Part[] }[] = [];
+  for (const { message, piece } of messageRows(messages)) {
+    if (!chosen.has(message)) continue;
+    const parts = piece?.parts ?? message.parts;
+    // A stretch with only a card or reads says nothing here, so it doesn't come between two others.
+    const { text, files } = stretchOf(message, parts, piece?.last ?? true);
+    if (!text && !files.length) continue;
+    const previous = order.at(-1);
+    if (previous?.message === message) previous.parts.push(...parts);
+    else order.push({ message, parts: [...parts] });
+  }
+  const entries = new Map<ChatMessage, string[]>();
+  for (const [m, live] of chosen) {
+    const own = order.filter((x) => x.message === m);
+    entries.set(m, formatForContext(m, live, own.length > 1 ? own.map((x, k) => stretchOf(m, x.parts, k === own.length - 1)) : undefined));
+  }
+  return order.map(({ message }) => entries.get(message)!.shift()!).filter(Boolean);
+}
+
+/** One entry per stretch, empty if it has nothing to tell. `live`: still running — what it has shown so far. */
+function formatForContext(m: ChatMessage, live: boolean, stretches = [stretchOf(m, m.parts, true)]): string[] {
   const c = prompts().context;
   const label = agentName(m.agent!);
   const who =
@@ -2210,17 +2253,25 @@ function formatForContext(m: ChatMessage, live = false): string {
           : m.subtitle
             ? c.task(label, m.subtitle)
             : label;
-  const text = m.kind === 'plan' ? planForContext(m) : messageText(m);
-  const tools = m.parts.filter((p): p is ToolPart => p.type === 'tool');
-  const edits = tools.filter((p) => /edit|write/i.test(p.name) && p.detail).map((p) => p.detail);
-  const actions = edits.length ? c.edited([...new Set(edits)].slice(0, 12).join(', ')) : '';
-  if (!text && !actions) return '';
-  const body = text.length > PER_MESSAGE_CHARS ? `${text.slice(0, PER_MESSAGE_CHARS)}${c.truncated}` : text;
-  return `[${who}${live ? c.live : ''}]: ${body}${actions}\n`;
+  // The limits are the message's: its stretches tell exactly what one entry would. Where each starts in the whole text
+  // counts the blank line between them, and a file is listed once, where it was first changed.
+  let start = 0;
+  let cut = false;
+  const seen = new Set<string>();
+  return stretches.map(({ text, files }) => {
+    const left = Math.max(0, PER_MESSAGE_CHARS - start);
+    const body = cut ? '' : text.length > left ? `${text.slice(0, left)}${c.truncated}` : text;
+    cut ||= text.length > left;
+    if (text) start += text.length + 2;
+    const listed = files.filter((f) => !seen.has(f)).slice(0, PER_MESSAGE_FILES - seen.size);
+    for (const f of listed) seen.add(f);
+    const actions = listed.length ? c.edited(listed.join(', ')) : '';
+    return body || actions ? `[${who}${live ? c.live : ''}]: ${body}${actions}\n` : '';
+  });
 }
 
-function planForContext(m: ChatMessage): string {
-  const prose = stripPlanBlock(messageText(m));
+function planForContext(m: ChatMessage, said: string): string {
+  const prose = stripPlanBlock(said);
   if (!m.plan?.length) return prose;
   const c = prompts().context;
   return [prose, '', c.tasks, ...m.plan.map((t) => `- ${t.id} → ${agentName(t.agent)}: ${t.title}${t.scope ? c.scope(t.scope) : ''}`)].join('\n');

@@ -5396,6 +5396,96 @@ test('P01S21: the host sees in-place changes, the view reuses immutable pieces a
   assert.deepEqual(owner.questionCuts?.map(c => c.at), [0, 1]);
 });
 
+/** What Gemini is told of `messages` before its next task; `seen`: it resumes a session that has read up to there. */
+async function toldOf(messages: object[], seen?: number) {
+  const { calls, conv, send } = memberSession();
+  conv.messages.push(...structuredClone(messages) as ChatMessage[]);
+  if (seen !== undefined) conv.sessions.gemini = { id: 'old', seen };
+  const run = send('@gemini NEXT');
+  await eventually(() => calls.length === 1, 'next member');
+  calls[0].finish();
+  await run;
+  const [, told] = calls[0].req.prompt.split('New messages in the team chat since your last reply:\n\n');
+  return told.slice(0, told.indexOf('\n\n---'));
+}
+
+const say = (text: string) => ({ type: 'text', text });
+const edited = (id: string) => ({ type: 'tool', id, name: 'Edit', detail: id + '.ts', status: 'ok' });
+const told = (who: string, text: string, files = '') => `[${who}]: ${text}${files && `\n(edited files: ${files})`}\n`;
+
+test('P01S21C02: the next member reads a run in the order of the chat, split only where another message comes between', async () => {
+  const run = { id: 'run', role: 'agent', agent: 'claude', status: 'done', createdAt: 0 };
+  const guide = { id: 'guide', role: 'user', steered: ['claude'], parts: [say('STEER')], status: 'done', createdAt: 0 };
+  const peer = { ...run, id: 'peer', agent: 'codex', parts: [say('REPLY')] };
+  const card = (after: string, order: number) => [{ at: 2, after: 'run', steers: 0, order, card: 'q' }, { at: 2, after, steers: 0, order: order + 1 }];
+  const parts = [say('START'), edited('a'), say('END'), edited('b')];
+  const inTwo = (between: string) => [told('Claude', 'START', 'a.ts'), between, told('Claude', 'END', 'b.ts')].join('\n');
+  const whole = told('Claude', 'START\n\nEND', 'a.ts, b.ts');
+
+  assert.equal(await toldOf([{ ...run, parts, splits: [{ at: 2, message: 'guide' }] }, guide]), inTwo(told('CEO', 'STEER')));
+  assert.equal(await toldOf([{ ...run, parts, questionCuts: card('peer', 1) }, peer]), inTwo(told('Codex', 'REPLY')));
+  // Nothing sent comes between: a card for the user, a message the member has read, one that is only a notice.
+  const legacy = await toldOf([{ ...run, parts }]);
+  assert.equal(legacy, whole);
+  assert.equal(await toldOf([{ ...run, parts, questionCuts: card('run', 1) }]), legacy);
+  const read = { ...guide, steered: ['claude', 'gemini'] };
+  assert.equal(await toldOf([{ ...guide, id: 'old' }, { ...run, parts, splits: [{ at: 2, message: 'guide' }] }, read], 0), legacy);
+  assert.equal(await toldOf([{ ...run, parts, questionCuts: card('peer', 1) }, { ...peer, role: 'system' }]), legacy);
+  // A stretch that says nothing is left out, and does not split the run it comes between.
+  const reads = { type: 'tool', id: 'r', name: 'Read', detail: 'r.ts', status: 'ok' };
+  const quiet = { ...peer, parts: [reads, say('REPLY')], splits: [{ at: 1, message: 'guide' }] };
+  assert.equal(await toldOf([{ ...run, parts, questionCuts: card('peer', 1) }, quiet, guide]), [whole, told('CEO', 'STEER'), told('Codex', 'REPLY')].join('\n'));
+});
+
+test('P01S21C02: the stretches of a run share its limits, a plan lists its tasks once', async () => {
+  const run = { id: 'run', role: 'agent', agent: 'claude', status: 'done', createdAt: 0 };
+  const guide = (id: string) => ({ id, role: 'user', steered: ['claude'], parts: [say(id)], status: 'done', createdAt: 0 });
+  const splits = [{ at: 8, message: 'one' }, { at: 16, message: 'two' }];
+  const files = (from: number) => Array.from({ length: 7 }, (_, i) => edited('f' + (from + i)));
+  const names = (from: number, to: number) => files(from).slice(0, to).map((f) => f.detail).join(', ');
+  const long = await toldOf([{ ...run, parts: [say('x'.repeat(3000)), ...files(0), say('y'.repeat(3000)), ...files(7), say('z')], splits }, guide('one'), guide('two')]);
+  assert.equal(long, [
+    told('Claude', 'x'.repeat(3000), names(0, 7)), told('CEO', 'one'),
+    told('Claude', 'y'.repeat(998) + '\n…[truncated]', names(7, 5)), told('CEO', 'two'),
+  ].join('\n'));
+  // Cut exactly where the whole text would be: the blank line between two stretches counts.
+  const pair = (second: number) => toldOf([{ ...run, parts: [say('x'.repeat(3000)), say('y'.repeat(second))], splits: [{ at: 1, message: 'one' }] }, guide('one')]);
+  for (const [second, shown] of [[998, 'y'.repeat(998)], [999, 'y'.repeat(998) + '\n…[truncated]']] as const) {
+    assert.equal(await pair(second), [told('Claude', 'x'.repeat(3000)), told('CEO', 'one'), told('Claude', shown)].join('\n'));
+  }
+  // A file changed again later takes no second place in the list.
+  const again = await toldOf([{ ...run, parts: [...files(0), ...files(4), edited('f3'), edited('last')], splits: [{ at: 14, message: 'one' }] }, guide('one')]);
+  assert.equal(again, [told('Claude', '', files(0).concat(files(4)).map((f) => f.detail).filter((f, i, all) => all.indexOf(f) === i).join(', ')), told('CEO', 'one'), told('Claude', '', 'last.ts')].join('\n'));
+  const plan = { ...run, kind: 'plan', plan: [{ id: 'T1', agent: 'codex', title: 'Do it', status: 'done' }], splits: [{ at: 1, message: 'one' }] };
+  const tasks = '\n\nTasks:\n- T1 → Codex: Do it';
+  assert.equal(await toldOf([{ ...plan, parts: [say('Why'), say('How\n\n```team-plan\n{}\n```')] }, guide('one')]),
+    [told('Claude, team plan', 'Why'), told('CEO', 'one'), told('Claude, team plan', 'How' + tasks)].join('\n'));
+  assert.equal(await toldOf([{ ...plan, parts: [say('Why')] }, guide('one')]),
+    [told('Claude, team plan', 'Why'), told('CEO', 'one'), told('Claude, team plan', tasks)].join('\n'));
+});
+
+test('P01S21C02: a side question reads a run still going in the same order, the next member after it too', async () => {
+  const { calls, conv, send } = memberSession();
+  const job = send('@claude work');
+  calls[0].emit({ kind: 'text', delta: 'START' });
+  await send('@claude STEER', true);
+  await eventually(() => conv.messages.some((m) => m.steered), 'steer received');
+  calls[0].emit({ kind: 'text', delta: 'END', newBlock: true });
+  const side = send('@gemini aside', true);
+  await eventually(() => calls.length === 2, 'side question');
+  const live = 'Claude (still working: what it has written so far)';
+  assert.ok(calls[1].req.prompt.includes([told(live, 'START'), told('CEO', '@claude STEER'), told(live, 'END')].join('\n')));
+  calls[1].finish('ASIDE');
+  await side;
+  calls[0].finish('START\n\nEND');
+  await job;
+  const next = send('@codex next');
+  await eventually(() => calls.length === 3, 'next member');
+  assert.ok(calls[2].req.prompt.includes([told('Claude', 'START'), told('CEO', '@claude STEER'), told('Claude', 'END')].join('\n')));
+  calls[2].finish();
+  await next;
+});
+
 test('P01S20C01: core never imports or re-exports host code, including types', () => {
   // Inspect the source: bundling removes type-only references and unused exports.
   const ts: typeof import('typescript') = createRequire(__filename)('typescript');
