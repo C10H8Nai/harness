@@ -7,7 +7,7 @@ import test from 'node:test';
 import type { Prefs, ViewState } from '../core/types';
 import { deactivate } from '../extension';
 import { PREFS, startHost, until } from './session-host';
-import { fakeWebview, memento, mock } from './vscode-mock';
+import { changeSetting, fakeWebview, memento, mock } from './vscode-mock';
 
 process.env.CODEX_HOME = mkdtempSync(join(tmpdir(), 'harness-roles-host-'));
 type Web = ReturnType<typeof fakeWebview>;
@@ -45,6 +45,35 @@ test('roles (review 7): the sidebar moved to a tab keeps its roles there; the ne
   host = startHost({ globalState, workspaceState });
   try {
     assert.deepEqual((await snapshot(host.sidebar)).prefs.roles, { lead: 'codex' });
+  } finally {
+    await deactivate();
+    host.dispose();
+  }
+});
+
+test('P01S04C10: one send mode for every open chat, new tab and window, saved in the user settings', async () => {
+  let host = startHost();
+  try {
+    await snapshot(host.sidebar);
+    const tab = (await moveSidebar(host.sidebar)).webview;
+    assert.deepEqual([(await snapshot(tab)).sendMode, (await snapshot(host.sidebar)).sendMode], ['queue', 'queue']);
+    await tab.send({ type: 'sendMode', mode: 'steer' });
+    await until(() => [tab, host.sidebar].every((w) => latest(w).sendMode === 'steer') || undefined, 'both chats follow');
+    assert.equal(mock.settings['harness.sendMode'], 'steer');
+    await tab.send({ type: 'newChat' });
+    assert.equal((await snapshot(mock.panels.at(-1)!.webview)).sendMode, 'steer');
+    // Another window, or the settings editor, changes the same setting.
+    changeSetting('harness.sendMode', 'queue');
+    await until(() => [tab, host.sidebar].every((w) => latest(w).sendMode === 'queue') || undefined, 'an outside change');
+  } finally {
+    await deactivate();
+    host.dispose();
+  }
+  host = startHost({ settings: { 'harness.sendMode': 'steer' } });
+  try {
+    assert.equal((await snapshot(host.sidebar)).sendMode, 'steer', 'kept after a reload');
+    changeSetting('harness.sendMode', 'later');
+    assert.equal((await snapshot(host.sidebar)).sendMode, 'queue', 'a hand-written value Harness does not know');
   } finally {
     await deactivate();
     host.dispose();

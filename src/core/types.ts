@@ -39,6 +39,8 @@ export type Domain = (typeof DOMAINS)[number];
 
 /** What the agent may do in the workspace. */
 export type Autonomy = 'readonly' | 'auto' | 'full';
+/** What Enter does while a chat is busy (the `harness.sendMode` setting): wait in its queue, or steer the work. */
+export type SendMode = 'queue' | 'steer';
 /** How the CEO's message is handled. */
 export type Mode = 'auto' | 'team' | 'brainstorm';
 /**
@@ -660,6 +662,8 @@ export interface ViewState {
   telegram: TelegramView;
   /** Permissions for brainstorms and their discussion (the `harness.brainstorm.autonomy` setting). */
   discussionAutonomy?: Autonomy;
+  /** What Enter does in every chat (the `harness.sendMode` setting). */
+  sendMode?: SendMode;
   /** The CEO's names, colors and pictures for the agents (pictures as URIs the webview can load). */
   looks?: Looks;
   /** This panel came back after a reload, but its chat no longer exists: the draft in it was written for that chat. */

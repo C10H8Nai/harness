@@ -1,5 +1,5 @@
 import type { LookChange, LookOwner } from './core/appearance';
-import type { AgentId, Autonomy, QuestionReply, ComposerDraft, NativeCommand, PreferencePick, Prefs, TurnStop } from './core/types';
+import type { AgentId, Autonomy, QuestionReply, ComposerDraft, NativeCommand, PreferencePick, Prefs, SendMode, TurnStop } from './core/types';
 import type { StateFrame } from './viewSync';
 
 /** Webview → extension host. */
@@ -39,6 +39,8 @@ export type ToHost =
   | { type: 'unqueue'; id: string }
   /** Brainstorm mode's access picker writes the `harness.brainstorm.autonomy` setting. */
   | { type: 'discussionAutonomy'; autonomy: Autonomy }
+  /** The send menu writes the `harness.sendMode` setting: one choice for every chat. */
+  | { type: 'sendMode'; mode: SendMode }
   /** A queued message sent ahead after all (P01S04 D5): same rules as "Send ahead". */
   | { type: 'sendQueued'; id: string }
   /** A message sent ahead taken back before it is read (P01S04 D7 b): every copy of it goes, the text returns to the input. */

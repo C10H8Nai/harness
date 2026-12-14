@@ -1032,6 +1032,8 @@ export class Controller implements vscode.Disposable {
         const where = cfg.inspect('brainstorm.autonomy')?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
         return cfg.update('brainstorm.autonomy', m.autonomy, where);
       }
+      case 'sendMode':
+        return vscode.workspace.getConfiguration('harness').update('sendMode', m.mode, vscode.ConfigurationTarget.Global);
       case 'look':
         return this.setLook(m.agent, m.change);
       case 'pickAvatar':
@@ -1261,6 +1263,7 @@ export class Controller implements vscode.Disposable {
       locale: locale(),
       telegram: this.telegram.view(),
       discussionAutonomy: this.discussionAutonomy(),
+      sendMode: vscode.workspace.getConfiguration('harness').get<string>('sendMode') === 'steer' ? 'steer' : 'queue',
       ...(extraMembers().length && { extraMembers: extraMembers() }),
     };
   }
