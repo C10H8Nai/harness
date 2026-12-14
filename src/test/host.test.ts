@@ -1057,17 +1057,17 @@ test('team look: the CEO renames an agent and gives it a picture; the chat and @
   try {
     await until(() => last()?.agents.length, 'first state');
     // One change per message, back to back like a rename followed at once by a color: none undoes another.
-    webview.send({ type: 'look', agent: 'codex', change: { name: '栞' } });
-    webview.send({ type: 'look', agent: 'codex', change: { addAlias: 'Shiori' } });
+    webview.send({ type: 'look', agent: 'codex', change: { name: 'GPT' } });
+    webview.send({ type: 'look', agent: 'codex', change: { addAlias: '助手' } });
     webview.send({ type: 'look', agent: 'codex', change: { addAlias: 'Claude' } });
     webview.send({ type: 'look', agent: 'codex', change: { color: '#C586C0' } });
     let s = await until(() => (last()?.looks?.codex?.color ? last() : undefined), 'renamed');
-    assert.equal(s.agents.find((a) => a.id === 'codex')?.label, '栞');
+    assert.equal(s.agents.find((a) => a.id === 'codex')?.label, 'GPT');
     // `Claude` already calls another agent, so it isn't kept.
-    assert.deepEqual({ ...s.looks?.codex }, { name: '栞', aliases: ['Shiori'], color: '#c586c0' });
+    assert.deepEqual({ ...s.looks?.codex }, { name: 'GPT', aliases: ['助手'], color: '#c586c0' });
 
     // The picture is copied into Harness's storage: the original can go away.
-    const picture = join(vscode.mock.workspaceDir, 'shiori.png');
+    const picture = join(vscode.mock.workspaceDir, 'avatar.png');
     writeFileSync(picture, 'png');
     vscode.mock.openDialog = picture;
     webview.send({ type: 'pickAvatar', agent: 'codex' });
@@ -1076,25 +1076,25 @@ test('team look: the CEO renames an agent and gives it a picture; the chat and @
     const kept = String(s.looks?.codex?.avatar).replace(/^file:\/\//, '');
     assert.match(kept, /avatars[\\/]codex-\d+\.png$/);
     assert.ok(existsSync(kept));
-    assert.equal(s.looks?.codex?.name, '栞', 'the picture keeps the name');
+    assert.equal(s.looks?.codex?.name, 'GPT', 'the picture keeps the name');
 
     // Dropping the picture deletes Harness's copy; a reset brings back the CLI's name.
     webview.send({ type: 'resetLook', agent: 'codex', part: 'avatar' });
     s = await until(() => (last()?.looks?.codex && !last()!.looks!.codex!.avatar ? last() : undefined), 'picture dropped');
     assert.ok(!existsSync(kept));
-    assert.equal(s.looks?.codex?.name, '栞');
+    assert.equal(s.looks?.codex?.name, 'GPT');
     webview.send({ type: 'resetLook', agent: 'codex' });
     s = await until(() => (last()?.agents.find((a) => a.id === 'codex')?.label === 'Codex' ? last() : undefined), 'reset');
     assert.deepEqual({ ...s.looks?.codex }, {});
 
     // The user has a card too: a name agents can't take, and a picture of their own.
-    webview.send({ type: 'look', agent: 'user', change: { name: '萘伊', addAlias: 'Nai' } });
+    webview.send({ type: 'look', agent: 'user', change: { name: '使用者甲', addAlias: 'UserA' } });
     s = await until(() => (last()?.looks?.user?.name ? last() : undefined), 'user named');
-    assert.deepEqual({ ...s.looks?.user }, { name: '萘伊' });
+    assert.deepEqual({ ...s.looks?.user }, { name: '使用者甲' });
     webview.send({ type: 'pickAvatar', agent: 'user' });
     s = await until(() => (last()?.looks?.user?.avatar ? last() : undefined), 'user picture');
     assert.match(String(s.looks?.user?.avatar), /avatars[\\/]user-\d+\.png$/);
-    webview.send({ type: 'look', agent: 'codex', change: { name: '萘伊' } });
+    webview.send({ type: 'look', agent: 'codex', change: { name: '使用者甲' } });
     webview.send({ type: 'look', agent: 'codex', change: { color: '#e06c75' } });
     s = await until(() => (last()?.looks?.codex?.color ? last() : undefined), 'codex colored');
     assert.equal(s.looks?.codex?.name, undefined, "an agent can't take the user's name");
@@ -2160,7 +2160,7 @@ test('history search: only public sources, literal punctuation, a single count p
         parts: [text('第一段'), { type: 'tool', detail: 'privateArgs' }, text('GETVALUE() 和 a.b[0] 果汁果汁'), text('末段原文')] },
       { id: 'b', role: 'agent', incoming: [card], parts: [text('aXb0\n<!-- next: privateTrailer -->')] },
       { id: 'p', role: 'agent', kind: 'plan', parts: [text('公開計畫\n```team-plan\nprivatePlan'), text('privateRest')] },
-      { id: 'md', role: 'agent', parts: [text('已經**合進** `nai` 的 [清單](https://example.org)裡。')] },
+      { id: 'md', role: 'agent', parts: [text('已經**合進** `main` 的 [清單](https://example.org)裡。')] },
       { id: 'code', role: 'agent', parts: [text('```text\n保留 **原碼** 不合併\n```')] },
       { id: 'sys', role: 'system', parts: [text('系統公告')], attachments: ['privateBody'] },
     ],
@@ -2174,10 +2174,10 @@ test('history search: only public sources, literal punctuation, a single count p
   assert.equal(find('getvalue()')[0].match, 'GETVALUE()');
   assert.deepEqual(find('a.b[0]').map(h => h.part), [2]);
   assert.equal(find('末段原文')[0].part, 3);
-  const inline = find('合進 NAI 的')[0];
-  assert.deepEqual([inline.before, inline.match, inline.after], ['已經', '合進 nai 的', ' 清單裡。']);
-  assert.equal(find('nai 的 清單裡').length, 1);
-  assert.equal(find('**合進** `nai`').length, 1);
+  const inline = find('合進 MAIN 的')[0];
+  assert.deepEqual([inline.before, inline.match, inline.after], ['已經', '合進 main 的', ' 清單裡。']);
+  assert.equal(find('main 的 清單裡').length, 1);
+  assert.equal(find('**合進** `main`').length, 1);
   assert.equal(find('保留 原碼').length, 0);
   assert.equal(find('保留 **原碼**').length, 1);
   assert.deepEqual(find('第一段GETVALUE'), []);

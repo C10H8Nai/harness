@@ -34,30 +34,30 @@ test('looks: an address is not a call, even right after Chinese text', () => {
 test('looks: CEO is the user’s tag in the chat, no agent can take it', () => {
   assert.deepEqual(nameProblem('codex', 'CEO', {}), { kind: 'reserved', title: 'CEO' });
   assert.deepEqual(nameProblem('codex', 'ceo', {}), { kind: 'reserved', title: 'CEO' });
-  assert.deepEqual(cleanLook('codex', { name: 'CEO', aliases: ['Ceo', '栞'] }, {}), { aliases: ['栞'] });
+  assert.deepEqual(cleanLook('codex', { name: 'CEO', aliases: ['Ceo', '助手'] }, {}), { aliases: ['助手'] });
 });
 
 test('looks: the user gets a name too; agents learn it and can’t take it', () => {
-  const looks = { user: { name: '萘伊' }, codex: { name: '栞' } };
-  assert.deepEqual(nameProblem('codex', '萘伊', looks), { kind: 'yours' });
-  assert.deepEqual(nameProblem('user', '栞', looks), { kind: 'taken', by: 'codex' });
+  const looks = { user: { name: '使用者甲' }, codex: { name: '助手' } };
+  assert.deepEqual(nameProblem('codex', '使用者甲', looks), { kind: 'yours' });
+  assert.deepEqual(nameProblem('user', '助手', looks), { kind: 'taken', by: 'codex' });
   assert.deepEqual(nameProblem('user', 'claude', looks), { kind: 'taken', by: 'claude' });
-  assert.equal(nameProblem('user', 'Nai', looks), undefined);
+  assert.equal(nameProblem('user', 'UserA', looks), undefined);
   // No other names for the user, and CEO is what they are called anyway.
-  assert.deepEqual(cleanLook('user', { name: '萘伊', aliases: ['Nai'], color: '#E06C75' }, looks), { name: '萘伊', color: '#e06c75' });
+  assert.deepEqual(cleanLook('user', { name: '使用者甲', aliases: ['UserA'], color: '#E06C75' }, looks), { name: '使用者甲', color: '#e06c75' });
   assert.deepEqual(cleanLook('user', { name: 'ceo' }, looks), {});
   // Once they pick a title, CEO is no longer what they are called, and a name of ceo is theirs to keep.
   assert.deepEqual(cleanLook('user', { name: 'ceo', title: 'Editor' }, looks), { name: 'ceo', title: 'Editor' });
   setLooks(looks);
   try {
-    assert.match(teamBrief('claude', '/tmp/p'), /The user is the CEO, 萘伊:/);
-    assert.deepEqual(parseMentions('@萘伊'), { agents: [], all: false });
+    assert.match(teamBrief('claude', '/tmp/p'), /The user is the CEO, 使用者甲:/);
+    assert.deepEqual(parseMentions('@使用者甲'), { agents: [], all: false });
   } finally {
     setLooks({});
   }
   assert.match(teamBrief('claude', '/tmp/p'), /The user is the CEO:/);
   // The moderator's questions go to the user by name.
-  assert.match(prompts().synthesis('q', 'a', '萘伊'), /Questions for 萘伊/);
+  assert.match(prompts().synthesis('q', 'a', '使用者甲'), /Questions for 使用者甲/);
   assert.match(prompts().synthesis('q', 'a'), /Questions for the CEO/);
 });
 
@@ -68,8 +68,8 @@ test('looks: the user picks a title; cleared, their name stands in, then a plain
   assert.equal(t().notices.stopQueued, 'the CEO has a new message, it goes first.');
   assert.match(prompts().lead('x', 'r'), /^\[CEO\]: x\n\nThe CEO gave this/);
   const cases: [AgentLook, string, RegExp][] = [
-    [{ name: '萘伊', title: '老闆' }, '老闆', /The user is 老闆, 萘伊:/],
-    [{ name: '萘伊', title: '' }, '萘伊', /The user is 萘伊:/],
+    [{ name: '使用者甲', title: '老闆' }, '老闆', /The user is 老闆, 使用者甲:/],
+    [{ name: '使用者甲', title: '' }, '使用者甲', /The user is 使用者甲:/],
     [{ title: '' }, 'User', /The user sets tasks and makes decisions\./],
   ];
   for (const [user, tag, identity] of cases) {
@@ -84,11 +84,11 @@ test('looks: the user picks a title; cleared, their name stands in, then a plain
       setLooks({});
     }
   }
-  setLooks({ user: { name: '萘伊', title: '老闆' } });
+  setLooks({ user: { name: '使用者甲', title: '老闆' } });
   try {
-    assert.match(prompts().synthesis('q', 'a', '萘伊'), /Questions for 老闆\*\*/);
+    assert.match(prompts().synthesis('q', 'a', '使用者甲'), /Questions for 老闆\*\*/);
     assert.equal(t().notices.stopQueued, '老闆 has a new message, it goes first.');
-    assert.match(rosterLine(), /^老闆 = 萘伊; /);
+    assert.match(rosterLine(), /^老闆 = 使用者甲; /);
     assert.deepEqual(parseMentions('@老闆 請決定'), { agents: [], all: false });
     // A blocked report keeps whom it waited for; one from before titles reads as it always did.
     assert.equal(teamStatusLabel({ status: 'blocked', reason: '', who: 'Boss' }), 'Boss’s decision needed');
@@ -110,8 +110,8 @@ test('looks: the user picks a title; cleared, their name stands in, then a plain
     setLocale('zh-tw');
     assert.equal(prompts().userTag, '使用者');
     assert.match(prompts().synthesis('q', 'a'), /\*\*給使用者的問題\*\*/);
-    setLooks({ user: { name: '萘伊', title: '老闆' } });
-    assert.match(teamBrief('claude', '/tmp/p'), /使用者是老闆（萘伊）：.*\n.*老闆的訊息則是 \[老闆\]: …。/);
+    setLooks({ user: { name: '使用者甲', title: '老闆' } });
+    assert.match(teamBrief('claude', '/tmp/p'), /使用者是老闆（使用者甲）：.*\n.*老闆的訊息則是 \[老闆\]: …。/);
     assert.match(teamBrief('claude', '/tmp/p'), /先簡短向老闆確認/);
     assert.equal(t().notices.stopQueued, '老闆有新訊息，優先處理。');
     assert.equal(teamStatusLabel({ status: 'blocked', reason: '', who: 'Project Lead' }), '需要 Project Lead 決定');
@@ -123,25 +123,25 @@ test('looks: the user picks a title; cleared, their name stands in, then a plain
   }
 
   // The title can't break the tag, call someone, or be taken by an agent; CEO and User stay kept for the user.
-  const looks = { user: { name: '萘伊', title: '老闆' }, codex: { name: '栞' } };
+  const looks = { user: { name: '使用者甲', title: '老闆' }, codex: { name: '助手' } };
   assert.deepEqual(nameProblem('claude', '老闆', looks), { kind: 'reserved', title: '老闆' });
   assert.deepEqual(nameProblem('claude', 'CEO', looks), { kind: 'reserved', title: 'CEO' });
   assert.deepEqual(nameProblem('claude', 'user', looks), { kind: 'reserved', title: 'User' });
   assert.deepEqual(titleProblem('老[闆]', looks), { kind: 'titleChars' });
   assert.deepEqual(titleProblem('x'.repeat(21), looks), { kind: 'long' });
-  assert.deepEqual(titleProblem('栞', looks), { kind: 'taken', by: 'codex' });
+  assert.deepEqual(titleProblem('助手', looks), { kind: 'taken', by: 'codex' });
   assert.deepEqual(titleProblem('all', looks), { kind: 'taken', by: 'all' });
   assert.equal(titleProblem('Project Lead', looks), undefined);
   // Cleared on purpose is kept apart from never set; a title that can't be used leaves the old one.
-  assert.deepEqual(applyLookChange('user', { name: '萘伊' }, { title: '' }, looks), { name: '萘伊', title: '' });
+  assert.deepEqual(applyLookChange('user', { name: '使用者甲' }, { title: '' }, looks), { name: '使用者甲', title: '' });
   assert.deepEqual(applyLookChange('user', { title: '老闆' }, { title: 'Claude' }, looks), { title: '老闆' });
   assert.deepEqual(applyLookChange('user', { title: '老闆' }, { title: null }, looks), {});
-  assert.notEqual(rosterKey({ user: { name: '萘伊' } }), rosterKey({ user: { name: '萘伊', title: '老闆' } }));
+  assert.notEqual(rosterKey({ user: { name: '使用者甲' } }), rosterKey({ user: { name: '使用者甲', title: '老闆' } }));
   // An agent named User from before stays reachable: clearing the title or the name onto it is refused.
   const old = { user: { title: 'Editor' }, codex: { name: 'User' } };
   assert.deepEqual(titleProblem('', old), { kind: 'taken', by: 'codex' });
   assert.deepEqual(applyLookChange('user', { title: 'Editor' }, { title: '' }, old), { title: 'Editor' });
-  const named = { user: { name: '萘伊', title: '' }, codex: { name: 'User' } };
+  const named = { user: { name: '使用者甲', title: '' }, codex: { name: 'User' } };
   assert.deepEqual(applyLookChange('user', named.user, { name: null }, named), named.user);
 
   // An @ that spells out the whole title calls the user, even where an agent's name begins it.
@@ -158,26 +158,26 @@ test('looks: the user picks a title; cleared, their name stands in, then a plain
 });
 
 test('looks: the composer hint shows the names agents answer to now', () => {
-  setLooks({ claude: { aliases: ['小克'] }, codex: { name: '栞Shiori', aliases: ['栞'] } });
+  setLooks({ claude: { aliases: ['編輯'] }, codex: { name: '助手GPT', aliases: ['助手'] } });
   try {
     const labels = (['claude', 'codex', 'gemini'] as const).map((a) => mentionLabel(a));
-    assert.deepEqual(labels, ['Claude', '栞Shiori', 'Gemini']);
-    assert.equal(t().composer.autoPlaceholder(labels.map((n) => '@' + n)), 'A task for the team. @Claude, @栞Shiori, @Gemini to address one directly');
-    assert.equal(mentionLabel('claude', '小克'), '小克');
-    assert.deepEqual(parseMentions('@小克 好'), { agents: ['claude'], all: false });
-    assert.match(rosterLine(), /Claude: @Claude @小克;/);
+    assert.deepEqual(labels, ['Claude', '助手GPT', 'Gemini']);
+    assert.equal(t().composer.autoPlaceholder(labels.map((n) => '@' + n)), 'A task for the team. @Claude, @助手GPT, @Gemini to address one directly');
+    assert.equal(mentionLabel('claude', '編輯'), '編輯');
+    assert.deepEqual(parseMentions('@編輯 好'), { agents: ['claude'], all: false });
+    assert.match(rosterLine(), /Claude: @Claude @編輯;/);
   } finally {
     setLooks({});
   }
 });
 
 test('looks: one change at a time, on top of the latest look', () => {
-  const look = { name: '栞', aliases: ['Shiori'], avatar: 'codex-1.png' };
+  const look = { name: '助手', aliases: ['GPT'], avatar: 'codex-1.png' };
   // A color picked right after a rename keeps the new name: only the color travels.
   assert.deepEqual(applyLookChange('codex', look, { color: '#C586C0' }, {}), { ...look, color: '#c586c0' });
-  assert.deepEqual(applyLookChange('codex', look, { addAlias: 'Sh' }, {}).aliases, ['Shiori', 'Sh']);
-  assert.deepEqual(applyLookChange('codex', look, { removeAlias: 'Shiori' }, {}), { name: '栞', avatar: 'codex-1.png' });
-  assert.deepEqual(applyLookChange('codex', { ...look, color: '#c586c0' }, { name: null, color: null }, {}), { aliases: ['Shiori'], avatar: 'codex-1.png' });
+  assert.deepEqual(applyLookChange('codex', look, { addAlias: 'GP' }, {}).aliases, ['GPT', 'GP']);
+  assert.deepEqual(applyLookChange('codex', look, { removeAlias: 'GPT' }, {}), { name: '助手', avatar: 'codex-1.png' });
+  assert.deepEqual(applyLookChange('codex', { ...look, color: '#c586c0' }, { name: null, color: null }, {}), { aliases: ['GPT'], avatar: 'codex-1.png' });
 });
 
 test('looks: a conversation that began under the old names hears the new ones once', async () => {
@@ -216,23 +216,23 @@ test('looks: a conversation that began under the old names hears the new ones on
   const prefs = { mode: 'auto', profile: 'eco', autonomy: 'readonly', autopilot: false } as const;
   try {
     await orch.send('@codex hi', prefs);
-    setLooks({ codex: { name: '栞', aliases: ['Shiori'] } });
+    setLooks({ codex: { name: '助手', aliases: ['GPT'] } });
     await orch.send('@codex again', prefs);
     await orch.send('@codex once more', prefs);
     const [first, renamed, later] = prompts.codex ?? [];
     assert.doesNotMatch(first, /Names in this chat have changed/);
-    assert.match(renamed, /Names in this chat have changed.*栞 \(Codex\): @栞 @Shiori @codex/);
+    assert.match(renamed, /Names in this chat have changed.*助手 \(Codex\): @助手 @GPT @codex/);
     assert.doesNotMatch(later, /Names in this chat have changed/);
     // The user naming themselves is news too.
-    setLooks({ user: { name: '萘伊' }, codex: { name: '栞', aliases: ['Shiori'] } });
+    setLooks({ user: { name: '使用者甲' }, codex: { name: '助手', aliases: ['GPT'] } });
     await orch.send('@codex hello', prefs);
-    assert.match(prompts.codex!.at(-1)!, /Names in this chat have changed.*CEO = 萘伊/);
+    assert.match(prompts.codex!.at(-1)!, /Names in this chat have changed.*CEO = 使用者甲/);
     // A title alone is news too, once. From then on the chat tags the user by it; their own words stay as they are.
-    setLooks({ user: { name: '萘伊', title: '老闆' }, codex: { name: '栞', aliases: ['Shiori'] } });
+    setLooks({ user: { name: '使用者甲', title: '老闆' }, codex: { name: '助手', aliases: ['GPT'] } });
     await orch.send('@codex 請搜尋 CEO.md', prefs);
     await orch.send('@codex 謝謝', prefs);
     const [titled, after] = prompts.codex!.slice(-2);
-    assert.match(titled, /Names in this chat have changed.*老闆 = 萘伊/);
+    assert.match(titled, /Names in this chat have changed.*老闆 = 使用者甲/);
     assert.match(titled, /\[老闆\]: @codex 請搜尋 CEO\.md/);
     assert.doesNotMatch(titled.replace('CEO.md', ''), /CEO/);
     assert.doesNotMatch(after, /Names in this chat have changed/);
@@ -246,55 +246,55 @@ test('looks: a conversation that began under the old names hears the new ones on
 });
 
 test('looks: a renamed agent is called by its new names; the built-in ones keep working', () => {
-  setLooks({ codex: { name: '栞', aliases: ['Shiori'] } });
+  setLooks({ codex: { name: '助手', aliases: ['GPT'] } });
   try {
-    assert.deepEqual(parseMentions('@栞 妳覺得呢'), { agents: ['codex'], all: false });
+    assert.deepEqual(parseMentions('@助手 怎麼看'), { agents: ['codex'], all: false });
     // CJK has no spaces: the name runs into the next words, or follows them.
-    assert.deepEqual(parseMentions('@栞妳覺得呢'), { agents: ['codex'], all: false });
-    assert.deepEqual(parseMentions('麻煩@栞看一下'), { agents: ['codex'], all: false });
-    assert.deepEqual(parseMentions('@shiori, @Claude說得對嗎'), { agents: ['claude', 'codex'], all: false });
+    assert.deepEqual(parseMentions('@助手怎麼看'), { agents: ['codex'], all: false });
+    assert.deepEqual(parseMentions('麻煩@助手看一下'), { agents: ['codex'], all: false });
+    assert.deepEqual(parseMentions('@gpt, @Claude說得對嗎'), { agents: ['claude', 'codex'], all: false });
     assert.deepEqual(parseMentions('@codex'), { agents: ['codex'], all: false });
     // A Latin word that only starts with a name, and e-mail addresses, address no one.
     assert.deepEqual(parseMentions('@claudette admin@example.local'), { agents: [], all: false });
-    assert.deepEqual(handoffMentions('交給妳了，@栞。\n> @gemini 引用不算'), { agents: ['codex'], all: false });
+    assert.deepEqual(handoffMentions('交給你了，@助手。\n> @gemini 引用不算'), { agents: ['codex'], all: false });
   } finally {
     setLooks({});
   }
-  assert.deepEqual(parseMentions('@栞'), { agents: [], all: false });
+  assert.deepEqual(parseMentions('@助手'), { agents: [], all: false });
 });
 
 test('looks: names must work as @names and not call someone else', () => {
-  const looks = { codex: { name: '栞' } };
-  assert.equal(nameProblem('gemini', '小雙', looks), undefined);
+  const looks = { codex: { name: '助手' } };
+  assert.equal(nameProblem('gemini', '分析員', looks), undefined);
   assert.deepEqual(nameProblem('gemini', 'a b', looks), { kind: 'chars' });
   assert.deepEqual(nameProblem('gemini', 'x'.repeat(21), looks), { kind: 'long' });
   assert.deepEqual(nameProblem('gemini', 'Claude', looks), { kind: 'taken', by: 'claude' });
-  assert.deepEqual(nameProblem('gemini', '栞', looks), { kind: 'taken', by: 'codex' });
+  assert.deepEqual(nameProblem('gemini', '助手', looks), { kind: 'taken', by: 'codex' });
   assert.deepEqual(nameProblem('gemini', 'ALL', looks), { kind: 'taken', by: 'all' });
   // An agent's own names don't block it.
-  assert.equal(nameProblem('codex', '栞', looks), undefined);
+  assert.equal(nameProblem('codex', '助手', looks), undefined);
   assert.equal(nameProblem('codex', 'Codex', looks), undefined);
 });
 
 test('looks: what the webview sends is cleaned before it is kept', () => {
-  const others = { claude: { name: '玲奈' } };
+  const others = { claude: { name: '審查員' } };
   assert.deepEqual(
-    cleanLook('codex', { name: ' 栞 ', aliases: ['Shiori', 'shiori', '玲奈', 'two words', '栞', ' Sh '], color: '#10A37F', avatar: '../../x' }, others),
-    { name: '栞', aliases: ['Shiori', 'Sh'], color: '#10a37f' },
+    cleanLook('codex', { name: ' 助手 ', aliases: ['GPT', 'gpt', '審查員', 'two words', '助手', ' GP '], color: '#10A37F', avatar: '../../x' }, others),
+    { name: '助手', aliases: ['GPT', 'GP'], color: '#10a37f' },
   );
   assert.deepEqual(cleanLook('codex', { name: 'Codex', color: 'red' }, others), { name: 'Codex' });
 });
 
 test('looks: saving the default agent name retains it and keeps nicknames optional', () => {
-  const renamed = { name: '編修官', aliases: ['小克'] };
+  const renamed = { name: '編修官', aliases: ['編輯'] };
   const saved = applyLookChange('claude', renamed, { name: 'Claude' }, { claude: renamed });
-  assert.deepEqual(saved, { name: 'Claude', aliases: ['小克'] });
+  assert.deepEqual(saved, { name: 'Claude', aliases: ['編輯'] });
   setLooks(JSON.parse(JSON.stringify({ claude: saved, gemini: { name: 'Gemini' } })));
   try {
     assert.equal(agentName('claude'), 'Claude');
     assert.equal(mentionLabel('claude'), 'Claude');
     assert.equal(initials('gemini', 'Gm'), 'Gm');
-    assert.deepEqual(handoffMentions('@小克 幫忙'), { agents: ['claude'], all: false });
+    assert.deepEqual(handoffMentions('@編輯 幫忙'), { agents: ['claude'], all: false });
     assert.deepEqual(parseMentions('@Claude'), { agents: ['claude'], all: false });
   } finally {
     setLooks({});
@@ -302,16 +302,16 @@ test('looks: saving the default agent name retains it and keeps nicknames option
 });
 
 test('looks: the chat and the prompts use the new name, and say who is behind it', () => {
-  setLooks({ codex: { name: '栞' }, gemini: { name: 'Nova' } });
+  setLooks({ codex: { name: '助手' }, gemini: { name: 'Nova' } });
   try {
-    assert.equal(agentName('codex'), '栞');
-    assert.equal(agentTitle('codex'), '栞 (Codex)');
+    assert.equal(agentName('codex'), '助手');
+    assert.equal(agentTitle('codex'), '助手 (Codex)');
     assert.equal(agentTitle('claude'), 'Claude');
-    assert.equal(initials('codex', 'Cx'), '栞');
+    assert.equal(initials('codex', 'Cx'), '助');
     assert.equal(initials('gemini', 'Gm'), 'No');
     assert.equal(initials('claude', 'Cl'), 'Cl');
     const brief = teamBrief('codex', '/tmp/p');
-    assert.match(brief, /You are 栞 \(Codex\)/);
+    assert.match(brief, /You are 助手 \(Codex\)/);
     assert.match(brief, /Your colleagues: Claude, Nova \(Gemini\)/);
   } finally {
     setLooks({});

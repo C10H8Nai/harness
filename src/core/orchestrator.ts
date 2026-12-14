@@ -181,7 +181,7 @@ export function parseMentions(text: string, phone = false): { agents: AgentId[];
 function scanMentions(text: string): { agents: AgentId[]; all: boolean } {
   const agents = new Set<AgentId>();
   let all = false;
-  // Not after a Latin or Cyrillic letter or a digit (admin@example.local); CJK writes `請@栞` without a space.
+  // Not after a Latin or Cyrillic letter or a digit (admin@example.local); CJK writes `請@助手` without a space.
   for (const m of text.matchAll(/(?<![\p{Lu}\p{Ll}\p{Lt}\p{N}])@([\p{L}\p{N}_-]+)/gu)) {
     // A domain goes on with a dot: `客服@team.example` is an address, not a call to the team.
     if (/^\.[A-Za-z0-9]/.test(text.slice(m.index + m[0].length))) continue;

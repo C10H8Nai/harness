@@ -112,7 +112,7 @@ export function userTag(fallback: string, from: Looks = looks): string {
   return a.kind === 'default' ? USER_TAG : a.kind === 'named' ? a.text : fallback;
 }
 
-/** For prompts: `Shiori (Codex)` once renamed, so agents know who is behind a name. */
+/** For prompts: `GPT (Codex)` once renamed, so agents know who is behind a name. */
 export function agentTitle(agent: AgentId): string {
   const name = agentName(agent);
   return name === AGENT_LABELS[agent] ? name : `${name} (${AGENT_LABELS[agent]})`;
@@ -137,7 +137,7 @@ function mentionNames(from: Looks = looks): Map<string, AgentId | 'all'> {
 
 /**
  * Who `@word` reaches. CJK text has no spaces, so a name may run straight into the words after it
- * (`@栞妳覺得呢`): then the longest name the word starts with counts, if a caseless letter follows it.
+ * (`@助手怎麼看`): then the longest name the word starts with counts, if a caseless letter follows it.
  * Latin and Cyrillic words don't match a name that is only their beginning (`@claudette`).
  */
 export function mentionTarget(word: string): AgentId | 'all' | undefined {
@@ -248,7 +248,7 @@ export function rosterKey(from: Looks = looks, tag?: string): string {
   return JSON.stringify([from.user?.name ?? '', ...(title === undefined ? [] : [{ title, tag }]), ...AGENT_IDS.map((a) => [from[a]?.name ?? defaultName(a), ...(from[a]?.aliases ?? [])])]);
 }
 
-/** "CEO = 萘伊; 栞 (Codex): @栞 @Shiori @codex; Claude: @claude; …"; the user goes by `tag` (the chat's tag for them). */
+/** "CEO = 使用者甲; GPT (Codex): @GPT @助手 @codex; Claude: @claude; …"; the user goes by `tag` (the chat's tag for them). */
 export function rosterLine(tag = userTag(USER_FALLBACKS[0])): string {
   const name = userName();
   const user = [name && name !== tag ? `${tag} = ${name}` : tag];
