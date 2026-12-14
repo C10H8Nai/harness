@@ -248,7 +248,7 @@ export function rosterKey(from: Looks = looks, tag?: string): string {
   return JSON.stringify([from.user?.name ?? '', ...(title === undefined ? [] : [{ title, tag }]), ...AGENT_IDS.map((a) => [from[a]?.name ?? defaultName(a), ...(from[a]?.aliases ?? [])])]);
 }
 
-/** "CEO = 使用者甲; GPT (Codex): @GPT @助手 @codex; Claude: @claude; …"; the user goes by `tag` (the chat's tag for them). */
+/** "CEO = A; GPT (Codex): @GPT @助手 @codex; Claude: @claude; …"; the user goes by `tag` (the chat's tag for them). */
 export function rosterLine(tag = userTag(USER_FALLBACKS[0])): string {
   const name = userName();
   const user = [name && name !== tag ? `${tag} = ${name}` : tag];

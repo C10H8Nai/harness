@@ -38,26 +38,26 @@ test('looks: CEO is the user’s tag in the chat, no agent can take it', () => {
 });
 
 test('looks: the user gets a name too; agents learn it and can’t take it', () => {
-  const looks = { user: { name: '使用者甲' }, codex: { name: '助手' } };
-  assert.deepEqual(nameProblem('codex', '使用者甲', looks), { kind: 'yours' });
+  const looks = { user: { name: 'A' }, codex: { name: '助手' } };
+  assert.deepEqual(nameProblem('codex', 'A', looks), { kind: 'yours' });
   assert.deepEqual(nameProblem('user', '助手', looks), { kind: 'taken', by: 'codex' });
   assert.deepEqual(nameProblem('user', 'claude', looks), { kind: 'taken', by: 'claude' });
   assert.equal(nameProblem('user', 'UserA', looks), undefined);
   // No other names for the user, and CEO is what they are called anyway.
-  assert.deepEqual(cleanLook('user', { name: '使用者甲', aliases: ['UserA'], color: '#E06C75' }, looks), { name: '使用者甲', color: '#e06c75' });
+  assert.deepEqual(cleanLook('user', { name: 'A', aliases: ['UserA'], color: '#E06C75' }, looks), { name: 'A', color: '#e06c75' });
   assert.deepEqual(cleanLook('user', { name: 'ceo' }, looks), {});
   // Once they pick a title, CEO is no longer what they are called, and a name of ceo is theirs to keep.
   assert.deepEqual(cleanLook('user', { name: 'ceo', title: 'Editor' }, looks), { name: 'ceo', title: 'Editor' });
   setLooks(looks);
   try {
-    assert.match(teamBrief('claude', '/tmp/p'), /The user is the CEO, 使用者甲:/);
-    assert.deepEqual(parseMentions('@使用者甲'), { agents: [], all: false });
+    assert.match(teamBrief('claude', '/tmp/p'), /The user is the CEO, A:/);
+    assert.deepEqual(parseMentions('@A'), { agents: [], all: false });
   } finally {
     setLooks({});
   }
   assert.match(teamBrief('claude', '/tmp/p'), /The user is the CEO:/);
   // The moderator's questions go to the user by name.
-  assert.match(prompts().synthesis('q', 'a', '使用者甲'), /Questions for 使用者甲/);
+  assert.match(prompts().synthesis('q', 'a', 'A'), /Questions for A/);
   assert.match(prompts().synthesis('q', 'a'), /Questions for the CEO/);
 });
 
@@ -68,8 +68,8 @@ test('looks: the user picks a title; cleared, their name stands in, then a plain
   assert.equal(t().notices.stopQueued, 'the CEO has a new message, it goes first.');
   assert.match(prompts().lead('x', 'r'), /^\[CEO\]: x\n\nThe CEO gave this/);
   const cases: [AgentLook, string, RegExp][] = [
-    [{ name: '使用者甲', title: '老闆' }, '老闆', /The user is 老闆, 使用者甲:/],
-    [{ name: '使用者甲', title: '' }, '使用者甲', /The user is 使用者甲:/],
+    [{ name: 'A', title: '老闆' }, '老闆', /The user is 老闆, A:/],
+    [{ name: 'A', title: '' }, 'A', /The user is A:/],
     [{ title: '' }, 'User', /The user sets tasks and makes decisions\./],
   ];
   for (const [user, tag, identity] of cases) {
@@ -84,11 +84,11 @@ test('looks: the user picks a title; cleared, their name stands in, then a plain
       setLooks({});
     }
   }
-  setLooks({ user: { name: '使用者甲', title: '老闆' } });
+  setLooks({ user: { name: 'A', title: '老闆' } });
   try {
-    assert.match(prompts().synthesis('q', 'a', '使用者甲'), /Questions for 老闆\*\*/);
+    assert.match(prompts().synthesis('q', 'a', 'A'), /Questions for 老闆\*\*/);
     assert.equal(t().notices.stopQueued, '老闆 has a new message, it goes first.');
-    assert.match(rosterLine(), /^老闆 = 使用者甲; /);
+    assert.match(rosterLine(), /^老闆 = A; /);
     assert.deepEqual(parseMentions('@老闆 請決定'), { agents: [], all: false });
     // A blocked report keeps whom it waited for; one from before titles reads as it always did.
     assert.equal(teamStatusLabel({ status: 'blocked', reason: '', who: 'Boss' }), 'Boss’s decision needed');
@@ -110,8 +110,8 @@ test('looks: the user picks a title; cleared, their name stands in, then a plain
     setLocale('zh-tw');
     assert.equal(prompts().userTag, '使用者');
     assert.match(prompts().synthesis('q', 'a'), /\*\*給使用者的問題\*\*/);
-    setLooks({ user: { name: '使用者甲', title: '老闆' } });
-    assert.match(teamBrief('claude', '/tmp/p'), /使用者是老闆（使用者甲）：.*\n.*老闆的訊息則是 \[老闆\]: …。/);
+    setLooks({ user: { name: 'A', title: '老闆' } });
+    assert.match(teamBrief('claude', '/tmp/p'), /使用者是老闆（A）：.*\n.*老闆的訊息則是 \[老闆\]: …。/);
     assert.match(teamBrief('claude', '/tmp/p'), /先簡短向老闆確認/);
     assert.equal(t().notices.stopQueued, '老闆有新訊息，優先處理。');
     assert.equal(teamStatusLabel({ status: 'blocked', reason: '', who: 'Project Lead' }), '需要 Project Lead 決定');
@@ -123,7 +123,7 @@ test('looks: the user picks a title; cleared, their name stands in, then a plain
   }
 
   // The title can't break the tag, call someone, or be taken by an agent; CEO and User stay kept for the user.
-  const looks = { user: { name: '使用者甲', title: '老闆' }, codex: { name: '助手' } };
+  const looks = { user: { name: 'A', title: '老闆' }, codex: { name: '助手' } };
   assert.deepEqual(nameProblem('claude', '老闆', looks), { kind: 'reserved', title: '老闆' });
   assert.deepEqual(nameProblem('claude', 'CEO', looks), { kind: 'reserved', title: 'CEO' });
   assert.deepEqual(nameProblem('claude', 'user', looks), { kind: 'reserved', title: 'User' });
@@ -133,15 +133,15 @@ test('looks: the user picks a title; cleared, their name stands in, then a plain
   assert.deepEqual(titleProblem('all', looks), { kind: 'taken', by: 'all' });
   assert.equal(titleProblem('Project Lead', looks), undefined);
   // Cleared on purpose is kept apart from never set; a title that can't be used leaves the old one.
-  assert.deepEqual(applyLookChange('user', { name: '使用者甲' }, { title: '' }, looks), { name: '使用者甲', title: '' });
+  assert.deepEqual(applyLookChange('user', { name: 'A' }, { title: '' }, looks), { name: 'A', title: '' });
   assert.deepEqual(applyLookChange('user', { title: '老闆' }, { title: 'Claude' }, looks), { title: '老闆' });
   assert.deepEqual(applyLookChange('user', { title: '老闆' }, { title: null }, looks), {});
-  assert.notEqual(rosterKey({ user: { name: '使用者甲' } }), rosterKey({ user: { name: '使用者甲', title: '老闆' } }));
+  assert.notEqual(rosterKey({ user: { name: 'A' } }), rosterKey({ user: { name: 'A', title: '老闆' } }));
   // An agent named User from before stays reachable: clearing the title or the name onto it is refused.
   const old = { user: { title: 'Editor' }, codex: { name: 'User' } };
   assert.deepEqual(titleProblem('', old), { kind: 'taken', by: 'codex' });
   assert.deepEqual(applyLookChange('user', { title: 'Editor' }, { title: '' }, old), { title: 'Editor' });
-  const named = { user: { name: '使用者甲', title: '' }, codex: { name: 'User' } };
+  const named = { user: { name: 'A', title: '' }, codex: { name: 'User' } };
   assert.deepEqual(applyLookChange('user', named.user, { name: null }, named), named.user);
 
   // An @ that spells out the whole title calls the user, even where an agent's name begins it.
@@ -224,15 +224,15 @@ test('looks: a conversation that began under the old names hears the new ones on
     assert.match(renamed, /Names in this chat have changed.*助手 \(Codex\): @助手 @GPT @codex/);
     assert.doesNotMatch(later, /Names in this chat have changed/);
     // The user naming themselves is news too.
-    setLooks({ user: { name: '使用者甲' }, codex: { name: '助手', aliases: ['GPT'] } });
+    setLooks({ user: { name: 'A' }, codex: { name: '助手', aliases: ['GPT'] } });
     await orch.send('@codex hello', prefs);
-    assert.match(prompts.codex!.at(-1)!, /Names in this chat have changed.*CEO = 使用者甲/);
+    assert.match(prompts.codex!.at(-1)!, /Names in this chat have changed.*CEO = A/);
     // A title alone is news too, once. From then on the chat tags the user by it; their own words stay as they are.
-    setLooks({ user: { name: '使用者甲', title: '老闆' }, codex: { name: '助手', aliases: ['GPT'] } });
+    setLooks({ user: { name: 'A', title: '老闆' }, codex: { name: '助手', aliases: ['GPT'] } });
     await orch.send('@codex 請搜尋 CEO.md', prefs);
     await orch.send('@codex 謝謝', prefs);
     const [titled, after] = prompts.codex!.slice(-2);
-    assert.match(titled, /Names in this chat have changed.*老闆 = 使用者甲/);
+    assert.match(titled, /Names in this chat have changed.*老闆 = A/);
     assert.match(titled, /\[老闆\]: @codex 請搜尋 CEO\.md/);
     assert.doesNotMatch(titled.replace('CEO.md', ''), /CEO/);
     assert.doesNotMatch(after, /Names in this chat have changed/);
