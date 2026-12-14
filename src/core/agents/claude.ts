@@ -6,7 +6,6 @@ import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, BackgroundTask
 import { type Logger, nullLogger, resolveBinary, runJsonl, runText, type StdinPipe, truncate, tryParseJson } from '../proc';
 import { acceptsQuestions } from '../questions';
 import { ClaudeQuestions } from './claudeQuestions';
-import { memberInstructions } from './memberTools';
 import { localTime } from '../quota';
 
 const READONLY_COMMANDS = ['git status', 'git diff', 'git log', 'git show', 'git branch', 'ls', 'find', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'tree', 'pwd'];
@@ -35,6 +34,7 @@ export class ClaudeAdapter implements AgentAdapter {
   ) {}
 
   readonly memberQuestions = true;
+  readonly standing = {};
   userQuestions() { return 'interactive' as const; }
 
   async detect(): Promise<AgentStatus> {
@@ -56,7 +56,8 @@ export class ClaudeAdapter implements AgentAdapter {
     const effort = req.effort && fitEffort(req.effort, req.model ? this.efforts[req.model] : undefined);
     if (effort) args.push('--effort', effort);
     if (req.sessionId) args.push('--resume', req.sessionId);
-    else if (req.systemPrompt) args.push('--append-system-prompt', req.systemPrompt);
+    // A session keeps the text it started with, and takes this one when it is compacted: also midway through a run.
+    if (req.systemPrompt) args.push('--append-system-prompt', req.systemPrompt);
     if (req.jsonSchema) args.push('--json-schema', JSON.stringify(req.jsonSchema));
 
     // Print mode leaves Claude in Chrome off even when it is enabled by default for interactive sessions.
@@ -87,7 +88,6 @@ export class ClaudeAdapter implements AgentAdapter {
       if (req.answering) return { ok: false, text: '', sessionId: req.sessionId, error: t().question.unsupported, sessionLost: false };
     }
     questions?.configure(args, req.autonomy === 'readonly');
-    const input = questions && req.memberTool ? prompt + '\n\n[Harness] ' + memberInstructions : prompt;
     // Created below; read only once events arrive. A tool that ends in error after an interrupt was stopped, not failed.
     const state: StreamState = new StreamState(req.cwd, onEvent, (): boolean => !!inbox?.interrupted, questions);
     const inbox = req.inbox && new Inbox(req.inbox, { background: () => state.backgroundRunning, inTurn: () => state.inTurn });
@@ -96,7 +96,7 @@ export class ClaudeAdapter implements AgentAdapter {
       path,
       args,
       {
-        cwd: req.cwd, stdin: inbox ? userLine(input) : prompt, signal, log: this.log,
+        cwd: req.cwd, stdin: inbox ? userLine(prompt) : prompt, signal, log: this.log,
         onStdin: inbox ? (pipe) => { inbox.open(pipe); questions?.open(pipe); } : undefined,
       },
       (line) => {
@@ -203,11 +203,12 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   /** `/compact` on the session; done when the CLI reports the result of the compaction. */
-  async compact(req: { sessionId: string; cwd: string; model?: string; instructions?: string }, signal: AbortSignal): Promise<CompactOutcome> {
+  async compact(req: { sessionId: string; cwd: string; model?: string; instructions?: string; systemPrompt?: string }, signal: AbortSignal): Promise<CompactOutcome> {
     const path = (await resolveBinary(this.binary())) ?? this.binary();
     // No tools run while compacting; "dontAsk" keeps it that way whatever the user's defaults say.
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--resume', req.sessionId, '--permission-mode', 'dontAsk'];
     if (req.model) args.push('--model', req.model);
+    if (req.systemPrompt) args.push('--append-system-prompt', req.systemPrompt);
     const seen: { result?: string; before?: number; after?: number; final?: any } = {};
     // The CLI lists "/compact <optional custom summarization instructions>": they go along as typed.
     const stdin = `/compact${req.instructions ? ' ' + req.instructions : ''}`;

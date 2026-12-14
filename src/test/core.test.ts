@@ -216,7 +216,7 @@ process.stdin.on('end', () => {
   chmodSync(bin, 0o755);
   if (process.platform === 'win32') writeFileSync(`${bin}.cmd`, '@node "%~dp0cli" %*\r\n');
   const member: OpenCodeMember = { path: bin, home };
-  const oc = new OpenCodeAdapter('qwen', () => member);
+  const oc = new OpenCodeAdapter('qwen', () => member, undefined, join(dir, 'rules'));
   const mode = (m: string) => writeFileSync(join(dir, 'mode'), m);
   const go = async (req: Partial<RunRequest>) => {
     writeFileSync(join(dir, 'calls.jsonl'), '');
@@ -250,7 +250,9 @@ process.stdin.on('end', () => {
   assert.deepEqual(r.steps, ['debug agents', 'run --format', 'session export', 'debug config']);
   let run = r.calls[1];
   assert.deepEqual(run.args, ['run', '--format', 'json', '--standalone']);
-  assert.equal(run.stdin, 'BRIEF\n\n---\n\ndo it', 'a new session gets the brief first');
+  assert.equal(run.stdin, 'do it', 'the brief stays out of the chat (P01S22)');
+  const brief = rules(run).instructions;
+  assert.match(readFileSync(brief[0], 'utf8'), /^BRIEF\n\n\[Harness\] .*_ask_member and h\w+_reply_member\.$/);
   assert.equal(run.env.OPENCODE_DISABLE_PROJECT_CONFIG, '1');
   assert.equal(run.env.OPENCODE_CONFIG_DIR, home);
   for (const a of agents) assert.deepEqual(rules(run).agents[a.id].permissions, rules(run).permissions, `${a.id} gets the rules too`);
@@ -275,7 +277,8 @@ process.stdin.on('end', () => {
   assert.equal(r.out.context?.limit, 65536, 'the pinned instance wins, including a variant');
   run = r.calls[2];
   assert.deepEqual(run.args.slice(4), ['--agent', 'maid', '--model', 'lmstudio/qwen#high', '--session', 'ses_1']);
-  assert.equal(run.stdin, 'do it', 'a resumed session has the brief already');
+  assert.equal(run.stdin, 'do it');
+  assert.deepEqual(rules(run).instructions, brief, 'every run reads the same file');
   list = lines(run);
   assert.deepEqual(list.filter((l) => l.startsWith('allow ') && !l.includes('external_directory')), ['allow read *', 'allow glob *', 'allow grep *']);
 
@@ -323,7 +326,11 @@ process.stdin.on('end', () => {
   mode('tool');
   const unreadable = [' ', 7] as string[];
   for (const autonomy of ['readonly', 'auto', 'full'] as const) {
-    const rulesOf = async (shared: boolean) => lines((await go({ autonomy, shared: () => shared })).calls[1]);
+    const rulesOf = async (shared: boolean) => {
+      const call = (await go({ autonomy, shared: () => shared, systemPrompt: 'BRIEF' })).calls[1];
+      assert.deepEqual(rules(call).instructions, brief, 'the standing rules go along either way (P01S22)');
+      return lines(call);
+    };
     member.privateFiles = undefined;
     const plain = await rulesOf(true);
     member.privateFiles = ['persona/USER.md', ...unreadable];
@@ -921,6 +928,8 @@ type CodexStep =
 function fakeCodex(o: {
   scripts: Record<string, CodexStep[]>;
   threads?: Record<string, [number, number, number]>;
+  /** The user's own `developer_instructions`. */
+  own?: string;
   refuse?: Record<string, string>;
   delay?: Record<string, number>;
   steer?: 'late' | 'wrongTurn' | 'wrongId' | 'silent' | 'drop' | 'noEcho' | 'echoFirst' | 'waitStop' | { error: string };
@@ -1089,6 +1098,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     });
     return;
   }
+  if (m.method === 'config/read' && o.own) return out({ id: m.id, result: { config: { developer_instructions: o.own } } });
   if (m.method === 'turn/interrupt') { interrupted.add(p.turnId); wake(); return out({ id: m.id, result: {} }); }
   if (m.id !== undefined) out({ id: m.id, error: { code: -32601, message: 'unknown' } });
 }).on('close', () => process.exit(0));
@@ -1342,6 +1352,7 @@ test('codex app server: a turn streams text and tools; each turn sets its permis
     },
     // A thread an older Harness made with `codex exec`; resuming reports its running totals first.
     threads: { 'EXEC-OLD': [1000, 1000, 5] },
+    own: 'OWN',
   });
   const codex = new CodexAdapter(() => fake.bin);
   const cwd = mkdtempSync(join(tmpdir(), 'harness-ws-'));
@@ -1360,7 +1371,8 @@ test('codex app server: a turn streams text and tools; each turn sets its permis
   let turn = find('turn/start');
   assert.deepEqual(turn.sandboxPolicy, { type: 'workspaceWrite', writableRoots: [], networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false });
   assert.deepEqual([turn.approvalPolicy, turn.model, turn.effort, turn.cwd], ['never', 'gpt-x', 'low', cwd]);
-  assert.match(turn.input[0].text, /^BRIEF\n\n---\n\nfirst$/);
+  assert.equal(turn.input[0].text, 'first');
+  assert.equal(find('thread/start').developerInstructions, 'OWN\n\nBRIEF', 'apart from the chat, next to the user\'s own (P01S22)');
 
   const mark = fake.log().length;
   const again = await codex.run({ prompt: 'again', cwd, autonomy: 'readonly', sessionId: 'EXEC-OLD', systemPrompt: 'BRIEF' }, () => {}, signal);
@@ -1371,7 +1383,8 @@ test('codex app server: a turn streams text and tools; each turn sets its permis
   assert.deepEqual([find('thread/resume', mark).threadId, find('thread/resume', mark).sandbox, find('thread/resume', mark).approvalPolicy], ['EXEC-OLD', 'read-only', 'never']);
   turn = find('turn/start', mark);
   assert.deepEqual(turn.sandboxPolicy, { type: 'readOnly', networkAccess: false });
-  assert.equal(turn.input[0].text, 'again', 'a resumed thread has the brief already');
+  assert.equal(turn.input[0].text, 'again');
+  assert.equal(find('thread/resume', mark).developerInstructions, 'OWN\n\nBRIEF', 'for the next compaction');
 
   const json = await codex.run({ prompt: 'json', cwd, autonomy: 'full', sessionId: 'EXEC-OLD', jsonSchema: { type: 'object' } }, () => {}, signal);
   assert.deepEqual(json.structured, { ok: true });
@@ -1380,6 +1393,11 @@ test('codex app server: a turn streams text and tools; each turn sets its permis
   const pids = fake.log().flatMap((m) => (m.pid ? [m.pid] : []));
   assert.equal(pids.length, 3, 'one server per run when runs take turns');
   await eventually(() => !pids.some(running), 'no app server is left running');
+
+  // A stop that lands between the two calls of a compaction leaves the thread as it is.
+  const logged = fake.log().length;
+  assert.equal((await codex.compact({ sessionId: 'EXEC-OLD', cwd, systemPrompt: 'BRIEF' }, AbortSignal.abort())).ok, false);
+  assert.equal(fake.log().length, logged);
 });
 
 test('codex app server: two tabs share one server; stopping A interrupts only its turn and B finishes', async () => {
@@ -2769,7 +2787,7 @@ test('P01S15C04: an OpenCode teammate can be woken or reached on its existing wo
     }
     const request = ask(0, 'maid');
     assert.deepEqual(calls.map((call) => call.agent), ['claude', 'maid']);
-    assert.match(calls[0].req.prompt, /maid \(Maid\)/);
+    assert.match(calls[0].req.systemPrompt!, /maid \(Maid\)/);
     const maid = calls[1];
     assert.equal(maid.req.sessionId, 'maid-old');
     assert.equal(maid.req.autonomy, 'readonly');
@@ -3922,7 +3940,8 @@ test('P01S15C02: answer B before A on the same server, with matching MCP ids and
   }
   const notices = log.filter((m) => m.advertised).map((m) => m.advertised);
   assert.equal(notices.length, 2);
-  for (const hint of [...notices, ...turns.map((m) => m.params.input[0].text)]) {
+  assert.deepEqual(turns.map((m) => m.params.input[0].text).sort(), ['A', 'B']);
+  for (const hint of [...notices, codex.standing.tools]) {
     assert.match(hint, /ask_user.*not request_user_input_async/);
     assert.match(hint, /wait on the same cell until/);
   }
@@ -4020,8 +4039,7 @@ test('P01S15C02: reject secret and misdirected requests, keep plain text and one
   assert.ok(calls[0].params.config);
   assert.deepEqual(calls.slice(1).map((r) => r.params.config), [undefined, undefined, undefined]);
   const inputs = fake.log().filter((r) => r.method === 'turn/start').map((m) => m.params.input[0].text);
-  assert.match(inputs[0], /ask_user/);
-  assert.deepEqual(inputs.slice(1), ['simple', 'simple', 'simple']);
+  assert.deepEqual(inputs, ['simple', 'simple', 'simple', 'simple']);
   for (const bad of ['thread', 'turn', 'call']) assert.equal((await run(bad)).ok, true);
   for (const prompt of ['invalid', 'gone']) {
     assert.equal((await run(prompt)).ok, prompt === 'invalid');
@@ -4534,7 +4552,7 @@ test('P01S20C02: what a member can ask comes from its adapter and the work, neve
   bare.adapters.codex = { id: 'codex', detect: bare.adapters.codex.detect, run: bare.adapters.codex.run };
   declare(bare, 'maid', 'claude');
   const run = bare.send('@claude work');
-  assert.match(bare.calls[0].req.prompt, /Teammate IDs for ask_member: maid \(Maid\)$/, 'only those who can answer are listed');
+  assert.match(bare.calls[0].req.systemPrompt!, /Teammate IDs for ask_member: maid \(Maid\)$/, 'only those who can answer are listed');
   assert.equal(bare.ask(0, 'codex').log[0].reason, 'unsupported');
   assert.equal(bare.calls.length, 1);
   bare.ask(0, 'maid');
@@ -4548,8 +4566,9 @@ test('P01S20C02: what a member can ask comes from its adapter and the work, neve
     const s = memberSession('readonly', true);
     change(s);
     const work = s.send('@claude work');
-    assert.equal(s.calls[0].req.prompt.includes('Teammate IDs for ask_member: codex (' + AGENT_LABELS.codex + '), maid (Maid)'), listed);
-    assert.equal(s.calls[0].req.prompt.includes('Teammate IDs'), listed);
+    const { systemPrompt } = s.calls[0].req;
+    assert.equal(systemPrompt!.includes('Teammate IDs for ask_member: codex (' + AGENT_LABELS.codex + '), maid (Maid)'), listed);
+    assert.equal(systemPrompt!.includes('Teammate IDs'), listed);
     await done(s, work);
   }
   // One member on two pages: the setting counts from the next run, and running work keeps what it started with.
@@ -4746,7 +4765,7 @@ test('P01S15C03: Codex checks the MCP method, arguments and receipt on the resum
   assert.deepEqual(invoked, ['ask_member', 'reply_member']);
   assert.deepEqual(received, [true, false]);
   assert.deepEqual(log.filter((m) => m.allowed).map((m) => m.allowed), [['ask_user', 'ask_member', 'reply_member'], ['ask_user']]);
-  assert.deepEqual(log.filter((m) => m.turn).map((m) => m.text.includes('reply_member')), [true, false]);
+  assert.deepEqual(log.filter((m) => m.turn).map((m) => m.text), ['pair', 'solo']);
   assert.deepEqual(log.filter((m) => m.received).map((m) => !!m.reply.result.isError), [false, false, true, true]);
   ctx.mock.method(CodexQuestions.prototype, 'config', async () => { throw new Error('unavailable'); });
   const inbox: RunInbox = {};
@@ -4756,6 +4775,65 @@ test('P01S15C03: Codex checks the MCP method, arguments and receipt on the resum
   assert.equal(await inbox.memberReady, false);
   assert.equal(fake.log().filter((m) => m.turn).length, 2);
 
+});
+
+test('P01S22C01: standing rules stay out of the chat; a session under way only hears what changed', async (ctx) => {
+  registerMembers([{ id: 'maid', label: 'Maid' }], mentionTaken);
+  ctx.after(() => registerMembers([]));
+  const s = memberSession('readonly', true);
+  Object.assign(s.adapters.claude, { standing: {}, listCommands: async () => [] });
+  Object.assign(s.adapters.maid, { standing: { live: true } });
+  const turn = async (text: string, error?: string) => {
+    const run = s.send(text);
+    const { req, finish } = s.calls.at(-1)!;
+    finish('', error);
+    await run;
+    return req;
+  };
+  const hint = prompts().suggestionHint;
+  const rules = [hint, 'Use ask_member only for facts', 'Teammate IDs for ask_member: codex'];
+  const told = (text = '') => rules.map((r) => text.split(r).length - 1);
+
+  const first = await turn('@claude one');
+  assert.deepEqual(told(first.systemPrompt), [1, 1, 1]);
+  assert.deepEqual(told(first.prompt), [0, 0, 0]);
+  const again = await turn('@claude two');
+  assert.equal(again.systemPrompt, first.systemPrompt, 'given again, for the next compaction');
+  assert.deepEqual(told(again.prompt), [0, 0, 0]);
+  // This session keeps the list it started with: a member who joins is told once.
+  s.off.add('maid');
+  assert.match((await turn('@claude three')).prompt, /Teammate IDs for ask_member: codex \([^,\n]+\)\n/, 'nor can it ask one who left');
+  assert.deepEqual(told((await turn('@claude three again')).prompt), [0, 0, 0]);
+  s.off.delete('maid');
+  assert.deepEqual(told((await turn('@claude four')).prompt), [0, 0, 1]);
+  assert.deepEqual(told((await turn('@claude five')).prompt), [0, 0, 0]);
+
+  // A session from an older version may have lost the rules in a compaction. A command in between doesn't count as
+  // telling, nor does a run that failed before its turn.
+  delete s.conv.sessions.claude!.teammates;
+  s.conv.sessions.claude!.names = 'before a rename';
+  const calls = s.calls.length;
+  const command = s.session.orch.nativeCommand('/x', 'claude', 'x', '', async () => ({ command: { name: 'x', kind: 'prompt' } as NativeCommand }), s.session.prefs);
+  await eventually(() => s.calls.length > calls, 'command');
+  s.calls.at(-1)!.finish();
+  await command;
+  const renamed = prompts().namesChanged('').slice(0, 20);
+  for (const error of ['database is locked', undefined]) {
+    const six = await turn('@claude six', error);
+    assert.deepEqual([...told(six.prompt), six.prompt.includes(renamed)], [1, 1, 1, true]);
+  }
+  const seven = await turn('@claude seven');
+  assert.deepEqual([...told(seven.prompt), seven.prompt.includes(renamed)], [0, 0, 0, false]);
+
+  // OpenCode passes a changed text on by itself.
+  await turn('@maid one');
+  s.off.add('codex');
+  const maid = await turn('@maid two');
+  assert.ok(maid.sessionId && !maid.systemPrompt!.includes('codex ('));
+  assert.ok(!maid.prompt.includes('Teammate IDs') && !maid.prompt.includes(hint));
+  // A CLI with nowhere to keep them is reminded every turn, as before.
+  await turn('@gemini one');
+  assert.ok((await turn('@gemini two')).prompt.includes(hint));
 });
 
 test('P01S15C05: only an opted-in, complete, successful text turn can create a card', async (ctx) => {
@@ -4873,7 +4951,7 @@ test('P01S15C05: answer or cancel precedes the queue, exact session receipt, sto
     assert.equal(second.agent, 'maid');
     assert.equal(second.req.sessionId, 'origin');
     assert.equal(second.req.autonomy, 'readonly');
-    assert.equal(second.req.systemPrompt, undefined);
+    assert.equal(second.req.systemPrompt, calls[0].req.systemPrompt);
     const data = JSON.parse(second.req.prompt);
     assert.equal(data.request, request);
     assert.deepEqual(data.answer, mode === 'cancel' ? null : [value]);

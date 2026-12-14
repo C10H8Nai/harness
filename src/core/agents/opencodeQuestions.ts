@@ -110,6 +110,12 @@ export function openCodeForm(form: any, session: string, message: any) {
 
 type Call = { name: 'ask_member' | 'reply_member'; args: unknown; result(value: object): boolean };
 
+/** Tool names form part of the model's cached prefix: the same in every run of a folder. Only the private endpoint changes. */
+export function memberToolNames(scope: string): { server: string; tools: string[] } {
+  const server = 'h' + createHash('sha256').update(scope).digest('hex').slice(0, 16);
+  return { server, tools: memberTools.map((tool) => server + '_' + tool.name) };
+}
+
 /** One loopback MCP endpoint per run. A call also needs a matching live session tool invocation. */
 export class OpenCodeMembers {
   readonly name: string;
@@ -125,9 +131,7 @@ export class OpenCodeMembers {
   private readonly seen = new Set<string>();
 
   constructor(private readonly tool: MemberTool, scope = 'default') {
-    // Tool names form part of the model's cached prefix. Only the private endpoint changes per run.
-    this.name = 'h' + createHash('sha256').update(scope).digest('hex').slice(0, 16);
-    this.names = memberTools.map((tool) => this.name + '_' + tool.name);
+    ({ server: this.name, tools: this.names } = memberToolNames(scope));
   }
 
   async listen(): Promise<object> {

@@ -165,7 +165,7 @@ export interface RunRequest {
   sessionTitle?: string;
   /** Resume this agent-native session/thread. */
   sessionId?: string;
-  /** Extra system instructions (only applied when a new session starts). */
+  /** Standing instructions, given on every run. Without `AgentAdapter.standing` only a new session takes them. */
   systemPrompt?: string;
   /** Ask for structured output matching this JSON schema. */
   jsonSchema?: object;
@@ -333,6 +333,12 @@ export interface AgentAdapter {
    * resume exactly, disable native forms, and emit session after the prompt is accepted.
    */
   userQuestions?(autonomy: Autonomy): 'interactive' | 'text' | undefined;
+  /**
+   * The CLI keeps `systemPrompt` apart from the chat, so it doesn't pile up there and outlives a compaction (P01S22).
+   * `live`: a session under way also takes a changed text; otherwise it keeps the one it has until it is compacted.
+   * `tools`: what the member needs to know about its own tools.
+   */
+  readonly standing?: { live?: boolean; tools?: string };
   /** Can ask teammates and answer them during a run. Apart from `userQuestions`: a CLI may only reach the user. */
   readonly memberQuestions?: boolean;
   /** Picks the model and effort together, for a CLI whose models need more than the usual order (`usualModel`). */
@@ -350,7 +356,7 @@ export interface AgentAdapter {
   /** The CLI's own commands and skills for this folder, read without a model call. */
   listCommands?(cwd: string): Promise<NativeCommand[]>;
   /** Compacts a native session and resolves once the CLI confirms it, or says it failed. */
-  compact?(req: { sessionId: string; cwd: string; model?: string; instructions?: string }, signal: AbortSignal): Promise<CompactOutcome>;
+  compact?(req: { sessionId: string; cwd: string; model?: string; instructions?: string; systemPrompt?: string }, signal: AbortSignal): Promise<CompactOutcome>;
   /** Ends any process the adapter keeps between runs (the extension is going away). */
   dispose?(): void;
 }
@@ -548,6 +554,8 @@ export interface AgentSession {
   seenSteers?: number[];
   /** The agents' names this session last heard of (`rosterKey`); a rename is announced on its next turn. */
   names?: string;
+  /** The teammates this session can ask, as last told. Absent in sessions from before P01S22: they hear all the rules once. */
+  teammates?: string;
   /** After this session's latest run; a new session starts without one. */
   context?: ContextUsage;
 }

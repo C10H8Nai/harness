@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { t } from '../../i18n';
 import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, CompactOutcome, ContextUsage, LimitWindow, NativeCommand, RunOutcome, RunRequest } from '../types';
 import { type Logger, nullLogger, resolveBinary, runJsonl, runText, tryParseJson } from '../proc';
-import { CodexServer, runCodexTurn } from './codexServer';
+import { askUserInstructions } from './codexQuestions';
+import { CodexServer, OWN_UNREAD, runCodexTurn, withOwnInstructions } from './codexServer';
 
 /** Drives the official `codex` binary: turns on `codex app-server`, which a run can reach while Codex works. */
 export class CodexAdapter implements AgentAdapter {
@@ -19,6 +20,7 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   readonly memberQuestions = true;
+  readonly standing = { tools: askUserInstructions };
   userQuestions() { return 'interactive' as const; }
 
   async detect(): Promise<AgentStatus> {
@@ -34,10 +36,8 @@ export class CodexAdapter implements AgentAdapter {
 
   async run(req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
     const autonomy = req.noTools ? 'readonly' : req.autonomy;
-    // Codex has no "append system prompt" flag: new threads get the brief inline. A skill is called by its `$name`,
-    // which Codex picks up anywhere in the prompt; a "/command" would be plain text to it.
-    const task = req.native ? `$${req.native.name}${req.native.args ? ' ' + req.native.args : ''}` : req.prompt;
-    const prompt = !req.sessionId && req.systemPrompt ? `${req.systemPrompt}\n\n---\n\n${task}` : task;
+    // A skill is called by its `$name`, which Codex picks up anywhere in the prompt; a "/command" would be plain text to it.
+    const prompt = req.native ? `$${req.native.name}${req.native.args ? ' ' + req.native.args : ''}` : req.prompt;
     const out = await runCodexTurn(this.server, req, autonomy, prompt, onEvent, signal);
     if (out.sessionId && !req.ephemeral) {
       const limits = await readCodexLimits(out.sessionId).catch(() => undefined);
@@ -82,10 +82,18 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   /** `thread/compact/start` on the app server; done when the compaction item and its turn complete. */
-  async compact(req: { sessionId: string; cwd: string }, signal: AbortSignal): Promise<CompactOutcome> {
+  async compact(req: { sessionId: string; cwd: string; systemPrompt?: string }, signal: AbortSignal): Promise<CompactOutcome> {
     const path = (await resolveBinary(this.binary())) ?? this.binary();
+    // The compacted thread keeps the instructions given here, and no later run can add them.
+    let own: any;
+    await appServer(path, req.cwd, [{ id: 2, method: 'config/read', params: { cwd: req.cwd } }], 30_000, signal, (m) => {
+      if (m?.id !== 2) return false;
+      own = m.result;
+      return true;
+    });
+    if (!own && !signal.aborted) this.server.log.error(OWN_UNREAD);
     const requests = [
-      { id: 2, method: 'thread/resume', params: { threadId: req.sessionId } },
+      { id: 2, method: 'thread/resume', params: { threadId: req.sessionId, ...withOwnInstructions(own, req.systemPrompt) } },
       { id: 3, method: 'thread/compact/start', params: { threadId: req.sessionId } },
     ];
     const seen: { compacted?: boolean; error?: string } = {};
@@ -139,6 +147,7 @@ export function readCodexCompaction(m: any, threadId: string, seen: { compacted?
  * signal aborts. Resolves true when `done` ended it.
  */
 async function appServer(path: string, cwd: string, requests: object[], ms: number, signal: AbortSignal | undefined, done: (m: any) => boolean): Promise<boolean> {
+  if (signal?.aborted) return false;
   const all = [{ id: 1, method: 'initialize', params: { clientInfo: { name: 'harness', version: '0.1.0' } } }, { method: 'initialized' }, ...requests];
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), ms);

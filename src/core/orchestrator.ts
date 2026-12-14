@@ -7,6 +7,7 @@ import { messageRows } from './messageOrder';
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
 import { isBuiltIn, manualMembers } from './roster';
 import { prompts } from './prompts';
+import { memberInstructions } from './agents/memberTools';
 import { runLocalQuestion } from './localQuestions';
 import { MemberQuestions } from './memberQuestions';
 import type { Logger } from './proc';
@@ -288,6 +289,24 @@ export class Orchestrator {
   // Asking a teammate and being asked or woken by one go by the same declaration.
   private canAskMembers(agent: AgentId): boolean {
     return !!this.deps.adapters[agent]?.memberQuestions;
+  }
+
+  /**
+   * The teammates `agent` can ask. The tool's own text only names built-in agents: any member the user added needs the
+   * list, and so does a session that has heard of one who `left`.
+   */
+  private teammates(agent: AgentId, left = false): string {
+    const ids = this.canAskMembers(agent) ? this.deps.available().filter((id) => this.canAskMembers(id)) : [];
+    const others = ids.filter((id) => id !== agent);
+    return left || (others.length && ids.some((id) => !isBuiltIn(id)))
+      ? '[Harness] Teammate IDs for ask_member: ' + (others.map((id) => id + ' (' + agentName(id) + ')').join(', ') || 'none') : '';
+  }
+
+  /** What `agent` has to know in every turn: who it is, how the team works, its tools and who it can ask. */
+  private standing(agent: AgentId): string {
+    const tools = this.deps.adapters[agent].standing?.tools;
+    return [teamBrief(agent, this.deps.cwd()), tools && '[Harness] ' + tools,
+      this.canAskMembers(agent) && '[Harness] When ask_member is offered: ' + memberInstructions, this.teammates(agent)].filter(Boolean).join('\n\n');
   }
 
   readonly members = new MemberQuestions({
@@ -651,7 +670,7 @@ export class Orchestrator {
     const session = conv.sessions[agent]!;
     const ac = this.track(msg.id);
     try {
-      const out = await this.deps.adapters[agent].compact!({ sessionId: session.id, cwd: this.deps.cwd(), model, instructions: instructions || undefined }, ac.signal);
+      const out = await this.deps.adapters[agent].compact!({ sessionId: session.id, cwd: this.deps.cwd(), model, instructions: instructions || undefined, systemPrompt: this.standing(agent) }, ac.signal);
       if (ac.signal.aborted) msg.status = 'stopped';
       else if (out.ok) {
         msg.status = 'done';
@@ -1529,16 +1548,16 @@ export class Orchestrator {
         const tag = prompts().userTag;
         const names = rosterKey(undefined, tag);
         const renamed = session && (session.names ?? rosterKey({})) !== names ? prompts().namesChanged(rosterLine(tag)) : '';
-        // Resuming a native session skips the system prompt, including for chats created before suggestions existed.
-        const hint = session ? prompts().suggestionHint : '';
+        const teammates = this.teammates(route.agent);
+        // A CLI that keeps the standing rules itself hears only what changed; one that can't is reminded every turn.
+        const hint = !session ? ''
+          : !adapter.standing ? prompts().suggestionHint
+          : o.side || adapter.standing.live || session.teammates === teammates ? ''
+          : session.teammates === undefined ? this.standing(route.agent) : teammates || this.teammates(route.agent, true);
         const head = [[renamed, context].filter(Boolean).join('\n\n'), hint].filter(Boolean).join('\n\n---\n\n');
         const prompt = (head ? `${head}\n\n---\n\n${o.task}` : o.task) + (o.side ? prompts().sideNote : '');
         const req: RunRequest = {
-          // The tool's own text only names the built-in agents as examples: a member the user added has to be listed.
-          prompt: member && this.deps.available().some((id) => !isBuiltIn(id) && this.canAskMembers(id))
-            ? prompt + '\n\n[Harness] Teammate IDs for ask_member: ' + this.deps.available().filter((id) => id !== route.agent && this.canAskMembers(id))
-              .map((id) => id + ' (' + agentName(id) + ')').join(', ')
-            : prompt,
+          prompt,
           cwd: this.deps.cwd(),
           model: route.model,
           effort: route.effort,
@@ -1546,7 +1565,7 @@ export class Orchestrator {
           shared: () => this.deps.available().some((id) => id !== route.agent),
           sessionTitle: conv.title,
           sessionId: session?.id,
-          systemPrompt: o.ephemeral ? prompts().suggestionHint : teamBrief(route.agent, this.deps.cwd()),
+          systemPrompt: o.ephemeral ? prompts().suggestionHint : this.standing(route.agent),
           ephemeral: o.ephemeral,
           inbox,
           askUser: asks === 'interactive' || local ? this.questions.forRun(msg, ac.signal) : undefined,
@@ -1554,6 +1573,9 @@ export class Orchestrator {
           answering: o.answering,
           native: o.native,
         };
+        // What a new session starts with. One under way has heard it once the member answers: a run that fails before
+        // its turn delivered nothing, and a command goes to the CLI as typed.
+        const told = (answered: boolean) => (!session || (answered && !o.native) ? { names, teammates } : { names: session.names, teammates: session.teammates });
         let owner = session?.id;
         const current = () => this.conversation === conv && this.deps.adapters[route.agent] === adapter &&
           this.deps.available().includes(route.agent) && conv.sessions[route.agent]?.id === owner;
@@ -1566,7 +1588,7 @@ export class Orchestrator {
               (!local || (current() && (!owner || owner === event.id)))) {
             owner = event.id;
             const context = session?.id === event.id ? session.context : undefined;
-            conv.sessions[route.agent] = { id: event.id, ...cursor, names, ...(context && { context }) };
+            conv.sessions[route.agent] = { id: event.id, ...cursor, ...told(false), ...(context && { context }) };
           }
           this.apply(msg, event);
         };
@@ -1588,7 +1610,7 @@ export class Orchestrator {
 
         if (outcome.sessionId && !o.ephemeral && !o.side && (!local || (current() && (!owner || outcome.sessionId === owner)))) {
           const context = sessionContext(session, outcome);
-          conv.sessions[route.agent] = { id: outcome.sessionId, ...cursor, names, ...(context && { context }) };
+          conv.sessions[route.agent] = { id: outcome.sessionId, ...cursor, ...told(outcome.ok || !!msg.parts.length), ...(context && { context }) };
         }
         if (outcome.usage) msg.usage = outcome.usage;
         if (outcome.notice) this.notice(outcome.notice, msg.id);
