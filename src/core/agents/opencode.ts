@@ -42,8 +42,9 @@ interface Rule {
  * Both paths apply the same permission override and member home.
  */
 export class OpenCodeAdapter implements AgentAdapter {
-  get textQuestions(): boolean { return this.member().textQuestions === true; }
-  get interactiveQuestions(): boolean { return !this.textQuestions; }
+  // The setting can change between two runs, so both are read each time.
+  userQuestions() { return this.member().textQuestions === true ? 'text' as const : 'interactive' as const; }
+  get memberQuestions(): boolean { return this.userQuestions() === 'interactive'; }
 
   constructor(
     readonly id: AgentId,
@@ -76,7 +77,7 @@ export class OpenCodeAdapter implements AgentAdapter {
       expired ??= limit === 'idle' ? t().cli.idleTimeout(idleSeconds) : t().cli.maxTimeout(maxSeconds);
       ac.abort();
     });
-    const interactive = !!req.askUser && !!req.inbox && acceptsQuestions(req) && !this.textQuestions;
+    const interactive = !!req.askUser && !!req.inbox && acceptsQuestions(req) && this.userQuestions() === 'interactive';
     let ready: (ok: boolean) => void = () => {};
     if (req.memberTool && req.inbox) {
       req.inbox.memberReady = new Promise((resolve) => { ready = resolve; });

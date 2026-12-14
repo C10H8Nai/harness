@@ -154,7 +154,7 @@ export class Controller implements vscode.Disposable {
 
     const scratch = vscode.Uri.joinPath(context.globalStorageUri, 'scratch').fsPath;
     mkdirSync(scratch, { recursive: true });
-    const router = new Router(() => this.routerConfig(), this.adapters, () => scratch, () => this.modelChoices('gemini'));
+    const router = new Router(() => this.routerConfig(), this.adapters, () => scratch, (id) => this.modelChoices(id));
 
     this.store = new ConversationStore(context, () => this.scheduleEmit(), () => void this.refreshShared(), historyBase);
     this.search = new HistorySearch(this.store);

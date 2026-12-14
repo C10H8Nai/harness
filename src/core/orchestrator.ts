@@ -1,5 +1,4 @@
 import { acceptsQuestions, interruptQuestions, Questions } from './questions';
-import { geminiVariant } from './geminiModels';
 import { randomUUID } from 'node:crypto';
 import MarkdownIt from 'markdown-it';
 import { formatReset, t } from '../i18n';
@@ -281,15 +280,16 @@ export class Orchestrator {
   private readonly localReplies = new WeakSet<ChatMessage>();
   readonly questions = new Questions(() => { this.deps.onChange(); this.checkpoint(); });
 
-  private canQuestion(agent: AgentId): boolean {
-    return agent === 'claude' || agent === 'codex' || !!this.deps.adapters[agent]?.interactiveQuestions;
+  // Asking a teammate and being asked or woken by one go by the same declaration.
+  private canAskMembers(agent: AgentId): boolean {
+    return !!this.deps.adapters[agent]?.memberQuestions;
   }
 
   readonly members = new MemberQuestions({
     latest: () => this.conversation.messages.at(-1)?.id,
     changed: () => { this.deps.onChange(); this.checkpoint(); },
     unavailable: (agent) => {
-      if (!this.canQuestion(agent)) return 'unsupported';
+      if (!this.canAskMembers(agent)) return 'unsupported';
       if (!this.deps.available().includes(agent)) return 'unavailable';
       if (this.exhausted(agent)) return 'quota';
       if (this.halting) return 'stopped';
@@ -920,7 +920,10 @@ export class Orchestrator {
       }
       return;
     }
-    const route = this.deps.router.forAgent(agent, '', ctx, stronger ? bumpTier(current) : current);
+    const planTask = target.taskId ? question?.plan?.find((t) => t.id === target.taskId) : undefined;
+    // The lead chose the model for its first agent: whoever takes over gets their own.
+    const taskModel = from ? undefined : planTask?.model;
+    const route = this.deps.router.forAgent(agent, '', { ...ctx, taskModel }, stronger ? bumpTier(current) : current);
     route.reason = from ? t().reasons.takeover(agentName(from)) : stronger ? t().reasons.stronger : stopped ? t().reasons[stopped] : t().reasons.retry;
     route.domain = domain;
     // Discussions follow the current setting: lowering it applies to reruns of earlier answers too.
@@ -934,11 +937,9 @@ export class Orchestrator {
     const brief = reviewed
       ? reviewTask(reviewed, this.find(reviewed.replyTo ?? ''), agent === reviewed.agent)
       : target.prompt ?? (question ? prompts().taskQuote(messageText(question)) : '');
-    const planTask = target.taskId ? question?.plan?.find((t) => t.id === target.taskId) : undefined;
     if (planTask) {
       planTask.status = 'running';
       if (from) Object.assign(planTask, { agent, model: undefined });
-      else if (planTask.model && !prefs.models?.[agent]) route.model = planTask.model;
     }
     try {
       const run = this.dispatch({
@@ -1302,10 +1303,9 @@ export class Orchestrator {
           domain: t.domain,
           reason: t.takeoverFrom ? reasons.takeover(agentName(t.takeoverFrom)) : reasons.planTask(n, tasks.length, agentName(lead)),
         },
-        ctx,
+        { ...ctx, taskModel: t.model },
         'system',
       );
-      if (t.model && !prefs.models?.[t.agent]) route.model = t.model;
       const last = this.settledUntil();
       const brief = prompts().taskBrief(n, tasks.length, agentName(lead), t.title, t.task, t.scope);
       const prompt = t.takeoverFrom ? `${prompts().takeover(agentName(t.takeoverFrom))}\n\n${brief}` : brief;
@@ -1476,7 +1476,6 @@ export class Orchestrator {
 
   private async dispatch(o: DispatchOpts): Promise<ChatMessage> {
     const { route } = o;
-    if (route.agent === 'gemini') route.effort = geminiVariant(route.model)?.effort ?? route.effort;
     const conv = this.conversation;
     const msg = o.message ?? this.add({ role: 'agent', parts: [], status: 'streaming' });
     Object.assign(msg, {
@@ -1508,9 +1507,10 @@ export class Orchestrator {
     if (inbox) this.inboxes.set(msg.id, inbox);
     const adapter = this.deps.adapters[route.agent];
     const eligible = acceptsQuestions(o) && !this.deps.fromPhone?.() && inbox;
-    const interactive = this.canQuestion(route.agent) && eligible;
-    const local = eligible && !interactive && !o.answering && adapter.textQuestions;
-    const member = interactive && o.kind !== 'review' ? this.members.open(route.agent, msg, interactive) : undefined;
+    const asks = eligible ? adapter.userQuestions?.(route.autonomy) : undefined;
+    // A teammate waits for this answer, so it can't turn into a question to the user.
+    const local = asks === 'text' && !o.answering;
+    const member = eligible && this.canAskMembers(route.agent) && o.kind !== 'review' ? this.members.open(route.agent, msg, eligible) : undefined;
     try {
       let session = o.ephemeral ? undefined : o.side ? o.resume : conv.sessions[route.agent];
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -1529,8 +1529,9 @@ export class Orchestrator {
         const head = [[renamed, context].filter(Boolean).join('\n\n'), hint].filter(Boolean).join('\n\n---\n\n');
         const prompt = (head ? `${head}\n\n---\n\n${o.task}` : o.task) + (o.side ? prompts().sideNote : '');
         const req: RunRequest = {
-          prompt: member && this.deps.available().some((id) => this.deps.adapters[id]?.interactiveQuestions)
-            ? prompt + '\n\n[Harness] Teammate IDs for ask_member: ' + this.deps.available().filter((id) => id !== route.agent && this.canQuestion(id))
+          // The tool's own text only names the built-in agents as examples: a member the user added has to be listed.
+          prompt: member && this.deps.available().some((id) => !isBuiltIn(id) && this.canAskMembers(id))
+            ? prompt + '\n\n[Harness] Teammate IDs for ask_member: ' + this.deps.available().filter((id) => id !== route.agent && this.canAskMembers(id))
               .map((id) => id + ' (' + agentName(id) + ')').join(', ')
             : prompt,
           cwd: this.deps.cwd(),
@@ -1542,7 +1543,7 @@ export class Orchestrator {
           systemPrompt: o.ephemeral ? prompts().suggestionHint : teamBrief(route.agent, this.deps.cwd()),
           ephemeral: o.ephemeral,
           inbox,
-          askUser: interactive || local || (eligible && route.agent === 'gemini' && route.autonomy === 'full') ? this.questions.forRun(msg, ac.signal) : undefined,
+          askUser: asks === 'interactive' || local ? this.questions.forRun(msg, ac.signal) : undefined,
           memberTool: member?.tool,
           answering: o.answering,
           native: o.native,

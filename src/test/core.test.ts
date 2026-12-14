@@ -1607,6 +1607,97 @@ test('models: pins override the tier table; the lead sees models per tier; plans
   assert.deepEqual(parsePlan(plan, (_, w) => w as AgentId)!.map((t) => t.model), ['gemini-3.8-flash-high', undefined]);
 });
 
+/** A lead that plans one task with `model`, then whatever `reply` says; every request each agent got is kept. */
+function teamOf(agent: AgentId, model: string | undefined, models: () => RouterConfig['models'], list: () => string[] = () => []) {
+  const runs: { agent: AgentId; req: RunRequest }[] = [];
+  const limits: Partial<Record<AgentId, AgentLimits>> = {};
+  let spent = false;
+  const fake = (id: AgentId): AgentAdapter => ({
+    id,
+    detect: async () => ({ id, installed: true }),
+    run: async (req) => {
+      runs.push({ agent: id, req });
+      if (spent && id === agent) return { ok: false, text: '', error: 'usage limit reached. resets in 3 hours' };
+      const text = req.prompt.includes('team-plan') && !req.prompt.includes('team-status')
+        ? '```team-plan\n' + JSON.stringify({ tasks: [{ id: 't1', title: 'T', agent, domain: 'other', tier: 'standard', dependsOn: [], task: 'do t1', model }] }) + '\n```'
+        : 'done';
+      return { ok: true, text };
+    },
+  });
+  const gemini = new GeminiAdapter(() => '');
+  const adapters = { claude: fake('claude'), codex: fake('codex'), gemini: { ...fake('gemini'), chooseModel: gemini.chooseModel } };
+  const orch = new Orchestrator({
+    adapters, router: new Router(() => ({ ...config, models: models() }), adapters, () => tmpdir(), list),
+    log: nullLogger, cwd: () => tmpdir(), available: () => ['claude', 'codex', 'gemini'], limits: () => limits,
+    onLimits() {}, onRunEnd() {}, onChange() {}, onSettled() {}, maxIterations: () => 1, maxHandoffs: () => 0, hasQueued: () => false,
+    onExhausted: (id, exhausted) => { if (exhausted) limits[id] = { updatedAt: 0, exhausted }; },
+  });
+  const used = ({ req }: { req: RunRequest }) => [req.model, req.effort];
+  const tasks = () => orch.conversation.messages.filter((m) => m.kind === 'task');
+  return { orch, runs, used, tasks, outOfQuota: () => { spent = true; } };
+}
+
+test("P01S20C02: a team task's model and effort are settled together, for its first run and a retry alike", async () => {
+  const table = { ...config.models, gemini: { standard: { model: 'gemini-neon-low', effort: 'low' } } } as RouterConfig['models'];
+  const list = ['gemini-neon-low', 'gemini-neon-high', 'gemini-4-hydrogen-low', 'gemini-4-hydrogen-high'];
+  const high = 'gemini-4-hydrogen-high', bare = 'gemini-4-hydrogen';
+  for (const [agent, assigned, pinned, pinnedEffort, model, effort] of [
+    ['gemini', undefined, undefined, undefined, 'gemini-neon-low', 'low'],
+    ['gemini', high, undefined, undefined, high, 'high'],
+    ['gemini', high, undefined, 'low', high, 'high'],
+    ['gemini', bare, undefined, undefined, bare, 'low'],
+    ['gemini', bare, undefined, 'high', bare, 'high'],
+    ['gemini', high, 'gemini-neon', undefined, 'gemini-neon-low', 'low'],
+    ['gemini', high, 'gemini-neon', 'max', 'gemini-neon-high', 'high'],
+    ['codex', 'gpt-x', undefined, undefined, 'gpt-x', 'medium'],
+    ['codex', 'gpt-x', undefined, 'high', 'gpt-x', 'high'],
+    ['codex', 'gpt-x', 'gpt-pin', undefined, 'gpt-pin', 'medium'],
+  ] as const) {
+    const label = [agent, assigned, pinned, pinnedEffort].join(' ');
+    const { orch, runs, used, tasks } = teamOf(agent, assigned, () => table, () => list);
+    const prefs: Prefs = { mode: 'team', profile: 'balanced', autonomy: 'readonly', autopilot: true,
+      ...(pinned && { models: { [agent]: pinned } }), ...(pinnedEffort && { efforts: { [agent]: pinnedEffort } }) };
+    await orch.send('build it', prefs);
+    await orch.rerun(tasks()[0].id, prefs, false);
+    assert.deepEqual(runs.filter((r) => r.agent === agent).map(used), [[model, effort], [model, effort]], label);
+    assert.deepEqual(tasks().map((m) => [m.route?.model, m.route?.effort]), [[model, effort], [model, effort]], label);
+  }
+  // Whoever takes a task over gets their own model, then and on a retry: the lead's choice was for the first agent.
+  const { orch, runs, used, tasks, outOfQuota } = teamOf('gemini', high, () => table, () => list);
+  const prefs: Prefs = { mode: 'team', profile: 'balanced', autonomy: 'readonly', autopilot: true };
+  await orch.send('build it', prefs);
+  outOfQuota();
+  await orch.rerun(tasks()[0].id, prefs, false);
+  await orch.rerun(tasks()[0].id, prefs, false);
+  const taken = runs.at(-1)!;
+  assert.notEqual(taken.agent, 'gemini');
+  assert.deepEqual(used(taken), Object.values(table[taken.agent]!.standard!));
+  assert.equal(orch.conversation.messages.flatMap((m) => m.plan ?? [])[0].model, undefined);
+});
+
+test('P01S20C02: with effort on Auto each difficulty uses its own table entry, whatever model is pinned', async () => {
+  const efforts = { default: ['medium', 'high', 'high'], xhigh: ['xhigh', 'xhigh', 'xhigh'] };
+  for (const name of ['default', 'xhigh'] as const) {
+    const own = Object.fromEntries(['standard', 'hard', 'critical'].map((tier) => [tier, { model: 'gpt-table', effort: 'xhigh' }]));
+    const { orch, runs, used } = teamOf('codex', undefined, () => (name === 'default' ? config.models : { ...config.models, codex: own }) as RouterConfig['models']);
+    const tasks = ['@codex rename a variable', '@codex debug this race condition', '@codex critical production outage'];
+    const ask = async (prefs: Partial<Prefs>) => {
+      const from = runs.length;
+      for (const text of tasks) await orch.send(text, { mode: 'auto', profile: 'balanced', autonomy: 'readonly', autopilot: true, models: { codex: 'gpt-pin' }, ...prefs });
+      return runs.slice(from);
+    };
+    const pinned = (effort: string[]) => effort.map((e) => ['gpt-pin', e]);
+    assert.deepEqual((await ask({})).map(used), pinned(efforts[name]), name);
+    assert.deepEqual((await ask({ efforts: { codex: 'low' } })).map(used), pinned(['low', 'low', 'low']), 'picked by hand');
+    // Back on Auto, and with another permission: neither the old pick nor the access level changes the effort.
+    for (const autonomy of ['readonly', 'auto', 'full'] as const) {
+      const again = await ask({ autonomy });
+      assert.deepEqual(again.map(used), pinned(efforts[name]), autonomy);
+      assert.ok(again.every((r) => r.req.autonomy === autonomy));
+    }
+  }
+});
+
 test('models: lists to pin from each CLI', () => {
   assert.deepEqual(parseAgyModels('Fetching available models...\ngemini-4-argon-high\tGemini 4 Argon (High)\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n'), [
     'gemini-4-argon-high',
@@ -4215,9 +4306,14 @@ test('P01S15C03: loss, missed input, failed receipts, reload and stop never repl
   assert.equal(y.log.length, 1);
 });
 
+// Stand-ins say what they support, as the adapters do: an id alone grants nothing.
+const asksAnyone: Partial<AgentAdapter> = { memberQuestions: true, userQuestions: () => 'interactive' };
+const asksInText: Partial<AgentAdapter> = { memberQuestions: false, userQuestions: () => 'text' };
+
 function memberSession(autonomy: Autonomy = 'readonly', local = false) {
   const calls: { agent: AgentId; req: RunRequest; emit: (ev: AgentEvent) => void; finish(text?: string, error?: string, usage?: { input: number; output: number; cached: number }): void; inputs: string[] }[] = [];
   const limits: Partial<Record<AgentId, AgentLimits>> = {};
+  const off = new Set<AgentId>();
   let concurrent = 0, peak = 0;
   const adapter = (agent: AgentId): AgentAdapter => ({
     id: agent, detect: async () => ({ id: agent, installed: true }),
@@ -4235,11 +4331,11 @@ function memberSession(autonomy: Autonomy = 'readonly', local = false) {
       });
     },
   });
-  const adapters = { claude: adapter('claude'), codex: adapter('codex'), gemini: adapter('gemini') };
-  if (local) Object.assign(adapters, { maid: { ...adapter('maid'), interactiveQuestions: true } });
+  const adapters = { claude: { ...adapter('claude'), ...asksAnyone }, codex: { ...adapter('codex'), ...asksAnyone }, gemini: adapter('gemini') };
+  if (local) Object.assign(adapters, { maid: { ...adapter('maid'), ...asksAnyone } });
   const session = new ChatSession('panel', { mode: 'auto', profile: 'balanced', autonomy, autopilot: false }, {
     adapters, router: new Router(() => config, adapters, () => tmpdir()),
-    log: { info() {}, error() {} }, cwd: () => tmpdir(), available: () => Object.keys(adapters) as AgentId[], limits: () => limits,
+    log: { info() {}, error() {} }, cwd: () => tmpdir(), available: () => (Object.keys(adapters) as AgentId[]).filter((id) => !off.has(id)), limits: () => limits,
     onLimits() {}, onExhausted() {}, onRunEnd() {}, maxIterations: () => 1, maxHandoffs: () => 2,
   }, { save: async () => {}, setLast: async () => {} } as any, () => {}, () => {}, () => {});
   const send = (text: string, priority = false) => session.run({ type: 'send', text, prefs: session.prefs, priority });
@@ -4248,7 +4344,7 @@ function memberSession(autonomy: Autonomy = 'readonly', local = false) {
     const ack = calls[i].req.memberTool!('ask_member', { member, question: 'Which?' }, (v) => !!log.push(v));
     return { log, ack };
   };
-  return { adapters: adapters as Record<AgentId, AgentAdapter>, calls, limits, session, send, ask, peak: () => peak, conv: session.orch.conversation };
+  return { adapters: adapters as Record<AgentId, AgentAdapter>, calls, limits, off, session, send, ask, peak: () => peak, conv: session.orch.conversation };
 }
 
 test('guide fix: a woken colleague sees confirmed directions once without skipping the still-running reply', async () => {
@@ -4326,6 +4422,90 @@ test('P01S15C03: idle work uses current page permissions and session, no relay o
     assert.equal(calls.length, 2);
     assert.equal(session.queue.length, 0);
   }
+});
+
+test('P01S20C02: what a member can ask comes from its adapter and the work, never from its id', async (ctx) => {
+  registerMembers([{ id: 'maid', label: 'Maid' }], mentionTaken);
+  ctx.after(() => registerMembers([]));
+  const setting: OpenCodeMember = {};
+  const real: Record<string, AgentAdapter> = { claude: new ClaudeAdapter(() => ''), codex: new CodexAdapter(() => ''),
+    gemini: new GeminiAdapter(() => ''), maid: new OpenCodeAdapter('maid', () => setting), 'maid in text': new OpenCodeAdapter('maid', () => ({ textQuestions: true })) };
+  // Only `run` is a stand-in: what each adapter declares is its own.
+  const declare = (s: ReturnType<typeof memberSession>, id: AgentId, as: string) => { s.adapters[id] = Object.assign(Object.create(real[as]), { run: s.adapters[id].run }); };
+  const tools = ({ req }: { req: RunRequest }) => [/"request":"/.test(req.prompt) ? 'text' : req.askUser ? 'form' : '', req.memberTool ? 'members' : ''].join(' ').trim();
+  const done = async (s: ReturnType<typeof memberSession>, run: Promise<unknown>, from = 0) => { s.calls.slice(from).forEach((c) => c.finish()); await run; };
+  for (const autonomy of ['readonly', 'auto', 'full'] as const) {
+    for (const [as, expected] of [['claude', 'form members'], ['codex', 'form members'], ['gemini', autonomy === 'full' ? 'form' : ''], ['maid', 'form members'], ['maid in text', 'text']]) {
+      const id = as.split(' ')[0];
+      const s = memberSession(autonomy, true);
+      declare(s, id, as);
+      const run = s.send('@' + id + ' work');
+      assert.equal(tools(s.calls[0]), expected, as + ' ' + autonomy);
+      await done(s, run);
+      const busy = s.send(id === 'claude' ? '@codex work' : '@claude work');
+      const aside = s.send('@' + id + ' aside', true);
+      await eventually(() => s.calls.length === 3, 'an answer beside the running work');
+      assert.equal(tools(s.calls[2]), '', 'aside ' + as);
+      await done(s, Promise.all([busy, aside]), 1);
+      // A review keeps its form as before, read-only, and never reaches teammates.
+      const from = s.calls.length;
+      const review = s.session.orch.review(s.conv.messages.find((m) => m.role === 'agent')!.id, s.session.prefs, id === 'claude' ? 'claude' : undefined);
+      assert.ok(!s.calls[from].req.memberTool && s.calls[from].req.autonomy === 'readonly', 'review ' + as);
+      assert.equal(!!s.calls[from].req.askUser, s.calls[from].agent !== 'gemini');
+      await done(s, review, from);
+      if (real[as].listCommands) {
+        const at = s.calls.length;
+        const command = s.session.orch.nativeCommand('/x', id, 'x', '', async () => ({ command: { name: 'x', kind: 'prompt' } as NativeCommand }), s.session.prefs);
+        await eventually(() => s.calls.length > at, 'command');
+        assert.equal(tools(s.calls[at]), '', 'command ' + as);
+        await done(s, command, at);
+      }
+      const phone = s.calls.length;
+      const remote = s.session.run({ type: 'send', text: '@' + id + ' from the phone', prefs: s.session.prefs }, true);
+      assert.equal(tools(s.calls[phone]), '', 'phone ' + as);
+      await done(s, remote, phone);
+    }
+  }
+  // A built-in id without a declaration gets no tool and isn't woken; the same declaration works under another id.
+  const bare = memberSession('full', true);
+  bare.adapters.codex = { id: 'codex', detect: bare.adapters.codex.detect, run: bare.adapters.codex.run };
+  declare(bare, 'maid', 'claude');
+  const run = bare.send('@claude work');
+  assert.match(bare.calls[0].req.prompt, /Teammate IDs for ask_member: maid \(Maid\)$/, 'only those who can answer are listed');
+  assert.equal(bare.ask(0, 'codex').log[0].reason, 'unsupported');
+  assert.equal(bare.calls.length, 1);
+  bare.ask(0, 'maid');
+  assert.deepEqual(bare.calls.map((c) => [c.agent, tools(c)]), [['claude', 'form members'], ['maid', 'form members']]);
+  await done(bare, run);
+  const alone = bare.send('@codex work');
+  assert.equal(tools(bare.calls[2]), '');
+  await done(bare, alone, 2);
+  // The list is only for members the user added, in this chat, who can answer.
+  for (const [listed, change] of [[true, () => {}], [false, (s) => s.off.add('maid')], [false, (s) => declare(s, 'maid', 'maid in text')]] as [boolean, (s: ReturnType<typeof memberSession>) => void][]) {
+    const s = memberSession('readonly', true);
+    change(s);
+    const work = s.send('@claude work');
+    assert.equal(s.calls[0].req.prompt.includes('Teammate IDs for ask_member: codex (' + AGENT_LABELS.codex + '), maid (Maid)'), listed);
+    assert.equal(s.calls[0].req.prompt.includes('Teammate IDs'), listed);
+    await done(s, work);
+  }
+  // One member on two pages: the setting counts from the next run, and running work keeps what it started with.
+  const pages = [memberSession('readonly', true), memberSession('readonly', true)];
+  const probes = (['detect', 'listAgents', 'listModels'] as const).map((name) => ctx.mock.method(real.maid as Required<AgentAdapter>, name));
+  for (const s of pages) declare(s, 'maid', 'maid');
+  const first = pages[0].send('@maid A');
+  setting.textQuestions = true;
+  const second = pages[1].send('@maid B');
+  assert.deepEqual(pages.map((s) => tools(s.calls[0])), ['form members', 'text']);
+  await done(pages[0], first);
+  const next = pages[0].send('@maid A again');
+  assert.equal(tools(pages[0].calls[1]), 'text');
+  setting.textQuestions = false;
+  await done(pages[1], second);
+  const last = pages[1].send('@maid B again');
+  assert.equal(tools(pages[1].calls[1]), 'form members');
+  await Promise.all([done(pages[0], next, 1), done(pages[1], last, 1)]);
+  assert.deepEqual(probes.map((p) => p.mock.callCount()), [0, 0, 0], 'reading a declaration asks no CLI');
 });
 
 test('P01S15C03: an explicit handoff waits for the woken work to exit', async () => {
@@ -4521,7 +4701,7 @@ test('P01S15C05: only an opted-in, complete, successful text turn can create a c
   const seen = new Set<string>();
   for (const mode of ['plain', 'mixed', 'unknown', 'wrong', 'missing', 'duplicate', 'flags', 'secret', 'tool', 'error', 'native', 'phone', 'none', 'multiple', 'valid']) {
     const { session, conv, adapters, calls } = memberSession('readonly', true);
-    Object.assign(adapters.maid, { interactiveQuestions: mode === 'native', textQuestions: mode !== 'none' });
+    if (mode !== 'native') Object.assign(adapters.maid, asksInText, mode === 'none' && { userQuestions: undefined });
     const run = session.run({ type: 'send', text: '@maid start', prefs: session.prefs }, mode === 'phone');
     const c = calls[0];
     const request = /"request":"([^"]+)"/.exec(c.req.prompt)?.[1];
@@ -4583,7 +4763,7 @@ test('P01S15C05: answer or cancel precedes the queue, exact session receipt, sto
   ctx.after(() => registerMembers([]));
   for (const mode of ['answer', 'cancel', 'withdraw', 'stop', 'reload', 'disabled', 'changed', 'missing', 'lost', 'foreign', 'quota', 'accepted-quota']) {
     const { session, conv, adapters, calls, send } = memberSession('readonly', true);
-    Object.assign(adapters.maid, { interactiveQuestions: false, textQuestions: true });
+    Object.assign(adapters.maid, asksInText);
     conv.sessions.maid = { id: 'origin', seen: -1 };
     const run = send('@maid first');
     const c = calls[0];
@@ -4666,7 +4846,7 @@ test('P01S15C05: two questions stay on one job with distinct receipts and summed
   registerMembers([{ id: 'maid', label: 'Maid' }], mentionTaken);
   ctx.after(() => registerMembers([]));
   const { session, conv, calls, send, adapters } = memberSession('readonly', true);
-  Object.assign(adapters.maid, { interactiveQuestions: false, textQuestions: true });
+  Object.assign(adapters.maid, asksInText);
   const run = send('@maid first ask A then B');
   const msg = conv.messages.at(-1)!;
   let request = /"request":"([^"]+)"/.exec(calls[0].req.prompt)![1];
@@ -4715,7 +4895,7 @@ test('P01S15C05: automatic routing never assigns an accepted answer to a substit
     return { route: this.forAgent('maid', text, context), team: false };
   });
   const { session, conv, calls, send, adapters } = memberSession('readonly', true);
-  Object.assign(adapters.maid, { interactiveQuestions: false, textQuestions: true });
+  Object.assign(adapters.maid, asksInText);
   const run = send('ask me');
   await eventually(() => calls.length === 1, 'automatic dispatch');
   const request = /"request":"([^"]+)"/.exec(calls[0].req.prompt)![1];

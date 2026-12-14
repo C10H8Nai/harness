@@ -1047,6 +1047,12 @@ test('models: the CEO pins a model per agent; every run of that agent uses it', 
     const answer = s.conversation.messages.find((m) => m.agent === 'gemini')!;
     assert.equal(answer.route?.tier, 'critical');
     assert.equal(answer.route?.model, 'gemini-4-neon-low');
+    // A pinned family takes its level from the models the host offers.
+    const family = { ...prefs, models: { gemini: 'gemini-4-hydrogen' }, efforts: { gemini: 'max' } };
+    webview.send({ type: 'send', text: '@gemini again', prefs: family });
+    const next = await until(() => last()!.conversation.messages.filter((m) => m.agent === 'gemini')[1], 'gemini asked again');
+    assert.deepEqual([next.route?.model, next.route?.effort], ['gemini-4-hydrogen-high', 'high']);
+    await until(() => (last()?.running === false ? last() : undefined), 'second answer');
   } finally {
     dispose();
   }
