@@ -156,6 +156,11 @@ export interface RunRequest {
   model?: string;
   effort?: Effort;
   autonomy: Autonomy;
+  /**
+   * Whether other members are in this chat, so what is said here reaches them too (P01S10C04). Asked at each CLI start:
+   * the answer to a text question starts the CLI again, and someone may have joined meanwhile.
+   */
+  shared?: () => boolean;
   /** A title for a newly created session, without asking the model to generate one. */
   sessionTitle?: string;
   /** Resume this agent-native session/thread. */

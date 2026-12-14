@@ -20,6 +20,8 @@ export interface OpenCodeMember {
   home?: string;
   /** The OpenCode agent each Harness permission runs as; none: the CLI's default agent. */
   cliAgents?: Partial<Record<Autonomy, string>>;
+  /** Files and folders in its home that it can't open while other members are in the chat. */
+  privateFiles?: string[];
   /** Seconds without any event before a run is stopped. */
   idleSeconds?: number;
   /** Seconds a run may take at most. */
@@ -134,7 +136,10 @@ export class OpenCodeAdapter implements AgentAdapter {
       // No system prompt flag: new sessions get the brief inline, as with Codex.
       const brief = !req.sessionId && req.systemPrompt ? req.systemPrompt + '\n\n---\n\n' : '';
       const prompt = brief + req.prompt;
-      const runEnv = { ...env, OPENCODE_CONFIG_CONTENT: opencodeConfig(autonomy, req.cwd, home, agents) };
+      // Read from the settings as they are: an entry may be of the wrong type.
+      const hidden = req.shared?.() && Array.isArray(m.privateFiles) ? m.privateFiles.filter((f) => typeof f === 'string' && f.trim()) : [];
+      const config = (tools?: string[]) => opencodeConfig(autonomy, req.cwd, home, agents, tools, hidden);
+      const runEnv = { ...env, OPENCODE_CONFIG_CONTENT: config() };
 
       // Full access has a shell, which no permission rule stops from writing the member's config: say so afterwards.
       const before = autonomy === 'full' ? await configDigest(home) : undefined;
@@ -144,8 +149,7 @@ export class OpenCodeAdapter implements AgentAdapter {
       try {
         if (interactive || req.textTurn) {
           used = await runInteractive({
-            binary: path, agents, agent, req, timers, env, signal: ac.signal, prompt, ready,
-            config: (tools) => opencodeConfig(autonomy, req.cwd, home, agents, tools),
+            binary: path, agents, agent, req, timers, env, signal: ac.signal, prompt, ready, config,
             handle: (event) => state.handle(event),
           });
           // A fresh CLI invocation could silently create a conversation under a missing ID.
@@ -397,10 +401,23 @@ export function opencodePermissions(autonomy: Autonomy, cwd: string, home: strin
 }
 
 /** The `OPENCODE_CONFIG_CONTENT` of a run: the rules at the top and in every agent, so no agent's own allowances win. */
-export function opencodeConfig(autonomy: Autonomy, cwd: string, home: string, agents: string[], tools: string[] = []): string {
-  const permissions = opencodePermissions(autonomy, cwd, home);
+export function opencodeConfig(autonomy: Autonomy, cwd: string, home: string, agents: string[], tools: string[] = [], hidden: string[] = []): string {
+  const permissions = [...opencodePermissions(autonomy, cwd, home), ...hidden.flatMap((f) => hide(resolve(home, f.trim()), cwd))];
   for (const action of tools) permissions.push({ action, resource: '*', effect: 'allow' });
   return JSON.stringify({ permissions, agents: Object.fromEntries(agents.map((a) => [a, { permissions }])) });
+}
+
+/**
+ * Keeps a private file or folder from being opened or overwritten unread. `grep` can't be limited this way: OpenCode
+ * matches its rule against the text searched for, so folder searches rely on an `.ignore` file in the member's home.
+ */
+function hide(p: string, cwd: string): Rule[] {
+  const paths = forms(p, cwd, true).flatMap((d) => [d, `${d}/*`, `${d}\\*`]);
+  return [
+    ...['read', 'edit'].flatMap((action) => paths.map((resource): Rule => ({ action, resource, effect: 'deny' }))),
+    // A command is matched as written: the last two names of the path catch the usual ways to name it.
+    { action: 'shell', resource: `*${p.split(/[\\/]/).slice(-2).join('?')}*`, effect: 'deny' },
+  ];
 }
 
 /** A path as OpenCode may match it: absolute, and with `rel` also relative to the working folder; both slashes. */

@@ -319,6 +319,26 @@ process.stdin.on('end', () => {
   assert.ok(r.calls[1].args.includes('--archived') && !r.calls[1].args.includes('--auto'));
   assert.equal(lines(r.calls[1])[0], 'deny * *');
 
+  // Files the member keeps private (P01S10C04): out of reach while someone else is in the chat, whatever the permission.
+  mode('tool');
+  const unreadable = [' ', 7] as string[];
+  for (const autonomy of ['readonly', 'auto', 'full'] as const) {
+    const rulesOf = async (shared: boolean) => lines((await go({ autonomy, shared: () => shared })).calls[1]);
+    member.privateFiles = undefined;
+    const plain = await rulesOf(true);
+    member.privateFiles = ['persona/USER.md', ...unreadable];
+    assert.deepEqual(await rulesOf(false), plain, `${autonomy}: alone, nothing changes`);
+    list = await rulesOf(true);
+    assert.deepEqual(list.slice(0, plain.length), plain);
+    const hidden = list.slice(plain.length);
+    for (const f of [join(home, 'persona', 'USER.md'), '../home/persona/USER.md', '../home/persona/USER.md/*']) {
+      for (const a of ['read', 'edit']) assert.ok(hidden.includes(`deny ${a} ${f}`), `${autonomy}: ${a} ${f}`);
+    }
+    assert.ok(hidden.includes('deny shell *persona?USER.md*'));
+    assert.ok(hidden.every((l) => l.startsWith('deny ') && l.includes('USER.md')), 'the rest of the home stays readable');
+  }
+  member.privateFiles = undefined;
+
   // Without a usable agent list there are no limits to write: no run. A plugin that fails to load is not a lost session.
   mode('noagents');
   r = await go({ sessionId: 'ses_1' });
@@ -4890,7 +4910,9 @@ test('P01S15C05: two questions stay on one job with distinct receipts and summed
   ctx.after(() => registerMembers([]));
   const { session, conv, calls, send, adapters } = memberSession('readonly', true);
   Object.assign(adapters.maid, asksInText);
+  session.prefs = { ...session.prefs, agents: ['maid'] };
   const run = send('@maid first ask A then B');
+  assert.equal(calls[0].req.shared?.(), false);
   const msg = conv.messages.at(-1)!;
   let request = /"request":"([^"]+)"/.exec(calls[0].req.prompt)![1];
   const sessionId = 'maid-session';
@@ -4908,12 +4930,14 @@ test('P01S15C05: two questions stay on one job with distinct receipts and summed
     assert.equal(messageText(msg), '');
     const card = msg.questions![i];
     const answer = { answers: { 0: { options: [], text: 'answer' + i } } };
+    session.prefs = { ...session.prefs, agents: i ? ['maid'] : ['maid', 'claude'] };
     session.orch.questions.answer(card.id, answer);
     session.orch.questions.answer(msg.questions![0].id, answer);
     await eventually(() => calls.length === i + 2, 'one continuation per card');
     const follow = calls[i + 1].req;
     assert.equal(follow.sessionId, sessionId);
     assert.equal(follow.textFallback, undefined);
+    assert.equal(follow.shared?.(), !i, 'who is in the chat now, not when the job began (P01S10C04)');
     const data = JSON.parse(follow.prompt);
     assert.equal(data.request, request);
     assert.deepEqual(data.answer, ['answer' + i]);
