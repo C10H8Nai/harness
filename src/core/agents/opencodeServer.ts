@@ -164,7 +164,8 @@ export async function runInteractive(o: Options): Promise<boolean> {
     attempted = true;
     let cancelled = false;
     if (req.textTurn && !req.textTurn()) throw Error(t().question.localUnavailable);
-    let first = await prompt(o.prompt);
+    // How to use them is in the standing rules. Named here too, or a local model at times answers as if it had none.
+    let first = await prompt(req.textTurn ? o.prompt : `${o.prompt}\n\n[Harness] Tools on offer: ${['question', ...(mcp?.names ?? [])].join(', ')}.`);
     handle({ sessionID: session.id });
     if (req.inbox && mcp) {
       writable = true;

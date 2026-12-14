@@ -1549,11 +1549,11 @@ export class Orchestrator {
         const names = rosterKey(undefined, tag);
         const renamed = session && (session.names ?? rosterKey({})) !== names ? prompts().namesChanged(rosterLine(tag)) : '';
         const teammates = this.teammates(route.agent);
-        // A CLI that keeps the standing rules itself hears only what changed; one that can't is reminded every turn.
-        const hint = !session ? ''
-          : !adapter.standing ? prompts().suggestionHint
-          : o.side || adapter.standing.live || session.teammates === teammates ? ''
+        // A CLI that keeps the standing rules itself hears what changed in them, and one line about the suggestion.
+        const news = !session || !adapter.standing || o.side || adapter.standing.live || session.teammates === teammates ? ''
           : session.teammates === undefined ? this.standing(route.agent) : teammates || this.teammates(route.agent, true);
+        const nudge = !adapter.standing ? (session ? prompts().suggestionHint : '') : o.answering || o.ephemeral ? '' : prompts().suggestionNudge;
+        const hint = [news, nudge].filter(Boolean).join('\n\n');
         const head = [[renamed, context].filter(Boolean).join('\n\n'), hint].filter(Boolean).join('\n\n---\n\n');
         const prompt = (head ? `${head}\n\n---\n\n${o.task}` : o.task) + (o.side ? prompts().sideNote : '');
         const req: RunRequest = {

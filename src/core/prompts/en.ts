@@ -40,6 +40,10 @@ export const en = {
   get suggestionHint() {
     return suggestionHint();
   },
+  /** The hint in one line, for a message: models other than the largest forget it when only the standing rules say so. */
+  get suggestionNudge() {
+    return `Answer in full first. Then, if you can guess ${ceos()} next message, add a last line ${SUGGESTION_EXAMPLE}.`;
+  },
   teamBrief: (self: string, others: string, cwd: string, user?: string) =>
     [
       `You are ${self}, a member of a team of AI agents working on the user's project. ${

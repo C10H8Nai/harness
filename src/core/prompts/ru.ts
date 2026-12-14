@@ -37,6 +37,9 @@ export const ru: Prompts = {
   get suggestionHint() {
     return suggestionHint();
   },
+  get suggestionNudge() {
+    return `Сначала ответь полностью. Затем, если понятно, что ${ceo()} напишет дальше, добавь последнюю строку ${SUGGESTION_EXAMPLE}.`;
+  },
   teamBrief: (self, others, cwd, user) =>
     [
       `Ты — ${self}, участник команды ИИ-агентов, работающей над проектом пользователя. ${

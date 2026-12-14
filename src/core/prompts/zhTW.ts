@@ -26,6 +26,9 @@ export const zhTW: Prompts = {
   get suggestionHint() {
     return suggestionHint();
   },
+  get suggestionNudge() {
+    return `先正常回覆。回覆完，想得到${ceo('lr')}會接著說什麼，再另起一行寫 ${SUGGESTION_EXAMPLE}。`;
+  },
   teamBrief: (self, others, cwd, user) =>
     [
       `你是 ${self}，是一個 AI agent 團隊的成員，團隊正在處理使用者的專案。${
