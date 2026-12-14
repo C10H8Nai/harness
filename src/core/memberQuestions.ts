@@ -21,7 +21,7 @@ type Ticket = {
   missed?: NodeJS.Timeout;
 };
 type Host = {
-  latest(): string | undefined;
+  cut(owner: ChatMessage, card?: string): void;
   changed(): void;
   unavailable(agent: AgentId): MemberFailure | undefined;
   wake(agent: AgentId, prompt: string, source: ChatMessage): boolean;
@@ -62,17 +62,7 @@ export class MemberQuestions {
   private readonly work = new Map<AgentId, Work>();
   private readonly tickets = new Map<string, Ticket>();
 
-  private order = 0;
-
   constructor(private readonly host: Host) {}
-
-  // Different runs can exchange several answers without creating a single new chat message.
-  private cut({ owner }: Work, card?: string): void {
-    (owner.questionCuts ??= []).push({
-      at: owner.parts.length, after: this.host.latest() ?? owner.id,
-      order: ++this.order, steers: owner.splits?.length ?? 0, card,
-    });
-  }
 
   open(agent: AgentId, owner: ChatMessage, inbox: RunInbox): { tool: MemberTool; close(): void } {
     const run = { agent, owner, inbox };
@@ -105,7 +95,7 @@ export class MemberQuestions {
     const card: QuestionCard = { id: randomUUID(), questions: [q], status: 'waiting',
       member: { target, clarifies: parent?.card.id } };
     (from.owner.questions ??= []).push(card);
-    this.cut(from, card.id);
+    this.host.cut(from.owner, card.id);
     const ticket: Ticket = { from, card };
     this.tickets.set(card.id, ticket);
     const unavailable = this.host.unavailable(target);
@@ -128,7 +118,7 @@ export class MemberQuestions {
       return this.fail(ticket, failure ?? (to ? 'busy' : 'failed'));
     }
     ticket.to = to;
-    if (busy) this.cut(to);
+    if (busy) this.host.cut(to.owner);
     card.member!.work = to.owner.id;
     (to.owner.incoming ??= []).push({ source: from.owner.id, id: card.id, from: from.agent });
     // Queue the input before releasing either CLI. Reading it can itself require the tool to return.
@@ -220,7 +210,7 @@ export class MemberQuestions {
 
   private resolve(t: Ticket, reply: QuestionReply, proxy: boolean): void {
     delete t.card.invalid;
-    if (t.to) this.cut(t.to, t.card.id);
+    if (t.to) this.host.cut(t.to.owner, t.card.id);
     t.reply = reply;
     t.card.member!.proxy = proxy;
     const q = t.card.questions[0];
@@ -237,7 +227,7 @@ export class MemberQuestions {
 
   private fail(t: Ticket, failure: MemberFailure): void {
     if (t.result || !this.tickets.has(t.card.id)) return;
-    if (t.to) this.cut(t.to, t.card.id);
+    if (t.to) this.host.cut(t.to.owner, t.card.id);
     t.card.member!.failure = failure;
     clearTimeout(t.missed);
     t.result = { status: 'unavailable', reason: failure,
@@ -252,7 +242,7 @@ export class MemberQuestions {
     const value = { question_id: t.card.id, ...t.result };
     if (t.waiting) {
       t.delivering = true;
-      this.cut(t.from);
+      this.host.cut(t.from.owner);
       this.respond(t, value, (ok) => this.finish(t, ok));
     } else this.flush(t.from);
     this.host.changed();
@@ -265,7 +255,7 @@ export class MemberQuestions {
     for (const t of this.tickets.values()) {
       if (t.from !== run || !t.result || t.waiting || t.delivering) continue;
       t.delivering = true;
-      this.cut(t.from);
+      this.host.cut(t.from.owner);
       this.direct(run, '[Harness] Result of your question: ' + JSON.stringify({ question_id: t.card.id, ...t.result }),
         (error) => this.finish(t, !error));
     }

@@ -1,4 +1,4 @@
-import { acceptsQuestions, interruptQuestions, Questions } from './questions';
+import { acceptsQuestions, interruptQuestions, questionCuts, Questions } from './questions';
 import { randomUUID } from 'node:crypto';
 import MarkdownIt from 'markdown-it';
 import { formatReset, t } from '../i18n';
@@ -278,7 +278,8 @@ export class Orchestrator {
 
   // A short text answer (including an @mention) may be echoed verbatim by a local model.
   private readonly localReplies = new WeakSet<ChatMessage>();
-  readonly questions = new Questions(() => { this.deps.onChange(); this.checkpoint(); });
+  private readonly cut = questionCuts(() => this.conversation.messages.at(-1)?.id);
+  readonly questions = new Questions(() => { this.deps.onChange(); this.checkpoint(); }, this.cut);
 
   // Asking a teammate and being asked or woken by one go by the same declaration.
   private canAskMembers(agent: AgentId): boolean {
@@ -286,7 +287,7 @@ export class Orchestrator {
   }
 
   readonly members = new MemberQuestions({
-    latest: () => this.conversation.messages.at(-1)?.id,
+    cut: this.cut,
     changed: () => { this.deps.onChange(); this.checkpoint(); },
     unavailable: (agent) => {
       if (!this.canAskMembers(agent)) return 'unsupported';

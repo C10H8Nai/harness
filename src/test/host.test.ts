@@ -2147,6 +2147,29 @@ test('history actions: live writes, unopened rows, stale prompts, delete failure
   assert.equal(await a.load(id), undefined);
 });
 
+test('P01S21: search keeps the same hits and targets, ordered by card, reply, steer and conclusion', async () => {
+  const { searchConversation } = await import('../core/historySearch');
+  const { newConversation } = await import('../core/orchestrator');
+  const text = (text: string) => ({ type: 'text', text });
+  const card = { id: 'q', status: 'answered', questions: [{ id: '0', prompt: 'tea?', options: [] }] };
+  const chat = Object.assign(newConversation(), { name: 'Tea', messages: [
+    { id: 'a', role: 'agent', parts: [text('start'), text('final tea'), text('tea twice')], questions: [card],
+      questionCuts: [{ at: 1, after: 'a', steers: 0, order: 1, card: 'q' }, { at: 1, after: 'b', steers: 0, order: 3 }],
+      splits: [{ at: 1, message: 's' }] },
+    { id: 'b', role: 'agent', parts: [text('tea reply')], incoming: [card],
+      questionCuts: [{ at: 1, after: 'b', steers: 0, order: 2, card: 'q' }] },
+    { id: 's', role: 'user', parts: [text('tea steer')] },
+  ] });
+  const found = searchConversation(chat, 'tea');
+  assert.deepEqual(found.map(h => [h.message, h.part, h.card]), [
+    [undefined, undefined, undefined], ['a', undefined, 'q'], ['b', 0, undefined], ['s', 0, undefined], ['a', 1, undefined],
+  ]);
+  const legacy = structuredClone(chat);
+  for (const m of legacy.messages) { delete m.questionCuts; delete m.splits; }
+  const original = searchConversation(legacy, 'tea');
+  assert.deepEqual(found, [original[0], original[2], original[3], original[4], original[1]]);
+});
+
 test('history search: only public sources, literal punctuation, a single count per message or card', async () => {
   const { searchConversation } = await import('../core/historySearch');
   const { newConversation } = await import('../core/orchestrator');

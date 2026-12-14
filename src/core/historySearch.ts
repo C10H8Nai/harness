@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it';
+import { messageRows } from './messageOrder';
 import { splitAttachments } from './paths';
 import { stripPlanBlock } from './plan';
 import type { ChatMessage, Conversation, ViewState } from './types';
@@ -106,5 +107,43 @@ export function searchConversation(chat: Conversation, query: string): SearchHit
       for (const field of cardText(card)) if (find(field, m.id, undefined, card.id)) break;
     }
   }
-  return hits;
+  return inTranscriptOrder(chat.messages, hits);
+}
+
+function inTranscriptOrder(messages: ChatMessage[], hits: SearchHit[]): SearchHit[] {
+  if (hits.length < 2 || !messages.some(m => m.splits?.length || m.questionCuts?.length)) return hits;
+
+  // Each message has at most one body hit (undefined key) and one per owned card.
+  // Incoming references share a card ID with the original, never its owner.
+  const ordered: SearchHit[] = [];
+  const pending = new Map<string, Map<string | undefined, SearchHit>>();
+  for (const hit of hits) {
+    if (hit.message === undefined) ordered.push(hit);
+    else {
+      const group = pending.get(hit.message) ?? new Map<string | undefined, SearchHit>();
+      group.set(hit.card, hit);
+      pending.set(hit.message, group);
+    }
+  }
+  for (const { message, piece } of messageRows(messages)) {
+    const group = pending.get(message.id);
+    if (!group) continue;
+    if (!piece || piece.last) {
+      // Legacy cards without a cut stay at the end, in their original order.
+      ordered.push(...group.values());
+      pending.delete(message.id);
+      continue;
+    }
+    const body = group.get(undefined);
+    if (body?.part !== undefined && piece.parts.includes(message.parts[body.part])) {
+      ordered.push(body);
+      group.delete(undefined);
+    }
+    const card = piece.card && group.get(piece.card);
+    if (card) {
+      ordered.push(card);
+      group.delete(piece.card);
+    }
+  }
+  return ordered;
 }

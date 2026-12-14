@@ -1,5 +1,6 @@
 import { ClaudeQuestions } from '../core/agents/claudeQuestions';
-import { acceptsQuestions, interruptQuestions, Questions } from '../core/questions';
+import { acceptsQuestions, interruptQuestions, questionCuts, Questions } from '../core/questions';
+import { messageRows as coreRows } from '../core/messageOrder';
 import { waitingForUser, type QuestionReply } from '../core/types';
 
 import assert from 'node:assert/strict';
@@ -2711,6 +2712,26 @@ server.listen(0,'127.0.0.1',()=>{
   assert.equal((await once.result).text, 'plain');
   assert.ok(!once.trace().some((x) => x.action === 'serve'));
   assert.ok(!once.trace().find((x) => x.action === 'run').cfg.mcp);
+
+  // Replay A through the session to check the relative positions of both streamed blocks and the form.
+  registerMembers([{ id: 'maid', label: 'Maid' }], mentionTaken);
+  ctx.after(() => registerMembers([]));
+  const { session, conv, send, adapters } = memberSession('readonly', true);
+  const oc = new OpenCodeAdapter('maid', () => ({ path: bin, home: dir, cliAgents: { readonly: 'maid' }, maxSeconds: 12 }));
+  adapters.maid.run = (req, emit, signal) => oc.run({ ...req, cwd: join(dir, 'A'), model: 'lmstudio/qwen' }, emit, signal);
+  conv.sessions.maid = { id: 'ses_A', seen: -1 };
+  const job = send('@maid test');
+  const msg = conv.messages[1];
+  await eventually(() => !!msg.questions || msg.status === 'error', 'native OpenCode card');
+  const card = msg.questions![0];
+  session.orch.questions.answer(card.id, { answers: { 0: { options: [], text: 'green' } } });
+  await job;
+  assert.equal(card.status, 'answered');
+  const rows = coreRows(JSON.parse(JSON.stringify([msg])));
+  assert.equal(rows[0].piece?.card, card.id);
+  assert.deepEqual(rows[0].piece?.parts[0], { type: 'text', text: 'Before tool' });
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.at(-1)?.piece?.parts.at(-1), { type: 'text', text: 'OK-A' });
 });
 
 test('P01S15C04: an OpenCode teammate can be woken or reached on its existing work without enabling general steering', async (ctx) => {
@@ -4006,7 +4027,7 @@ test('P01S15C02: reject secret and misdirected requests, keep plain text and one
 
 // Synthetic extra IDs exercise the graph before other transports are added.
 function memberPage(names = ['a', 'b', 'c', 'd', 'e']) {
-  const registry = new MemberQuestions({ latest: () => names.at(-1), changed() {}, unavailable: () => undefined, wake: () => assert.fail('unexpected wake') });
+  const registry = new MemberQuestions({ cut: questionCuts(() => names.at(-1)), changed() {}, unavailable: () => undefined, wake: () => assert.fail('unexpected wake') });
   function open(name: string) {
     const agent = name as AgentId;
     const owner: ChatMessage = { id: name, role: 'agent', agent, parts: [], status: 'streaming', createdAt: 0 };
@@ -4901,12 +4922,14 @@ test('P01S15C05: two questions stay on one job with distinct receipts and summed
   }
   calls[2].emit({ kind: 'session', id: sessionId });
   calls[2].emit({ kind: 'usage', usage });
+  calls[2].emit({ kind: 'text', delta: 'Done' });
   assert.deepEqual(msg.usage, { input: 27, output: 9, cached: 6 });
   calls[2].finish('Done', undefined, usage);
   await run;
   assert.equal(calls.length, 3);
   assert.deepEqual(msg.questions!.map((q) => q.status), ['answered', 'answered']);
   assert.equal(messageText(msg), 'Done');
+  assert.deepEqual(transcript([msg]), [...msg.questions!.map(q => 'maid:' + q.id), 'Done']);
   assert.deepEqual(msg.usage, { input: 27, output: 9, cached: 6 });
 });
 
@@ -5046,7 +5069,7 @@ test('P01S15C06: only the active session can ask, unsupported schemas are visibl
 });
 
 test('P01S15C06: identical request and tool ids in two tabs, cancel B and answer A once through the orchestrator', async () => {
-  const tabs = [0, 1].map(() => fakeAcp({ turns: [[geminiForm(1), formDone(1), said('Done.'), { reply: { stopReason: 'end_turn' } }]] }));
+  const tabs = [0, 1].map(() => fakeAcp({ turns: [[said('Before.'), geminiForm(1), formDone(1), said('Done.'), { reply: { stopReason: 'end_turn' } }]] }));
   const pages: Orchestrator[] = [];
   const runs = tabs.map((fake, index) => askOld(fake.bin, fake.dir, (orch) => {
     const card = orch.conversation.messages.find((m) => m.questions)?.questions?.[0];
@@ -5067,6 +5090,10 @@ test('P01S15C06: identical request and tool ids in two tabs, cancel B and answer
   assert.ok(results.every((r) => r.sessions === 'S-old' && r.status === 'done'));
   const statuses = pages.map((o) => o.conversation.messages.find((m) => m.questions)!.questions![0].status);
   assert.deepEqual(statuses, ['answered', 'cancelled']);
+  for (const page of pages) {
+    const owner = page.conversation.messages.find(m => m.questions)!;
+    assert.deepEqual(transcript([owner]), ['Before.', 'gemini:' + owner.questions![0].id, 'form-1', 'Done.']);
+  }
   assert.deepEqual(tabs.flatMap((f) => f.log().filter((m) => m.id === 1 && m.result).map((m) => m.result.action)), ['accept', 'cancel']);
   for (const f of tabs) assert.equal(f.log().filter((m) => m.method === 'session/prompt').length, 1);
 
@@ -5231,6 +5258,142 @@ test('P01S15C08: an incoming question and a proxy answer do not split a table be
     assert.deepEqual(rows.flatMap((r) => r.piece!.parts), [{ type: 'text', text: header }, { type: 'text', text: 'next' }]);
     assert.equal(rows.filter((r) => r.piece?.card === id).length, 1);
   }
+});
+
+const userForm = [{ id: 'q', prompt: 'Which?', multiple: false, allowOther: true, options: [] }];
+const userReply = { answers: { q: { options: [], text: 'tea' } } };
+
+function transcript(messages: ChatMessage[]) {
+  return visibleOrder(messageRows(JSON.parse(JSON.stringify(messages))));
+}
+
+function visibleOrder(rows: ReturnType<typeof coreRows>) {
+  return rows.flatMap(({ message, piece }) => [
+    ...(piece?.parts ?? message.parts).map(p => p.type === 'text' ? p.text : p.id),
+    ...(piece?.card ? [message.agent + ':' + piece.card] : []),
+  ]);
+}
+
+test('P01S21: Codex App Server resumes below the user card on the same thread', async ctx => {
+  const fake = fakeCodex({ scripts: { order: [
+    { say: 'Before' }, { ask: { questions: [{ id: 'q', question: 'Which?' }] } }, { say: 'After' }, { done: true },
+  ] } });
+  const codex = new CodexAdapter(() => fake.bin);
+  ctx.after(() => codex.dispose());
+  const { adapters, conv, send, session } = memberSession();
+  adapters.codex.run = (req, emit, signal) => codex.run({ ...req, cwd: fake.dir }, emit, signal);
+  const job = send('@codex order');
+  const msg = conv.messages[1];
+  await eventually(() => !!msg.questions || msg.status === 'error', 'Codex card');
+  const card = msg.questions![0];
+  session.orch.questions.answer(card.id, { answers: { 0: { options: [], text: 'tea' } } });
+  await job;
+  assert.equal(card.status, 'answered');
+  assert.deepEqual(transcript([msg]), ['Before', 'codex:' + card.id, 'After']);
+});
+
+test('P01S21: user cards keep tools apart, including cancellation, streaming and reload', async () => {
+  const { calls, conv, send, session } = memberSession();
+  const run = send('@claude work');
+  const { req, emit, finish } = calls[0];
+  const owner = conv.messages[1];
+  emit({ kind: 'text', delta: 'intro' });
+  emit({ kind: 'tool', id: 'read1', name: 'Read', detail: 'A' });
+  const cancel = req.askUser!(userForm, () => true);
+  const one = owner.questions![0];
+  session.orch.questions.answer(one.id, { cancel: true });
+  cancel(true);
+  emit({ kind: 'tool', id: 'read2', name: 'Read', detail: 'B' });
+  emit({ kind: 'text', delta: '| file | res' });
+  const accept = req.askUser!(userForm, () => true);
+  const two = owner.questions![1];
+  emit({ kind: 'text', delta: 'ult |' });
+  session.orch.questions.answer(two.id, userReply);
+  emit({ kind: 'text', delta: 'conclusion', newBlock: true });
+  accept(true);
+  finish('intro\n\n| file | result |\n\nconclusion');
+  await run;
+  assert.deepEqual([one.status, two.status], ['cancelled', 'answered']);
+  const expected = ['intro', 'read1', 'claude:' + one.id, 'read2', '| file | result |', 'claude:' + two.id, 'conclusion'];
+  assert.deepEqual(visibleOrder(coreRows([owner])), expected);
+  assert.deepEqual(transcript([owner]), expected);
+  const rows = messageRows([owner]);
+  assert.deepEqual(rows.map(r => [r.piece?.first, r.piece?.last]), [[true, false], [false, false], [false, true]]);
+  assert.equal(messageRows([{ ...owner, questionCuts: undefined }])[0].piece, undefined);
+});
+
+test('P01S21: resume below a side reply and before the next steer, even on interruption', async () => {
+  for (const interrupted of [false, true]) {
+    const { calls, conv, send, session } = memberSession();
+    const run = send('@codex work');
+    const { req, emit, finish } = calls[0];
+    const ack = req.askUser!(userForm, () => true);
+    const card = conv.messages[1].questions![0];
+    const side = send('@gemini aside', true);
+    await eventually(() => calls.length === 2, 'side question');
+    calls[1].finish('side');
+    await side;
+    if (!interrupted) session.orch.questions.answer(card.id, userReply);
+    ack(!interrupted);
+    emit({ kind: 'text', delta: 'resume', newBlock: true });
+    await send('@codex steer', true);
+    await eventually(() => conv.messages.some(m => m.steered), 'steer received');
+    emit({ kind: 'text', delta: 'end', newBlock: true });
+    finish('resume\n\nend');
+    await run;
+    assert.equal(card.status, interrupted ? 'interrupted' : 'answered');
+    assert.deepEqual(transcript(conv.messages.slice(1)), ['codex:' + card.id, '@gemini aside', 'side', 'resume', '@codex steer', 'end']);
+  }
+});
+
+test('P01S21: alternating user and member cards share an order, including a pending card with no output', async () => {
+  for (const userFirst of [false, true]) {
+    const { calls, conv, send, ask, session } = memberSession();
+    const job = send('@claude work');
+    const owner = conv.messages[1];
+    const user = () => {
+      const ack = calls[0].req.askUser!(userForm, () => true);
+      const id = owner.questions!.at(-1)!.id;
+      const waiting = transcript(conv.messages.slice(1));
+      session.orch.questions.answer(id, userReply);
+      ack(true);
+      return { id, waiting };
+    };
+    const first = userFirst ? user() : undefined;
+    const question = ask(0);
+    const id = owner.questions!.at(-1)!.id;
+    calls[1].emit({ kind: 'text', delta: 'reply' });
+    calls[1].req.memberTool!('reply_member', { question_id: id, answer: 'ok' }, () => true)(true);
+    question.ack(true);
+    calls[1].finish('reply');
+    const { id: uid, waiting } = first ?? user();
+    const exchange = ['claude:' + id, 'reply', 'codex:' + id];
+    const expected = userFirst ? ['claude:' + uid, ...exchange] : [...exchange, 'claude:' + uid];
+    calls[0].emit({ kind: 'text', delta: 'end', newBlock: true });
+    calls[0].finish('end');
+    await job;
+    assert.deepEqual(waiting, userFirst ? expected.slice(0, 1) : expected);
+    assert.deepEqual(transcript(conv.messages.slice(1)), [...expected, 'end']);
+    const orders = conv.messages.flatMap(m => (m.questionCuts ?? []).map(c => c.order));
+    assert.equal(new Set(orders).size, orders.length);
+  }
+});
+
+test('P01S21: the host sees in-place changes, the view reuses immutable pieces and stop closes the wait once', async () => {
+  const { calls, conv, send, session } = memberSession();
+  const run = send('@claude work');
+  const ack = calls[0].req.askUser!(userForm, () => true);
+  const owner = conv.messages[1];
+  const snapshot = structuredClone(owner);
+  assert.equal(messageRows([snapshot])[0].piece, messageRows([snapshot])[0].piece);
+  assert.equal(coreRows([owner]).length, 1);
+  calls[0].emit({ kind: 'tool', id: 'tool', name: 'Read', detail: 'A' });
+  assert.equal(coreRows([owner]).length, 2);
+  session.orch.stop();
+  await run;
+  ack(true);
+  assert.equal(owner.questions![0].status, 'interrupted');
+  assert.deepEqual(owner.questionCuts?.map(c => c.at), [0, 1]);
 });
 
 test('P01S20C01: core never imports or re-exports host code, including types', () => {
