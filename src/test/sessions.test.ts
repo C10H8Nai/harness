@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { acceptDraft, panelMemory, readPanelMemory } from '../core/restore';
+import { messageRows } from '../core/messageOrder';
 import { messageText, tabStatus, type AgentId, type ChatMessage, type Prefs, type ViewState } from '../core/types';
 import { t as strings } from '../i18n';
 import { deactivate } from '../extension';
@@ -622,6 +623,10 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   assert.equal(result.questions![1].status, 'cancelled');
   assert.equal(result.background![0].status, 'completed');
   assert.match(messageText(result), /BG-END/);
+  const rows = messageRows(JSON.parse(JSON.stringify([result])));
+  assert.deepEqual(rows.flatMap(row => row.piece?.card ?? []), [first.id, second.id]);
+  assert.equal(rows.at(-1)?.piece?.card, undefined);
+  assert.ok(rows.at(-1)?.piece?.parts.some(p => p.type === 'text' && p.text.includes('BG-END')));
   await b.webview.send({type:'stop', work: undefined, chat: latest(b.webview).conversation.id});
   b.dispose();
   await rb;

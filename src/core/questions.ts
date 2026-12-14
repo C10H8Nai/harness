@@ -37,6 +37,17 @@ export function interruptQuestions(message: ChatMessage): void {
   }
 }
 
+// Both registries can take turns at the same part boundary without appending a message.
+export function questionCuts(latest: () => string | undefined) {
+  let order = 0;
+  return (owner: ChatMessage, card?: string) => {
+    (owner.questionCuts ??= []).push({
+      at: owner.parts.length, after: latest() ?? owner.id,
+      order: ++order, steers: owner.splits?.length ?? 0, card,
+    });
+  };
+}
+
 interface Pending {
   owner: ChatMessage;
   submit(reply: QuestionReply): void;
@@ -47,7 +58,7 @@ interface Pending {
 export class Questions {
   private readonly pending = new Map<string, Pending>();
 
-  constructor(private readonly changed: () => void) {}
+  constructor(private readonly changed: () => void, private readonly cut = questionCuts(() => undefined)) {}
 
   forRun(owner: ChatMessage, signal: AbortSignal): AskUser {
     signal.addEventListener('abort', () => this.close(owner), { once: true });
@@ -55,9 +66,11 @@ export class Questions {
       if (signal.aborted || !questions.length) return () => {};
       const card: QuestionCard = { id: randomUUID(), questions, status: 'waiting' };
       (owner.questions ??= []).push(card);
+      this.cut(owner, card.id);
       let display: Record<string, Selection> | undefined;
       const finish = (accepted: boolean) => {
         if (!this.pending.delete(card.id)) return;
+        if (card.status === 'waiting') this.cut(owner);
         delete card.invalid;
         if (!accepted || card.status !== 'sending') card.status = 'interrupted';
         else if (!display) card.status = 'cancelled';
@@ -77,6 +90,8 @@ export class Questions {
         }
         delete card.invalid;
         card.status = 'sending';
+        // The CLI can resume streaming before it acknowledges receipt.
+        this.cut(owner);
         if ('answers' in reply) {
           display = Object.fromEntries(questions.filter((q) => !q.secret).map((q) => {
             const { options, text } = reply.answers[q.id];

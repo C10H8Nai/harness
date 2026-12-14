@@ -1,6 +1,8 @@
-import type { AgentId, AgentLimits, ChatMessage, ContextUsage, Followup, LimitWindow, Part, QueuedView } from '../core/types';
+import { messageRows as orderedRows, messageStretches } from '../core/messageOrder';
+import type { AgentId, AgentLimits, ChatMessage, ContextUsage, Followup, LimitWindow, QueuedView } from '../core/types';
 import { formatReset, formatTokens, t } from '../i18n';
 
+export { runPieces, type Piece, type RunPiece } from '../core/messageOrder';
 export { formatDuration, formatTokens } from '../i18n';
 
 /** Avatar initials. */
@@ -93,51 +95,6 @@ export function menuLeft(card: { left: number; width: number }, menuWidth: numbe
   return card.left - originLeft + Math.max(left, margin - card.left);
 }
 
-/** A stretch of a run between the CEO messages it took in (P01S04C06), after `before`: those messages, by ID. */
-export interface RunPiece {
-  before: string[];
-  order?: number;
-  card?: string;
-  parts: Part[];
-}
-
-/**
- * A run cut where it took in the CEO's messages. An empty stretch (two messages taken in a row, or one taken before any
- * output) isn't shown: its messages move on to the next stretch. The last one always stays, as it carries the status.
- */
-export function runPieces(m: Pick<ChatMessage, 'parts' | 'splits' | 'questionCuts'>): RunPiece[] {
-  const pieces: RunPiece[] = [];
-  const before: string[] = [];
-  const steers = [...(m.splits ?? [])].sort((a, b) => a.at - b.at);
-  let from = 0, steer = 0, order = 0;
-  const emit = (at: number, card?: string) => {
-    if (at > from || card) {
-      pieces.push({ before: before.splice(0), parts: m.parts.slice(from, at), ...(card && { card }), ...(order && { order }) });
-    }
-    from = at;
-  };
-  // A steer and several questions can share one part boundary. Replay their original order.
-  const take = (count: number) => {
-    while (steer < count && steer < steers.length) {
-      const cut = steers[steer++];
-      emit(cut.at);
-      before.push(cut.message);
-    }
-  };
-  for (const cut of m.questionCuts ?? []) {
-    take(cut.steers);
-    emit(cut.at, cut.card);
-    before.push(cut.after);
-    order = cut.order;
-  }
-  const trailingSteer = steer < steers.length;
-  take(steers.length);
-  emit(m.parts.length);
-  // An exchange can end on its card. Do not create an empty copy of the work just for the footer.
-  if (!pieces.length || (before.length && trailingSteer)) pieces.push({ before, parts: [], ...(order && { order }) });
-  return pieces;
-}
-
 /**
  * The input after a draft is added: the user's text stays exactly as typed (trailing spaces, indentation, blank lines
  * included), and the draft starts its own paragraph after it.
@@ -148,63 +105,17 @@ export function appendDraft(text: string, draft: string): string {
   return text + gap + draft;
 }
 
-/** One stretch of a run cut by the CEO messages it took in (P01S04C06). */
-export interface Piece {
-  parts: Part[];
-  card?: string;
-  /** Carries the head: badge, model, routing. */
-  first: boolean;
-  /** Carries the status and the footer. */
-  last: boolean;
-}
-
-interface MessageRow {
-  key: string;
-  message: ChatMessage;
-  index: number;
-  piece?: Piece;
-}
-
 // Each webview update replaces changed messages. Reuse the pieces of unchanged runs for memoized views.
-const stretches = new WeakMap<ChatMessage, { before: string[]; piece: Piece; order: number }[]>();
+const stretches = new WeakMap<ChatMessage, ReturnType<typeof messageStretches>>();
 
-function messageStretches(m: ChatMessage) {
-  const saved = stretches.get(m);
-  if (saved) return saved;
-  const rows = runPieces(m).map(({ before, parts, order = 0, card }, k, all) => ({
-    before, order, piece: { parts, card, first: k === 0, last: k === all.length - 1 },
-  }));
-  stretches.set(m, rows);
-  return rows;
-}
-
-/** Leave user messages in the transcript. Move only the output after a cut, never an intervening side reply. */
-export function messageRows(messages: readonly ChatMessage[]): MessageRow[] {
-  const positions = new Map<string, number>();
-  const after = new Map<number, { row: MessageRow; order: number }[]>();
-  const rows: MessageRow[] = [];
-  messages.forEach((m, i) => positions.set(m.id, i));
-  messages.forEach((message, index) => {
-    if (message.role !== 'agent' || (!message.splits?.length && !message.questionCuts?.length)) {
-      rows.push({ key: message.id, message, index });
-    } else {
-      // Multiple recipients share one bubble. Even if they read copies out of order, each run stays in order.
-      let anchor = index;
-      for (const [k, { before, piece, order }] of messageStretches(message).entries()) {
-        for (const id of before) anchor = Math.max(anchor, positions.get(id) ?? index);
-        const row = { key: k ? message.id + ':' + k : message.id, message, index, piece };
-        if (anchor === index && !order) rows.push(row);
-        else {
-          const group = after.get(anchor) ?? [];
-          group.push({ row, order });
-          after.set(anchor, group);
-        }
-      }
-    }
-    const continuations = after.get(index);
-    if (continuations) for (const { row } of continuations.sort((a, b) => a.order - b.order)) rows.push(row);
+export function messageRows(messages: readonly ChatMessage[]) {
+  return orderedRows(messages, m => {
+    const saved = stretches.get(m);
+    if (saved) return saved;
+    const rows = messageStretches(m);
+    stretches.set(m, rows);
+    return rows;
   });
-  return rows;
 }
 
 type PendingGuide = { kind: 'guide'; id: string; text: string; copies: Followup[]; locked: boolean; unconfirmed: boolean };
