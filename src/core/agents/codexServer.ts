@@ -9,7 +9,7 @@ import { type Logger, launcher, nullLogger, truncate, tryParseJson } from '../pr
 import { shortPath } from './claude';
 import { acceptsQuestions } from '../questions';
 import { CodexQuestions } from './codexQuestions';
-import { memberInstructions, memberName } from './memberTools';
+import { memberName } from './memberTools';
 
 /** An error reply from the app server, or (code `GONE`) no reply: the server went away, was closed or kept silent. */
 export class CodexRpcError extends Error {
@@ -60,7 +60,7 @@ export class CodexServer {
 
   constructor(
     private readonly binary: () => Promise<string>,
-    private readonly log: Logger = nullLogger,
+    readonly log: Logger = nullLogger,
   ) {}
 
   // Sharing the endpoint keeps the same registration valid on a live thread/resume.
@@ -388,6 +388,17 @@ export function sandboxFor(autonomy: Autonomy): { mode: string; policy: object }
   return { mode: 'danger-full-access', policy: { type: 'dangerFullAccess' } };
 }
 
+export const OWN_UNREAD = 'codex: config/read failed; the thread gets the team\'s rules without the user\'s own developer_instructions';
+
+/**
+ * `developerInstructions` for a thread: Codex keeps them apart from the messages and puts them back when it compacts.
+ * The field replaces the user's own `developer_instructions`, so those go along (`read`: what `config/read` returned).
+ */
+export function withOwnInstructions(read: any, systemPrompt: string | undefined): { developerInstructions?: string } {
+  const own = read?.config?.developer_instructions;
+  return systemPrompt ? { developerInstructions: typeof own === 'string' && own.trim() ? `${own}\n\n${systemPrompt}` : systemPrompt } : {};
+}
+
 /**
  * One turn on the app server: resumes the request's thread (or starts one), starts a turn with this request's model,
  * effort, folder, sandbox and schema, and turns the thread's notifications into Harness events until the turn ends.
@@ -448,7 +459,8 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
     ready?.(!!turn.cards);
     if (ready && turn.cards && req.inbox) delete req.inbox.memberReady;
     ready = undefined;
-    const thread = { model: req.model ?? null, cwd: req.cwd, approvalPolicy: 'never', sandbox: sandbox.mode, config };
+    const own = req.systemPrompt && await server.request('config/read', { cwd: req.cwd }).catch((e) => server.log.error(`${OWN_UNREAD}: ${e}`));
+    const thread = { model: req.model ?? null, cwd: req.cwd, approvalPolicy: 'never', sandbox: sandbox.mode, config, ...withOwnInstructions(own, req.systemPrompt) };
     if (threadId) {
       // Listen first: a resumed thread reports its running token count, which this turn's usage counts from.
       unlisten = server.listen(threadId, turn);
@@ -467,10 +479,9 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
       onEvent({ kind: 'session', id: threadId });
     }
     if (signal.aborted) return turn.outcome(threadId);
-    const extra = req.memberTool ? ' ' + memberInstructions : '';
     const reply = await server.request('turn/start', {
       threadId,
-      input: [{ type: 'text', text: turn.cards ? prompt + '\n\n[Harness] ' + turn.cards.instructions + extra : prompt, text_elements: [] }],
+      input: [{ type: 'text', text: prompt, text_elements: [] }],
       cwd: req.cwd,
       approvalPolicy: 'never',
       sandboxPolicy: sandbox.policy,

@@ -1,12 +1,12 @@
-import { createHash } from 'node:crypto';
-import { readFile, readdir } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { t } from '../../i18n';
 import type { AgentAdapter, AgentEvent, AgentId, AgentLimits, AgentStatus, Autonomy, ContextUsage, RunOutcome, RunRequest, Usage } from '../types';
 import { type JsonlRun, type Logger, nullLogger, resolveBinaries, resolveBinary, runJsonl, truncate, tryParseJson } from '../proc';
 import { acceptsQuestions } from '../questions';
-import { OpenCodeTimers } from './opencodeQuestions';
+import { memberToolNames, OpenCodeTimers } from './opencodeQuestions';
 import { runInteractive } from './opencodeServer';
 import { shortPath } from './claude';
 
@@ -42,6 +42,9 @@ interface Rule {
  * Both paths apply the same permission override and member home.
  */
 export class OpenCodeAdapter implements AgentAdapter {
+  /** OpenCode reads `instructions` files for every request and tells the model itself when one changed. */
+  readonly standing = { live: true, tools: 'When the question tool is offered, use it for user input. Never ask for secrets or permissions.' };
+
   // The setting can change between two runs, so both are read each time.
   userQuestions() { return this.member().textQuestions === true ? 'text' as const : 'interactive' as const; }
   get memberQuestions(): boolean { return this.userQuestions() === 'interactive'; }
@@ -50,7 +53,22 @@ export class OpenCodeAdapter implements AgentAdapter {
     readonly id: AgentId,
     private readonly member: () => OpenCodeMember,
     private readonly log: Logger = nullLogger,
+    /** Where the standing rules are written for the CLI to read. */
+    private readonly rulesDir = join(tmpdir(), 'harness-rules'),
   ) {}
+
+  /** One file per text, and left alone once written: another tab's CLI may be reading it. */
+  private async writeRules(text: string): Promise<string> {
+    const file = join(this.rulesDir, createHash('sha256').update(text).digest('hex').slice(0, 16) + '.md');
+    if (await readFile(file, 'utf8').catch(() => undefined) !== text) {
+      await mkdir(this.rulesDir, { recursive: true });
+      // Put in place whole: another tab may be starting with the same text.
+      const part = file + '.' + randomUUID();
+      await writeFile(part, text);
+      await rename(part, file);
+    }
+    return file;
+  }
 
   async detect(): Promise<AgentStatus> {
     const path = await this.binary();
@@ -131,10 +149,11 @@ export class OpenCodeAdapter implements AgentAdapter {
       if (req.sessionId) args.push('--session', req.sessionId);
       if (req.ephemeral) args.push('--archived');
       if (autonomy === 'full') args.push('--auto');
-      // No system prompt flag: new sessions get the brief inline, as with Codex.
-      const brief = !req.sessionId && req.systemPrompt ? req.systemPrompt + '\n\n---\n\n' : '';
-      const prompt = brief + req.prompt;
-      const runEnv = { ...env, OPENCODE_CONFIG_CONTENT: opencodeConfig(autonomy, req.cwd, home, agents) };
+      // OpenCode prefixes the names of the teammate tools: a local model needs to be told which ones they are.
+      const named = this.memberQuestions && !req.ephemeral ? `\n\n[Harness] Here these tools are called ${memberToolNames(req.cwd).tools.join(' and ')}.` : '';
+      const rules = req.systemPrompt && await this.writeRules(req.systemPrompt + named);
+      const config = (tools?: string[]) => opencodeConfig(autonomy, req.cwd, home, agents, tools, rules);
+      const runEnv = { ...env, OPENCODE_CONFIG_CONTENT: config() };
 
       // Full access has a shell, which no permission rule stops from writing the member's config: say so afterwards.
       const before = autonomy === 'full' ? await configDigest(home) : undefined;
@@ -144,8 +163,7 @@ export class OpenCodeAdapter implements AgentAdapter {
       try {
         if (interactive || req.textTurn) {
           used = await runInteractive({
-            binary: path, agents, agent, req, timers, env, signal: ac.signal, prompt, ready,
-            config: (tools) => opencodeConfig(autonomy, req.cwd, home, agents, tools),
+            binary: path, agents, agent, req, timers, env, signal: ac.signal, prompt: req.prompt, ready, config,
             handle: (event) => state.handle(event),
           });
           // A fresh CLI invocation could silently create a conversation under a missing ID.
@@ -157,7 +175,7 @@ export class OpenCodeAdapter implements AgentAdapter {
           // The non-interactive command reads through EOF before it begins.
           // Avoid a second, incompatible title-generation request on the local text fallback.
           if (req.textTurn && !req.sessionId) args.push('--title', 'Harness ' + new Date().toISOString());
-          const stdin = req.textTurn ? brief + req.textFallback : prompt;
+          const stdin = req.textTurn ? req.textFallback! : req.prompt;
           res = await runJsonl(path, args, { cwd: req.cwd, stdin, signal: ac.signal, env: runEnv, log: this.log }, (line) => {
             if (!expired) timers.event();
             state.handle(tryParseJson(line));
@@ -397,10 +415,11 @@ export function opencodePermissions(autonomy: Autonomy, cwd: string, home: strin
 }
 
 /** The `OPENCODE_CONFIG_CONTENT` of a run: the rules at the top and in every agent, so no agent's own allowances win. */
-export function opencodeConfig(autonomy: Autonomy, cwd: string, home: string, agents: string[], tools: string[] = []): string {
+export function opencodeConfig(autonomy: Autonomy, cwd: string, home: string, agents: string[], tools: string[] = [], rules?: string): string {
   const permissions = opencodePermissions(autonomy, cwd, home);
   for (const action of tools) permissions.push({ action, resource: '*', effect: 'allow' });
-  return JSON.stringify({ permissions, agents: Object.fromEntries(agents.map((a) => [a, { permissions }])) });
+  // Added to the instructions in the member's own config.
+  return JSON.stringify({ permissions, ...(rules && { instructions: [rules] }), agents: Object.fromEntries(agents.map((a) => [a, { permissions }])) });
 }
 
 /** A path as OpenCode may match it: absolute, and with `rel` also relative to the working folder; both slashes. */

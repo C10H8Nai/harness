@@ -5,12 +5,12 @@ import { t } from '../../i18n';
 import { memberName, memberTools } from './memberTools';
 import type { MemberTool, AskUser, Question, QuestionReply } from '../types';
 
-const instructions = 'When you need the user to answer, use the Harness ask_user tool, not request_user_input_async. ' +
+export const askUserInstructions = 'When you need the user to answer, use the Harness ask_user tool, not request_user_input_async. ' +
   'If the script is still running, keep calling wait on the same cell until the tool returns. Do not end the turn or ask again while waiting.';
 
 const tool = {
   name: 'ask_user',
-  description: instructions + ' Use one form with unique question IDs. Omit options for free text. Answers enter conversation history. Never ask for secrets or permissions.',
+  description: askUserInstructions + ' Use one form with unique question IDs. Omit options for free text. Answers enter conversation history. Never ask for secrets or permissions.',
   annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   inputSchema: {
     type: 'object', required: ['questions'], additionalProperties: false,
@@ -104,7 +104,6 @@ const key = (thread: string, turn: string, call: string) => JSON.stringify([thre
  * MCP client ID (often 2 on every thread) nor the form's keys are globally unique.
  */
 export class CodexQuestions {
-  readonly instructions = instructions;
   readonly name = 'harness_' + randomUUID().replaceAll('-', '').slice(0, 16);
   private readonly path = '/' + randomUUID();
   private readonly http = createServer((req, res) => {
@@ -204,7 +203,7 @@ export class CodexQuestions {
     };
     const p = m.params;
     if (m.method === 'initialize') {
-      send({ result: { protocolVersion: p?.protocolVersion, capabilities: { tools: {} }, instructions, serverInfo: { name: this.name, version: '1' } } });
+      send({ result: { protocolVersion: p?.protocolVersion, capabilities: { tools: {} }, instructions: askUserInstructions, serverInfo: { name: this.name, version: '1' } } });
     } else if (m.method === 'tools/list') send({ result: { tools: [tool, ...memberTools] } });
     else if (m.method === 'ping') send({ result: {} });
     else if (m.method === 'tools/call' && (p?.name === tool.name || memberName(p?.name))) {

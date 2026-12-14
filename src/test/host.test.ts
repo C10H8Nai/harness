@@ -1311,7 +1311,7 @@ const handle = (input) => {
   }
   // A turn's prompt comes as a stream-json user message; /compact as plain text.
   const prompt = msg && msg.type === 'user' ? msg.message.content.map((c) => c.text).join('') : input;
-  fs.appendFileSync(${JSON.stringify(log)}, 'claude ' + args.join(' ') + '\\t' + prompt.split('\\n').join('|') + '\\n');
+  fs.appendFileSync(${JSON.stringify(log)}, 'claude ' + args.join(' ').split('\\n').join('|') + '\\t' + prompt.split('\\n').join('|') + '\\n');
   const r = args.indexOf('--resume');
   const sid = r >= 0 ? args[r + 1] : ${next('claude-n', 'claude-s')};
   if (prompt.startsWith('/compact')) {
@@ -1344,6 +1344,7 @@ if (args[0] === 'app-server') {
     if (m.method === 'thread/start' || m.method === 'thread/resume') {
       const tid = m.method === 'thread/resume' ? p.threadId : ${next('codex-n', 'codex-t')};
       threads.set(tid, m.method === 'thread/resume');
+      if (m.method === 'thread/resume') fs.writeFileSync(${JSON.stringify(join(dir, 'codex-rules'))}, p.developerInstructions || '');
       return say({ id: m.id, result: { thread: { id: tid } } });
     }
     if (m.method === 'turn/start') {
@@ -1360,6 +1361,7 @@ if (args[0] === 'app-server') {
       return say({ method: 'turn/completed', params: { threadId: tid, turn: { id: 'u-' + tid, status: 'completed', error: null } } });
     }
     if (line.includes('"account/rateLimits/read"')) process.exit(0);
+    if (m.method === 'config/read') return say({ id: m.id, result: { config: {} } });
     if (line.includes('"skills/list"')) say({ id: 2, result: { data: [{ cwd: 'p', errors: [], skills: [{ name: 'agents-echo', description: 'Echo', enabled: true }, { name: 'off', description: 'x', enabled: false }] }] } });
     if (line.includes('"thread/compact/start"')) {
       const tid = JSON.parse(line).params.threadId;
@@ -1433,8 +1435,9 @@ process.stdin.on('end', () => {
     await settle(4);
     const compacted = calls().slice(before);
     assert.equal(compacted.length, 2, compacted.join('\n'));
-    assert.match(compacted[0], new RegExp(`^claude .*--resume ${a.sessions.claude!.id}\\b.*\\t/compact keep the to-dos$`));
+    assert.match(compacted[0], new RegExp(`^claude .*--resume ${a.sessions.claude!.id}\\b.* --append-system-prompt .*<!-- next: … -->.*\\t/compact keep the to-dos$`));
     assert.equal(compacted[1], `codex compact\t${a.sessions.codex!.id}`);
+    assert.match(readFileSync(join(dir, 'codex-rules'), 'utf8'), /<!-- next: … -->/, 'a compacted thread keeps the team\'s rules (P01S22)');
     const replies = last()!.conversation.messages.filter((m) => m.command?.startsWith('/compact'));
     assert.deepEqual(replies.map((m) => [m.agent, m.status, m.parts.map((p: any) => p.text).join('')]), [
       ['claude', 'done', 'Context compacted: 61.6k → 27.3k tokens.'],
@@ -1494,6 +1497,7 @@ process.stdin.on('end', () => {
     await settle(14);
     const [greet, skill] = calls().slice(quiet);
     assert.match(greet, /--permission-mode dontAsk --allowedTools Read/);
+    assert.match(greet, /--resume \S+ --append-system-prompt You are Claude.*<!-- next: … -->/, 'a resumed session is given the rules as well (P01S22)');
     assert.match(greet, /\t\/greet world$/, 'no read-only hint appended to the arguments');
     assert.match(skill, /sandbox_mode="?read-only"?/);
     assert.match(skill, /\t\$agents-echo$/);

@@ -108,7 +108,7 @@ export async function runLocalQuestion(
     // The previous ID binds this answer; only the new ID may open another card.
     const next = randomUUID();
     const prompt = JSON.stringify({ type: 'answer', version: 1, request, answer, nextQuestion: example(next) });
-    turn = { ...base, sessionId: id, prompt, systemPrompt: undefined, textTurn: current };
+    turn = { ...base, sessionId: id, prompt, textTurn: current };
     request = next;
   }
 }

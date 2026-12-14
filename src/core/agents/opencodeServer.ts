@@ -6,7 +6,6 @@ import { resolve } from 'node:path';
 import { t } from '../../i18n';
 import { launcher } from '../proc';
 import type { RunRequest, SteerResult } from '../types';
-import { memberInstructions } from './memberTools';
 import { OpenCodeMembers, openCodeForm, type OpenCodeTimers } from './opencodeQuestions';
 
 type Options = {
@@ -162,12 +161,10 @@ export async function runInteractive(o: Options): Promise<boolean> {
       if (data?.sessionID !== session.id || data.type !== 'user' || !safeId(data.id)) throw lost();
       return data.id;
     }
-    const hint = 'Use the native question tool for user input. Never ask for secrets or permissions.' +
-      (mcp ? ' ' + memberInstructions + ' Tools for this run: ' + mcp.names.join(', ') + '.' : '');
     attempted = true;
     let cancelled = false;
     if (req.textTurn && !req.textTurn()) throw Error(t().question.localUnavailable);
-    let first = await prompt(req.textTurn ? o.prompt : o.prompt + '\n\n[Harness] ' + hint);
+    let first = await prompt(o.prompt);
     handle({ sessionID: session.id });
     if (req.inbox && mcp) {
       writable = true;

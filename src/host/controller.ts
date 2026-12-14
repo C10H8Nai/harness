@@ -261,7 +261,7 @@ export class Controller implements vscode.Disposable {
       const id = memberKey(String(e.id ?? ''));
       extra.set(id, e);
       extraAt.set(id, at);
-      this.adapters[id] = new OpenCodeAdapter(id, () => this.extra.get(id) ?? {}, logger);
+      this.adapters[id] = new OpenCodeAdapter(id, () => this.extra.get(id) ?? {}, logger, vscode.Uri.joinPath(this.context.globalStorageUri, 'rules').fsPath);
     });
     this.extra = extra;
     this.extraAt = extraAt;
