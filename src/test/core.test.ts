@@ -4442,6 +4442,7 @@ test('guide fix: a woken colleague sees confirmed directions once without skippi
   assert.equal(calls[1].req.sessionId, 'old-page-A');
   assert.match(calls[1].req.prompt, /ALLOW-42/);
   assert.doesNotMatch(calls[1].req.prompt, /PRIVATE-PENDING|PARTIAL-DRAFT/);
+  assert.match(calls[1].req.prompt, /ask_member with clarifies/, 'told next to the question, or a small model answers without asking back (P01S22)');
   assert.equal(calls[0].inputs.length, 1);
   assert.ok(session.orch.retract('pending'));
   calls[1].req.memberTool!('reply_member', { question_id: conv.messages[1].questions![0].id, answer: ['ok'] }, () => true)(true);
