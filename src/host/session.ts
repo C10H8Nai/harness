@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type * as vscode from 'vscode';
 import { chatMembers } from '../core/members';
 import { withValidPrefs } from '../core/restore';
-import { withoutRoles } from '../core/roles';
+import { withoutRoles, type PrefsChange } from '../core/roles';
 import { newConversation, Orchestrator, parseMentions, type OrchestratorDeps } from '../core/orchestrator';
 import { keptChat, type AgentId, type ComposerDraft, type Conversation, type PreferencePick, type Prefs, type QueuedView } from '../core/types';
 import type { ToHost, ToWebview } from '../protocol';
@@ -37,7 +37,7 @@ export class ChatSession {
     private readonly store: ConversationStore,
     private readonly changed: () => void,
     private readonly historyChanged: () => void,
-    private readonly savePrefs: (prefs: Prefs, picked?: PreferencePick) => void,
+    private readonly savePrefs: (prefs: Prefs, change?: PrefsChange) => void,
   ) {
     this.orch = new Orchestrator({
       ...deps,
@@ -68,10 +68,16 @@ export class ChatSession {
     });
   }
 
+  /** The user changed a setting of this chat: new tabs start from that choice. */
   setPrefs(value: Prefs, picked?: PreferencePick): void {
-    const prefs = withValidPrefs(value);
-    this.prefs = prefs;
-    this.savePrefs(prefs, picked);
+    // The roster may have shrunk since: a member who is gone is no change made here.
+    this.usePrefs(value, { before: withValidPrefs(this.prefs), picked });
+  }
+
+  /** A message arrives with its chat's settings. Sending it is no new choice for other tabs. */
+  usePrefs(value: Prefs, change?: PrefsChange): void {
+    this.prefs = withValidPrefs(value);
+    this.savePrefs(this.prefs, change);
     this.changed();
   }
 
@@ -79,7 +85,7 @@ export class ChatSession {
   async run(m: RunRequest, phone = false): Promise<void> {
     switch (m.type) {
       case 'send': {
-        this.setPrefs(m.prefs);
+        this.usePrefs(m.prefs);
         if (!m.text.trim()) return;
         // Roles are picked on the desktop (P01S08): a message from the phone is routed as before, the chat keeps its roles.
         const sent = m.phone ? { ...m, prefs: withoutRoles(m.prefs) } : m;

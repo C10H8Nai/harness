@@ -1,7 +1,7 @@
 import { pickReviewer } from './members';
 import { formatReset, t } from '../i18n';
 import { spentUntil } from './quota';
-import { AGENT_IDS, type AgentId, type AgentLimits, type Mode, type PreferencePick, type Prefs, type Role } from './types';
+import { AGENT_IDS, type AgentId, type AgentLimits, type Effort, type Mode, type PreferencePick, type Prefs, type Role } from './types';
 
 /**
  * Roles the CEO may hand-pick per chat (P01S08). Each sits next to its mode in the mode menu. A picked agent keeps
@@ -64,16 +64,66 @@ export function roleBlocked(
   return scope && !scope.includes(agent) ? why.notRecipient : undefined;
 }
 
-/** A send from another tab carries that tab's stale picks. Only a menu action changes the selected field. */
-export function chatDefaults(previous: Prefs, current: Prefs, picked?: PreferencePick): Prefs {
-  const next = {
-    ...withoutRoles(current),
-    mode: picked === 'mode' ? current.mode : previous.mode,
-    ...(previous.roles && { roles: previous.roles }),
-  };
-  const base = pickReviewer(next, picked === 'reviewer' ? current.reviewer : previous.reviewer);
-  switch (picked) {
-    case 'owner': case 'lead': case 'moderator': return pickRole(base, picked, current.roles?.[picked]);
-    default: return base;
+/** A fresh sidebar chat keeps the sidebar's settings. Its mode, roles and reviewer are the last ones picked anywhere. */
+export function sidebarStart(defaults: Prefs, sidebar: Prefs): Prefs {
+  const next = { ...withoutRoles(sidebar), mode: defaults.mode, ...(defaults.roles && { roles: defaults.roles }) };
+  return pickReviewer(next, defaults.reviewer);
+}
+
+/** A choice made by hand in one chat: its settings until then, and the menu that was used. */
+export interface PrefsChange {
+  before: Prefs;
+  picked?: PreferencePick;
+}
+
+/**
+ * What the next new tab starts from (P01S08). Only what was changed counts: the rest of that chat can be older than a
+ * choice made in another tab. Mode, roles and reviewer go by `picked`, as an example prompt switches the mode too.
+ * `takes` tells whether a member's model has an effort: choices from two tabs may not fit together.
+ */
+export function chatDefaults(
+  defaults: Prefs, current: Prefs, { before, picked }: PrefsChange,
+  takes: (agent: AgentId, model: string, effort: Effort) => boolean = () => true,
+): Prefs {
+  const { agents: _, models: __, efforts: ___, ...rest } = defaults;
+  const agents = current.agents?.join() === before.agents?.join() ? defaults.agents : current.agents;
+  const models = changedPins(defaults.models, before.models, current.models);
+  const chosen = { ...current.efforts };
+  for (const id of AGENT_IDS) {
+    // The menu unpins an effort the new model lacks. Nobody chose that, so an effort picked in another tab stays.
+    if (current.models?.[id] !== before.models?.[id]) chosen[id] ??= before.efforts?.[id];
   }
+  const efforts = changedPins(defaults.efforts, before.efforts, chosen);
+  for (const id of AGENT_IDS) {
+    const model = models[id], effort = efforts[id];
+    if (model && effort && !takes(id, model, effort)) delete efforts[id];
+  }
+  const next: Prefs = {
+    ...rest,
+    ...(current.profile !== before.profile && { profile: current.profile }),
+    ...(current.autonomy !== before.autonomy && { autonomy: current.autonomy }),
+    ...(current.autopilot !== before.autopilot && { autopilot: current.autopilot }),
+    ...(agents && { agents }),
+    ...(Object.keys(models).length && { models }),
+    ...(Object.keys(efforts).length && { efforts }),
+  };
+  switch (picked) {
+    case 'mode': return { ...next, mode: current.mode };
+    case 'reviewer': return pickReviewer(next, current.reviewer);
+    case 'owner': case 'lead': case 'moderator': return pickRole(next, picked, current.roles?.[picked]);
+    default: return next;
+  }
+}
+
+type Pins<T> = Partial<Record<AgentId, T>>;
+
+/** Each member's pin is a choice of its own; one taken off goes back to automatic. */
+function changedPins<T>(defaults?: Pins<T>, before?: Pins<T>, current?: Pins<T>): Pins<T> {
+  const pins: Pins<T> = { ...defaults };
+  for (const id of AGENT_IDS) {
+    if (current?.[id] === before?.[id]) continue;
+    if (current?.[id] === undefined) delete pins[id];
+    else pins[id] = current[id];
+  }
+  return pins;
 }

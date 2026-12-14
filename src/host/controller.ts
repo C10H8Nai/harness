@@ -1,4 +1,4 @@
-import { geminiVariant } from '../core/geminiModels';
+import { geminiLevels, geminiVariant } from '../core/geminiModels';
 import { mkdirSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -14,7 +14,7 @@ import { GeminiAdapter } from '../core/agents/gemini';
 import { ChatSession, type SharedDeps } from './session';
 import type { BridgeTarget } from './telegram/bridge';
 import { pickReviewer, withoutEmptyPick } from '../core/members';
-import { chatDefaults, pickRole } from '../core/roles';
+import { chatDefaults, pickRole, sidebarStart } from '../core/roles';
 import { readPanelMemory, withValidPrefs } from '../core/restore';
 import { OpenCodeAdapter, openCodeCandidates, type OpenCodeMember } from '../core/agents/opencode';
 import { mentionTaken } from '../core/orchestrator';
@@ -31,6 +31,7 @@ import {
   type AgentLimits,
   type AgentStatus,
   type Autonomy,
+  type Effort,
   type Exhaustion,
   type NativeCommand,
   type Prefs,
@@ -390,11 +391,22 @@ export class Controller implements vscode.Disposable {
     return disabled(prefs.reviewer) ? pickReviewer(prefs) : prefs;
   }
 
+  /** The same rule as the member menu: true as long as the CLI has not said what the model takes. */
+  private takesEffort(id: AgentId, model: string, effort: Effort): boolean {
+    if (id === 'gemini') {
+      const choices = this.modelChoices(id);
+      return !choices.length || geminiLevels(choices, model).includes(effort);
+    }
+    return this.adapters[id]?.modelEfforts?.()[model]?.includes(effort) ?? true;
+  }
+
   private createSession(kind: 'sidebar' | 'panel', prefs = this.defaultPrefs): ChatSession {
     const session: ChatSession = new ChatSession(kind, withValidPrefs(prefs), this.sharedDeps, this.store,
-      () => this.scheduleEmit(session), () => this.scheduleEmit(), (value, picked) => {
-        const defaults = chatDefaults(this.defaultPrefs, withoutEmptyPick(value), picked);
-        void this.context.globalState.update('harness.prefs', defaults);
+      () => this.scheduleEmit(session), () => this.scheduleEmit(), (value, change) => {
+        if (change) {
+          const defaults = chatDefaults(this.defaultPrefs, value, change, (...pins) => this.takesEffort(...pins));
+          void this.context.globalState.update('harness.prefs', withoutEmptyPick(defaults));
+        }
         if (session.kind === 'sidebar') void this.context.workspaceState.update('harness.sidebarPrefs', value);
       });
     this.sessions.add(session);
@@ -477,7 +489,7 @@ export class Controller implements vscode.Disposable {
       }).finally(() => { this.takeDraft = undefined; this.requestDraft = undefined; });
       session.incomingDraft = draft.text || draft.attachments.length ? draft : undefined;
     }
-    const replacement = this.createSession('sidebar', chatDefaults(this.defaultPrefs, withoutEmptyPick(session.prefs)));
+    const replacement = this.createSession('sidebar', sidebarStart(this.defaultPrefs, withoutEmptyPick(session.prefs)));
     void this.context.workspaceState.update('harness.sidebarPrefs', replacement.prefs);
     replacement.webview = session.webview;
     session.webview = undefined;
@@ -650,7 +662,7 @@ export class Controller implements vscode.Disposable {
 
   newSidebarChat(): void {
     this.sidebarTouched = true;
-    const next = this.createSession('sidebar', chatDefaults(this.defaultPrefs, this.sidebar.prefs));
+    const next = this.createSession('sidebar', sidebarStart(this.defaultPrefs, this.sidebar.prefs));
     this.displaySidebar(next);
     void this.store.setLast(undefined);
   }
@@ -994,7 +1006,7 @@ export class Controller implements vscode.Disposable {
       case 'listCommands':
         return this.postCommands(session, m.agent);
       case 'nativeCommand': {
-        session.setPrefs(m.prefs);
+        session.usePrefs(m.prefs);
         // Typed in a chat this tab no longer shows (e.g. switched from the phone): it goes nowhere.
         if (m.chat !== session.orch.conversation.id) return void vscode.window.showWarningMessage(t().commands.otherChat);
         // Not queued behind other work: the orchestrator refuses it while this member is busy. The list is read
