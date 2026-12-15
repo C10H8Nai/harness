@@ -18,3 +18,28 @@ export function splitAttachments(text: string): { text: string; images: string[]
   }
   return { text: lines.join('\n'), images };
 }
+
+/** Resolve the file part of a Markdown destination exactly once, for previews, opening and copying. */
+export function fileLink(url: string): string | undefined {
+  const [path, anchor = ''] = url.split('#');
+  if (!path) return;
+  let file = path;
+  try {
+    file = decodeURIComponent(path);
+  } catch {
+    // Keep a stray percent sign as written.
+  }
+  if (hasScheme(file)) return;
+  const line = /^L(\d+)/.exec(anchor)?.[1];
+  return line ? `${file}:${line}` : file;
+}
+
+function hasScheme(path: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:/i.test(path) && !/^[a-z]:[\\/]/i.test(path);
+}
+
+/** Backticks contain literal paths, including spaces and percent signs. */
+export function imagePath(path: string | undefined): string | undefined {
+  if (!path || !IMAGE_FILE.test(path) || hasScheme(path) || /[\x00-\x1f]/.test(path)) return;
+  return path.replace(/\\/g, '/').replace(/^(?:\.\/)+(?=[^/])/, '');
+}

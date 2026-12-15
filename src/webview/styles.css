@@ -1751,6 +1751,29 @@ kbd {
   max-height: 220px;
 }
 
+.reply-images:not(:empty) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.reply-images .message-image {
+  min-width: 0;
+  max-width: 320px;
+  display: grid;
+  place-items: center;
+}
+
+.reply-images .message-image:hover {
+  border-color: var(--vscode-focusBorder);
+}
+
+.reply-images img {
+  width: 100%;
+  object-fit: contain;
+}
+
 .message-image .codicon {
   margin: 10px;
 }

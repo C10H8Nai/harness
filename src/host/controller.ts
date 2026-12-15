@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import * as vscode from 'vscode';
 import { imagePreview, onAgentsHost, promptPath, saveAttachment } from '../core/attach';
-import { IMAGE_FILE } from '../core/paths';
+import { fileLink, IMAGE_FILE } from '../core/paths';
 import { findCliFiles, isWorkspaceFile, localLocations, listCliEntries, probeCli } from '../core/cliDetectors';
 import { ClaudeAdapter } from '../core/agents/claude';
 import { agentName, applyLookChange, type LookChange, type LookOwner, type Looks } from '../core/appearance';
@@ -1099,9 +1099,11 @@ export class Controller implements vscode.Disposable {
   /** Pictures for the view that asked. Every path gets an answer, so the view stops waiting for the ones without a picture. */
   private async previews(webview: vscode.Webview, paths: string[]): Promise<void> {
     const cwd = this.cwd();
-    const items = paths.map((path) => ({ path, data: (vscode.workspace.isTrusted && imagePreview(path, cwd)) || '' }));
-    const msg: ToWebview = { type: 'previews', items };
-    void webview.postMessage(msg);
+    for (const path of paths) {
+      const data = (vscode.workspace.isTrusted && await imagePreview(path, cwd)) || '';
+      const msg: ToWebview = { type: 'previews', items: [{ path, data }] };
+      await webview.postMessage(msg);
+    }
   }
 
   /** A member's commands for the workspace folder, read from its CLI each time: skills come and go. */
@@ -1338,18 +1340,8 @@ export class Controller implements vscode.Disposable {
   /** A web address opens in the browser; a markdown link to a file (`[plan](docs/plan.md#L12)`) opens in the editor. */
   private async openLink(url: string): Promise<void> {
     if (/^https?:\/\//i.test(url)) return void (await vscode.env.openExternal(vscode.Uri.parse(url)));
-    // Other schemes (mailto:, command:, …) open nothing; `C:/…` is a Windows path, not a scheme.
-    if (/^[a-z][a-z0-9+.-]*:/i.test(url) && !/^[a-z]:[\\/]/i.test(url)) return;
-    const [path, anchor = ''] = url.split('#');
-    if (!path) return; // a heading in the same message
-    let file = path;
-    try {
-      file = decodeURIComponent(path); // markdown-it percent-encodes spaces and non-ASCII names
-    } catch {
-      // a stray % stays as written
-    }
-    const line = /^L(\d+)/.exec(anchor)?.[1];
-    return this.openFile(line ? `${file}:${line}` : file);
+    const ref = fileLink(url);
+    if (ref) return this.openFile(ref);
   }
 
   /**
@@ -1360,20 +1352,8 @@ export class Controller implements vscode.Disposable {
   async copyLink(context: unknown): Promise<void> {
     const { link, linkKind } = (context ?? {}) as { link?: unknown; linkKind?: unknown };
     if (typeof link !== 'string' || !link) return;
-    let ref = link;
-    if (linkKind !== 'file') {
-      // `C:/…` is a Windows path, not a scheme.
-      if (/^[a-z][a-z0-9+.-]*:/i.test(link) && !/^[a-z]:[\\/]/i.test(link)) return vscode.env.clipboard.writeText(link);
-      const [path, anchor = ''] = link.split('#');
-      if (!path) return vscode.env.clipboard.writeText(link);
-      try {
-        ref = decodeURIComponent(path); // markdown-it percent-encodes spaces and non-ASCII names
-      } catch {
-        ref = path;
-      }
-      const line = /^L(\d+)/.exec(anchor)?.[1];
-      if (line) ref += `:${line}`;
-    }
+    const ref = linkKind === 'file' ? link : fileLink(link);
+    if (!ref) return vscode.env.clipboard.writeText(link);
     // path, path:line, path:line:col, path:line-line
     const [, file, at] = /^(.*?)((?::\d+(?:-\d+)?(?::\d+)?)?)$/.exec(ref.trim())!;
     const uri = await this.findFile(file);

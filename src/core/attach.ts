@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
-import { IMAGE_FILE } from './paths';
+import { IMAGE_FILE, imagePath } from './paths';
 
 /** Where files that arrive as bytes (a pasted screenshot, a drop from the desktop) are kept: inside the project, so every agent's sandbox can read them. */
 export const ATTACH_DIR = join('.harness', 'attachments');
@@ -42,17 +43,32 @@ export function saveAttachment(cwd: string, name: string, data: Buffer, now = ne
 }
 
 /** Pictures travel to the webview as data URLs, so larger ones are shown as a file name. */
-const MAX_PREVIEW_BYTES = 4 * 1024 * 1024;
+const MAX_PREVIEW_BYTES = 40 * 1024 * 1024;
 const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp' };
 
-/** An image as a data URL for the chat to show; `undefined` when the file is not an image, is missing or is too large. */
-export function imagePreview(file: string, cwd: string): string | undefined {
-  const ext = IMAGE_FILE.exec(file)?.[1].toLowerCase();
-  if (!ext) return undefined;
+/** Check before stat: even probing a UNC path can contact the server. Never accept device paths. */
+export function previewPath(file: string, cwd: string): string | undefined {
+  const path = imagePath(file);
+  if (!path) return;
+  if (path.startsWith('//')) {
+    const share = /^\/\/([^/]+)\/([^/]+)\//.exec(path);
+    if (!share || ['?', '.', '..'].includes(share[1])) return;
+    const root = cwd.replace(/\\/g, '/').toLowerCase() + '/';
+    if (!root.startsWith(share[0].toLowerCase())) return;
+  }
+  return isAbsolute(path) ? path : join(cwd, path);
+}
+
+/** A missing, non-regular or oversized file has no preview. Never search for a similar name. */
+export async function imagePreview(file: string, cwd: string): Promise<string | undefined> {
+  const path = previewPath(file, cwd);
+  if (!path) return;
+  const ext = IMAGE_FILE.exec(path)![1].toLowerCase();
   try {
-    const path = isAbsolute(file) ? file : join(cwd, file);
-    if (statSync(path).size > MAX_PREVIEW_BYTES) return undefined;
-    return `data:${MIME[ext]};base64,${readFileSync(path).toString('base64')}`;
+    const info = await stat(path);
+    if (!info.isFile() || info.size > MAX_PREVIEW_BYTES) return;
+    const bytes = await readFile(path);
+    if (bytes.length <= MAX_PREVIEW_BYTES) return `data:${MIME[ext]};base64,${bytes.toString('base64')}`;
   } catch {
     return undefined;
   }
