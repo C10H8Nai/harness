@@ -1,5 +1,5 @@
 import { geminiVariant } from '../../core/geminiModels';
-import { Fragment, createContext, memo, useContext, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, createContext, memo, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { usable } from '../../core/members';
 import { splitAttachments } from '../../core/paths';
 import { stripPlanBlock } from '../../core/plan';
@@ -20,6 +20,7 @@ import {
 } from '../../core/types';
 import { t, teamStatusLabel } from '../../i18n';
 import { usePreview } from '../previews';
+import { replyImages } from '../replyImages';
 import { type Piece, cx, formatDuration, formatTokens, isFileTool, messageTime, toolIcon } from '../util';
 import { post } from '../vscode';
 import { hideStreamingSuggestion } from '../suggestion';
@@ -103,15 +104,40 @@ function UserMessage({ message }: { message: ChatMessage }) {
   );
 }
 
-/** An image the CEO's message names, shown as a picture. Without one (missing, too large) the path stays, and still opens the file. */
-function MessageImage({ path }: { path: string }) {
-  const data = usePreview(path);
+/** The original text survives in replies, so only an unavailable user attachment needs a fallback. */
+function MessageImage({ path, reply = false }: { path: string; reply?: boolean }) {
+  const preview = usePreview(path, reply);
+  if (reply && !preview) return null;
   return (
-    <button className={cx('message-image', data === '' && 'missing')} title={path} onClick={() => post({ type: 'openFile', path })}>
-      {data ? <img src={data} alt={path} /> : data === '' ? path : <i className="codicon codicon-loading codicon-modifier-spin" />}
+    <button className={cx('message-image', preview === null && 'missing')} title={path} onClick={() => post({ type: 'openFile', path })}>
+      {preview ? <img src={preview.src} alt={path} /> : preview === null ? path : <i className="codicon codicon-loading codicon-modifier-spin" />}
     </button>
   );
 }
+
+function ReplyImages({ paths }: { paths: string[] }) {
+  const row = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    const target = row.current!;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setNear(true);
+        observer.disconnect();
+      }
+    }, { root: target.closest('.messages'), rootMargin: '320px 0px' });
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <div className="reply-images" ref={row}>
+      {near && paths.map(path => <MessageImage key={path} path={path} reply />)}
+    </div>
+  );
+}
+
+// All rows of a split reply share one immutable webview snapshot.
+const imageRows = new WeakMap<ChatMessage, Map<number, string[]>>();
 
 /** The message's own time in its top right corner; the date and seconds in the tooltip. */
 function MessageTime({ ts }: { ts: number }) {
@@ -125,6 +151,8 @@ function MessageTime({ ts }: { ts: number }) {
 
 function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props) {
   const agent = m.agent;
+  const images = imageRows.get(m) ?? replyImages(m);
+  imageRows.set(m, images);
   const live = m.status === 'streaming' || m.status === 'routing';
   const asking = m.questions?.some((q) => q.status === 'waiting' || q.status === 'sending');
   const head = piece?.first ?? true;
@@ -171,7 +199,12 @@ function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props)
 
         <div className={cx('msg-content', collapsible && !expanded && 'collapsed')}>
           {/* The turn over and only background tasks left (P01S14): its tools show as done, none is still going. */}
-          <Parts start={piece && own.length ? m.parts.indexOf(own[0]) : 0} parts={live && tail ? hideStreamingSuggestion(parts) : parts} live={live && tail && !asking && !m.turnEnded} />
+          <Parts
+            start={piece && own.length ? m.parts.indexOf(own[0]) : 0}
+            parts={live && tail ? hideStreamingSuggestion(parts) : parts}
+            live={live && tail && !asking && !m.turnEnded}
+            images={images}
+          />
         </div>
         {m.incoming?.map((ref, i) => {
           if (!shows(ref.id)) return null;
@@ -258,7 +291,7 @@ function RouteReason({ route }: { route: RouteInfo }) {
   );
 }
 
-function Parts({ parts, live, start }: { parts: Part[]; live: boolean; start: number }) {
+function Parts({ parts, live, start, images }: { parts: Part[]; live: boolean; start: number; images: Map<number, string[]> }) {
   // Consecutive tool calls collapse into one group between paragraphs of text.
   const blocks: ({ kind: 'text'; text: string; part: number } | { kind: 'tools'; tools: ToolPart[] })[] = [];
   for (const [index, p] of parts.entries()) {
@@ -272,9 +305,16 @@ function Parts({ parts, live, start }: { parts: Part[]; live: boolean; start: nu
   }
   return (
     <>
-      {blocks.map((b, i) =>
-        b.kind === 'text' ? <Markdown key={i} text={b.text} part={b.part} /> : <ToolGroup key={i} tools={b.tools} live={live && i === blocks.length - 1} />,
-      )}
+      {blocks.map((b, i) => {
+        if (b.kind === 'tools') return <ToolGroup key={i} tools={b.tools} live={live && i === blocks.length - 1} />;
+        const paths = images.get(b.part);
+        return (
+          <Fragment key={i}>
+            <Markdown text={b.text} part={b.part} />
+            {paths && <ReplyImages paths={paths} />}
+          </Fragment>
+        );
+      })}
     </>
   );
 }

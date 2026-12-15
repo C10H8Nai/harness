@@ -722,17 +722,16 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
 function AttachmentChip({ path, onRemove }: { path: string; onRemove: () => void }) {
   const image = IMAGE_FILE.test(path);
   const preview = usePreview(image ? path : undefined);
-  const [size, setSize] = useState('');
   return (
     <span className="attachment" title={path}>
       <button className="attachment-open" onClick={() => post({ type: 'openFile', path })}>
         {preview ? (
-          <img src={preview} alt="" onLoad={(e) => setSize(`${e.currentTarget.naturalWidth}×${e.currentTarget.naturalHeight}`)} />
+          <img src={preview.src} alt="" />
         ) : (
           <i className={cx('codicon', image ? 'codicon-file-media' : 'codicon-file')} />
         )}
         <span className="attachment-name">{path.split(/[\\/]/).pop()}</span>
-        {size && <span className="attachment-size">{size}</span>}
+        {preview && <span className="attachment-size">{preview.width}×{preview.height}</span>}
       </button>
       <button className="icon-button subtle" title={t().composer.detach} onClick={onRemove}>
         <i className="codicon codicon-close" />

@@ -456,6 +456,23 @@ test('extension host: chat, mentions, brainstorm, review, persistence', async ()
   dispose();
 });
 
+test('image previews: an untrusted workspace returns an empty answer even for an existing local image', async () => {
+  const { webview, dispose } = startHost();
+  try {
+    writeFileSync(join(vscode.mock.workspaceDir, 'test.png'), 'image bytes');
+    for (const trusted of [false, true]) {
+      vscode.mock.trusted = trusted;
+      webview.posted.length = 0;
+      webview.send({ type: 'preview', paths: ['test.png'] });
+      const reply = await until(() => webview.posted.find(m => m.type === 'previews'), 'preview answer');
+      assert.equal(reply.items[0].data, trusted ? 'data:image/png;base64,aW1hZ2UgYnl0ZXM=' : '');
+    }
+  } finally {
+    vscode.mock.trusted = true;
+    dispose();
+  }
+});
+
 test('links in replies: a markdown link or reference to a project file opens it, Chinese names and line ranges included', async () => {
   const { webview, dispose } = startHost();
   const file = join(vscode.mock.workspaceDir, 'docs', '角色 設定.md');
