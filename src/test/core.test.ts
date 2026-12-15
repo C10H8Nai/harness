@@ -1375,7 +1375,9 @@ test('codex app server: a turn streams text and tools; each turn sets its permis
   assert.equal(find('thread/start').developerInstructions, 'OWN\n\nBRIEF', 'apart from the chat, next to the user\'s own (P01S22)');
 
   const mark = fake.log().length;
-  const again = await codex.run({ prompt: 'again', cwd, autonomy: 'readonly', sessionId: 'EXEC-OLD', systemPrompt: 'BRIEF' }, () => {}, signal);
+  const resumed: AgentEvent[] = [];
+  const again = await codex.run({ prompt: 'again', cwd, autonomy: 'readonly', sessionId: 'EXEC-OLD', systemPrompt: 'BRIEF' }, (e) => resumed.push(e), signal);
+  assert.deepEqual(resumed[0], { kind: 'session', id: 'EXEC-OLD' }, 'said once the thread has the prompt (P01S22C02)');
   assert.ok(again.ok, again.error);
   assert.equal(again.sessionId, 'EXEC-OLD');
   assert.deepEqual(again.usage, { input: 300, output: 10, cached: 20 }, 'only what this turn added to the thread');
@@ -1469,7 +1471,9 @@ test('codex app server: a reconnect is not a failure; a server lost mid-turn fai
   assert.equal(gone.sessionLost, true, 'no such thread: the orchestrator starts a new one');
   assert.match(gone.error ?? '', /no rollout found/);
   const starts = fake.log().filter((m) => m.method === 'thread/start').length;
-  const locked = await codex.run({ prompt: 'flaky', cwd, autonomy: 'auto', sessionId: 'LOCKED' }, () => {}, signal);
+  const heard: AgentEvent[] = [];
+  const locked = await codex.run({ prompt: 'flaky', cwd, autonomy: 'auto', sessionId: 'LOCKED' }, (e) => heard.push(e), signal);
+  assert.ok(!heard.some((e) => e.kind === 'session'), 'the thread never took the prompt (P01S22C02)');
   assert.equal(locked.ok, false);
   assert.equal(locked.sessionLost, false, 'a thread it could not open now is still the one to resume');
   assert.equal(locked.sessionId, 'LOCKED');
@@ -3465,10 +3469,11 @@ test('acp: resuming follows the CLI\'s capabilities; without any, the old sessio
   assert.match(refused.error ?? '', /model not found/);
   assert.equal(refused.sessions, 'S-old', 'the tab keeps its conversation');
   assert.equal(model.log().filter((m) => m.method === 'session/new').length, 0);
+  assert.deepEqual([refused.seen, model.log().filter((m) => m.method === 'session/prompt').length], [-1, 0], 'nothing was sent, so nothing counts as read (P01S22C02)');
 });
 
 /** One message to Gemini at full access through the orchestrator, in a tab that already has session S-old. */
-async function askOld(bin: string, ws: string, onChange?: (orch: Orchestrator) => void): Promise<{ status: string; error?: string; sessions?: string }> {
+async function askOld(bin: string, ws: string, onChange?: (orch: Orchestrator) => void): Promise<{ status: string; error?: string; sessions?: string; seen?: number }> {
   const idle = { id: 'claude' as const, detect: async () => ({ id: 'claude' as const, installed: true }), run: async () => ({ ok: true, text: '' }) };
   const orch = new Orchestrator({
     adapters: { claude: idle, codex: { ...idle, id: 'codex' as const }, gemini: new GeminiAdapter(() => bin) },
@@ -3490,7 +3495,7 @@ async function askOld(bin: string, ws: string, onChange?: (orch: Orchestrator) =
   orch.conversation.sessions.gemini = { id: 'S-old', seen: -1 };
   await orch.send('@gemini what did you change?', { mode: 'auto', profile: 'balanced', autonomy: 'full', autopilot: false });
   const reply = orch.conversation.messages.find((m) => m.role === 'agent')!;
-  return { status: reply.status, error: reply.error, sessions: orch.conversation.sessions.gemini?.id };
+  return { status: reply.status, error: reply.error, sessions: orch.conversation.sessions.gemini?.id, seen: orch.conversation.sessions.gemini?.seen };
 }
 
 test('acp: a turn ends with the reply to its last prompt, not the first one steering answers early (D6)', async () => {
@@ -4838,6 +4843,37 @@ test('P01S22C01: standing rules stay out of the chat; a session under way only h
   // A CLI with nowhere to keep them is reminded every turn, as before.
   await turn('@gemini one');
   assert.ok((await turn('@gemini two')).prompt.includes(hint));
+});
+
+test('P01S22C02: what a failed run never delivered is brought again', async () => {
+  const s = memberSession();
+  const kept = () => s.conv.sessions.claude;
+  const turn = async (text: string, reply: string, error?: string, reached = false) => {
+    const run = s.send(text);
+    const c = s.calls.at(-1)!;
+    if (reached) c.emit({ kind: 'session', id: c.req.sessionId ?? 'claude-session' });
+    c.finish(reply, error);
+    await run;
+    return c.req;
+  };
+  // A first run the CLI never took leaves no session behind.
+  assert.equal((await turn('@claude zero', '', 'spawn failed')).sessionId, undefined);
+  assert.equal(kept(), undefined);
+  await turn('@claude one', 'A');
+  await turn('@codex fact', 'CODEX-FACT');
+  const before = { ...kept()! };
+  // The thread could not be opened: its session heard neither the teammate nor the message itself.
+  assert.match((await turn('@claude two', '', 'database is locked')).prompt, /CODEX-FACT/);
+  assert.deepEqual(kept(), before);
+  // The CLI took this one in and failed later: read, as before, and the member card shows how full it got.
+  const { run } = s.adapters.claude;
+  s.adapters.claude.run = async (...args) => ({ ...(await run(...args)), context: { used: 7 } });
+  const three = await turn('@claude three', '', 'overloaded', true);
+  s.adapters.claude.run = run;
+  assert.match(three.prompt, /CODEX-FACT[^]*@claude two[^]*@claude three$/);
+  assert.equal(three.sessionId, before.id);
+  assert.deepEqual(kept()!.context, { used: 7 });
+  assert.doesNotMatch((await turn('@claude four', 'ok')).prompt, /CODEX-FACT|@claude two/);
 });
 
 test('P01S15C05: only an opted-in, complete, successful text turn can create a card', async (ctx) => {

@@ -408,7 +408,8 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
   if (signal.aborted) return { ok: false, text: '', sessionId: req.sessionId, error: t().cli.stopped, sessionLost: false };
   const inbox = req.inbox && !req.ephemeral ? new CodexInbox(server, req.inbox, signal, onEvent) : undefined;
   const ask = acceptsQuestions(req) ? req.askUser : undefined;
-  const turn = new CodexTurn(req.cwd, inbox ? (event) => inbox.output(event) : onEvent, inbox, ask, req.memberTool);
+  const turn = new CodexTurn(req.cwd, inbox ? (event) => inbox.output(event) : onEvent, inbox, ask, req.memberTool,
+    () => onEvent({ kind: 'session', id: threadId! }));
   let ready: ((ok: boolean) => void) | undefined;
   if (req.memberTool && req.inbox) req.inbox.memberReady = new Promise<boolean>((resolve) => { ready = resolve; });
   let threadId = req.sessionId;
@@ -476,7 +477,6 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
       const started = await server.request('thread/start', { ...thread, ...(req.ephemeral && { ephemeral: true }) });
       threadId = String(started.thread.id);
       unlisten = server.listen(threadId, turn);
-      onEvent({ kind: 'session', id: threadId });
     }
     if (signal.aborted) return turn.outcome(threadId);
     // Codex isn't shown its MCP tools and has to look them up: without their names in the message, a small model
@@ -492,7 +492,7 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
       ...(req.effort && { effort: req.effort }),
       ...(req.jsonSchema && { outputSchema: req.jsonSchema }),
     });
-    turn.turnId ??= String(reply.turn.id);
+    turn.begin(String(reply.turn.id));
     if (turn.stopping) interrupt();
     await turn.ended;
     return turn.outcome(threadId, req.jsonSchema !== undefined);
@@ -546,6 +546,8 @@ class CodexTurn implements ThreadListener {
     private readonly inbox?: CodexInbox,
     private readonly ask?: RunRequest['askUser'],
     private readonly member?: RunRequest['memberTool'],
+    /** The thread has the prompt. */
+    private readonly begun = () => {},
   ) {
     this.ended = new Promise((resolve) => (this.end = resolve));
   }
@@ -557,9 +559,15 @@ class CodexTurn implements ThreadListener {
     this.end();
   }
 
+  begin(turnId: string): void {
+    if (this.turnId || !turnId) return;
+    this.turnId = turnId;
+    this.begun();
+  }
+
   notification(method: string, p: any): void {
     // Before this turn has an ID, only its start and the thread's running totals can be told apart from another turn.
-    if (method === 'turn/started' && !this.turnId) this.turnId = String(p.turn?.id ?? '') || undefined;
+    if (method === 'turn/started') this.begin(String(p.turn?.id ?? ''));
     if (method === 'thread/tokenUsage/updated') return this.tokens(p);
     if (!this.turnId || (p.turnId ?? p.turn?.id) !== this.turnId) return;
     switch (method) {

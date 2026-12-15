@@ -96,7 +96,6 @@ export async function runAcpTurn(spec: AcpTurnSpec, onEvent: (e: AgentEvent) => 
     }
     const current = (id: string) => options.find((o) => o.id === id)?.currentValue;
     const model = [current('model'), current('thought_level')].filter(Boolean).join('-');
-    if (model) onEvent({ kind: 'model', model });
     if (signal.aborted) return s.outcome(true);
 
     if (spec.askUser && init?.protocolVersion === 1) s.forms = new AcpForms(spec.askUser);
@@ -124,6 +123,9 @@ export async function runAcpTurn(spec: AcpTurnSpec, onEvent: (e: AgentEvent) => 
         return true;
       };
       send(spec.prompt);
+      // The session ID first, as before: whoever listens keeps it before anything else of the turn.
+      s.begin();
+      if (model) onEvent({ kind: 'model', model });
       spec.onReady?.(send);
     });
     prompting = false;
@@ -170,8 +172,14 @@ class TurnState {
   open(id: string, fresh: boolean): void {
     this.sessionId = id;
     this.fresh = fresh;
-    // At once, not at the end: a turn cut off by a reload can still be resumed (P01S13).
-    this.emit({ kind: 'session', id });
+  }
+
+  /**
+   * The conversation gets the prompt. Said now, not at the end: a turn cut off by a reload can still be resumed
+   * (P01S13). Not when it opens: a model it refuses after that ends the run with nothing sent.
+   */
+  begin(): void {
+    this.emit({ kind: 'session', id: this.sessionId! });
   }
 
   forms?: AcpForms;
