@@ -244,6 +244,7 @@ export const ru: Prompts = {
     plan: (who) => `${who} — план команды`,
     task: (who, subtitle) => `${who} — задача ${subtitle}`,
     edited: (files) => `\n(менял файлы: ${files})`,
+    drew: (files) => `\n(создал изображения: ${files})`,
     truncated: '\n…[обрезано]',
     tasks: 'Задачи:',
     scope: (scope) => ` (зона: ${scope})`,

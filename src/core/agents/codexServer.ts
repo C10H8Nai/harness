@@ -698,6 +698,14 @@ class CodexTurn implements ThreadListener {
         this.tool(id, 'WebSearch', truncate(String(item.query ?? ''), 140));
         if (completed) this.emit({ kind: 'tool_done', id, ok: true });
         break;
+      case 'imageGeneration': {
+        this.tool(id, 'ImageGeneration');
+        if (!completed) break;
+        const ok = !item.failure && item.status !== 'failed';
+        this.emit({ kind: 'tool_done', id, ok });
+        if (ok && typeof item.savedPath === 'string' && item.savedPath) this.emit({ kind: 'image', path: item.savedPath });
+        break;
+      }
     }
   }
 

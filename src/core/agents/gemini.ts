@@ -1,8 +1,9 @@
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { geminiChoice, geminiEffortFlag, geminiVariant } from '../geminiModels';
 import { t } from '../../i18n';
+import { IMAGE_FILE } from '../paths';
 import { prompts } from '../prompts';
 import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, Autonomy, ContextUsage, LimitWindow, ModelChoice, ModelRequest, RunOutcome, RunRequest, Usage } from '../types';
 import { acceptsQuestions } from '../questions';
@@ -83,7 +84,15 @@ export class GeminiAdapter implements AgentAdapter {
 
   async run(req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
     const path = (await resolveBinary(this.binary())) ?? this.binary();
-    if (overAcp(req)) return this.runAcp(path, req, onEvent, signal);
+    const images = new SessionImages(req.sessionId, onEvent);
+    try {
+      return await (overAcp(req) ? this.runAcp(path, req, images, signal) : this.runPrint(path, req, images.on, signal));
+    } finally {
+      images.flush();
+    }
+  }
+
+  private async runPrint(path: string, req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
     const autonomy = req.noTools ? 'readonly' : req.autonomy;
     const brief = !req.sessionId && req.systemPrompt ? `${req.systemPrompt}\n\n---\n\n` : '';
     // Read-only = deny rules for writes, shell and MCP (--sandbox does not stop `echo > file` in the workspace).
@@ -135,7 +144,7 @@ export class GeminiAdapter implements AgentAdapter {
    * Full access, and editable once it passes the gate, over `agy acp` (P01S17): one process per turn that resumes
    * the tab's conversation, the same one print mode resumes for reviews and side questions.
    */
-  private async runAcp(path: string, req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
+  private async runAcp(path: string, req: RunRequest, images: SessionImages, signal: AbortSignal): Promise<RunOutcome> {
     const editable = req.autonomy === 'auto';
     const brief = !req.sessionId && req.systemPrompt ? `${req.systemPrompt}\n\n---\n\n` : '';
     const dirs = outermost([...((req.sessionId && this.extraDirs.get(req.sessionId)) || []), ...outsideDirs(req.prompt, req.cwd)]);
@@ -156,6 +165,8 @@ export class GeminiAdapter implements AgentAdapter {
           turnUsage: ACP_TURN_USAGE,
           askUser: ask && ((questions, send) => {
             asked = true;
+            // "Which of the two?" needs both on screen before the answer.
+            images.flush();
             return ask(questions, send);
           }),
           log: this.log,
@@ -163,7 +174,7 @@ export class GeminiAdapter implements AgentAdapter {
         emit,
         signal,
       );
-    const { window, ...first } = await turn(brief + req.prompt, req.sessionId, onEvent);
+    const { window, ...first } = await turn(brief + req.prompt, req.sessionId, images.on);
     let out: RunOutcome = first;
     // The member card's context (P01S12): agy's own figure for the session, not an estimate from the tokens.
     let last = window;
@@ -177,7 +188,7 @@ export class GeminiAdapter implements AgentAdapter {
       const { window: w, ...next } = await turn(prompts().glitchGemini, out.sessionId, (e) => {
         if (e.kind === 'text' && !opened && before.text) e = { ...e, newBlock: true };
         if (e.kind === 'text') opened = true;
-        onEvent(e);
+        images.on(e);
       });
       const usage = before.usage && next.usage ? { input: before.usage.input + next.usage.input, output: before.usage.output + next.usage.output, cached: (before.usage.cached ?? 0) + (next.usage.cached ?? 0) } : undefined;
       out = { ...next, text: [before.text, next.text].filter(Boolean).join('\n\n'), usage };
@@ -320,6 +331,62 @@ export function parseAgyUsage(r: any): AgentLimits | undefined {
     else if (b.window === 'weekly') out.weekly = win;
   }
   return out.fiveHour || out.weekly ? out : undefined;
+}
+
+/**
+ * agy doesn't say which file its image generator wrote (1.5.31, seen live): the picture lands at the top level of the
+ * conversation's folder, while what the agent viewed, drafted or was sent stays in subfolders. Only files that appear
+ * or change during the run count, so a resumed conversation's earlier pictures don't come back.
+ */
+class SessionImages {
+  private readonly known: Map<string, string>;
+  private readonly running = new Set<string>();
+  private finished = false;
+
+  constructor(
+    private conversation: string | undefined,
+    private readonly emit: (e: AgentEvent) => void,
+  ) {
+    this.known = new Map(this.list());
+  }
+
+  /** The run's events, with a picture placed before whatever the agent does after its tools. */
+  readonly on = (e: AgentEvent): void => {
+    if (e.kind === 'session') this.conversation = e.id;
+    // The agent only goes on once its tools have answered: until then a file may be half written.
+    if ((e.kind === 'text' || e.kind === 'tool') && this.finished && !this.running.size) this.flush();
+    if (e.kind === 'tool') this.running.add(e.id);
+    if (e.kind === 'tool_done') {
+      this.running.delete(e.id);
+      this.finished = true;
+    }
+    this.emit(e);
+  };
+
+  flush(): void {
+    this.finished = false;
+    for (const [path, version] of this.list()) {
+      if (this.known.get(path) === version) continue;
+      this.known.set(path, version);
+      this.emit({ kind: 'image', path });
+    }
+  }
+
+  private list(): [string, string][] {
+    if (!this.conversation) return [];
+    const dir = join(homedir(), '.gemini', 'antigravity-cli', 'brain', this.conversation);
+    try {
+      return readdirSync(dir)
+        .filter((name) => IMAGE_FILE.test(name))
+        .map((name) => ({ path: join(dir, name), info: statSync(join(dir, name)) }))
+        .filter(({ info }) => info.isFile())
+        .sort((a, b) => a.info.mtimeMs - b.info.mtimeMs)
+        .map(({ path, info }) => [path, `${info.mtimeMs}:${info.size}`]);
+    } catch {
+      // No pictures yet, or a later agy keeps them elsewhere: a path in the reply still shows its picture.
+      return [];
+    }
+  }
 }
 
 class GeminiStream {

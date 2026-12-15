@@ -252,6 +252,7 @@ export const en = {
     plan: (who: string) => `${who}, team plan`,
     task: (who: string, subtitle: string) => `${who}, task ${subtitle}`,
     edited: (files: string) => `\n(edited files: ${files})`,
+    drew: (files: string) => `\n(generated images: ${files})`,
     truncated: '\n…[truncated]',
     tasks: 'Tasks:',
     scope: (scope: string) => ` (scope: ${scope})`,

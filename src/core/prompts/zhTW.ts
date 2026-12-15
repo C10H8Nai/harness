@@ -236,6 +236,7 @@ export const zhTW: Prompts = {
     plan: (who) => `${who}，團隊計畫`,
     task: (who, subtitle) => `${who}，任務 ${subtitle}`,
     edited: (files) => `\n（修改的檔案：${files}）`,
+    drew: (files) => `\n（產生的圖片：${files}）`,
     truncated: '\n…[已截斷]',
     tasks: '任務：',
     scope: (scope) => `（範圍：${scope}）`,

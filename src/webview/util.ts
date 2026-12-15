@@ -63,6 +63,7 @@ const TOOL_ICONS: [RegExp, string][] = [
   [/web/i, 'globe'],
   [/(task|agent)/i, 'person'],
   [/(todo|plan)/i, 'checklist'],
+  [/image/i, 'file-media'],
 ];
 
 export function toolIcon(name: string): string {

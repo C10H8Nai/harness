@@ -1877,6 +1877,9 @@ export class Orchestrator {
         }
         break;
       }
+      case 'image':
+        if (!msg.parts.some((p) => p.type === 'image' && p.path === ev.path)) msg.parts.push({ type: 'image', path: ev.path });
+        break;
       case 'background':
         mergeBackground(msg, ev);
         break;
@@ -2159,7 +2162,7 @@ function ceoTask(text: string, parallel: boolean): string {
 
 function handoffTask(from: ChatMessage[]): string {
   const one = from.length === 1;
-  const quoted = from.map((m) => `${one ? '' : `### ${agentName(m.agent!)}\n`}"""\n${truncate(messageText(m), 8000)}\n"""`).join('\n\n');
+  const quoted = from.map((m) => `${one ? '' : `### ${agentName(m.agent!)}\n`}"""\n${truncate(messageText(m), 8000)}${drawnIn(m)}\n"""`).join('\n\n');
   return prompts().handoff(one ? agentName(from[0].agent!) : undefined, quoted);
 }
 
@@ -2188,7 +2191,7 @@ function reviewTask(target: ChatMessage, question: ChatMessage | undefined, own:
     .slice(0, 30)
     .map((p) => `- ${p.name}${p.detail ? `: ${p.detail}` : ''}`);
   const task = question ? truncate(messageText(question), 4000) : undefined;
-  const answer = truncate(messageText(target), 8000);
+  const answer = truncate(messageText(target), 8000) + drawnIn(target);
   return own ? prompts().reviewOwn(task, answer, tools.join('\n')) : prompts().review(agentName(target.agent!), task, answer, tools.join('\n'));
 }
 
@@ -2229,6 +2232,15 @@ function clampTier(tier: Tier, min: Tier, max: Tier): Tier {
 interface Stretch {
   text: string;
   files: string[];
+  images: string[];
+}
+
+const imagesOf = (parts: Part[]) => parts.flatMap((p) => (p.type === 'image' ? [p.path] : []));
+
+/** "Done" names no file: whoever is handed the work is told where its pictures are. */
+function drawnIn(m: ChatMessage): string {
+  const images = imagesOf(m.parts).slice(0, PER_MESSAGE_FILES);
+  return images.length ? prompts().context.drew(images.join(', ')) : '';
 }
 
 /** What these parts of a message tell a colleague. A plan's tasks go with its last stretch. */
@@ -2238,6 +2250,7 @@ function stretchOf(m: ChatMessage, parts: Part[], last: boolean): Stretch {
   return {
     text: m.kind !== 'plan' ? said : last ? planForContext(m, said) : stripPlanBlock(said),
     files: [...new Set(edits)],
+    images: imagesOf(parts),
   };
 }
 
@@ -2251,8 +2264,8 @@ function inChatOrder(messages: readonly ChatMessage[], chosen: ReadonlyMap<ChatM
     if (!chosen.has(message)) continue;
     const parts = piece?.parts ?? message.parts;
     // A stretch with only a card or reads says nothing here, so it doesn't come between two others.
-    const { text, files } = stretchOf(message, parts, piece?.last ?? true);
-    if (!text && !files.length) continue;
+    const { text, files, images } = stretchOf(message, parts, piece?.last ?? true);
+    if (!text && !files.length && !images.length) continue;
     const previous = order.at(-1);
     if (previous?.message === message) previous.parts.push(...parts);
     else order.push({ message, parts: [...parts] });
@@ -2283,15 +2296,18 @@ function formatForContext(m: ChatMessage, live: boolean, stretches = [stretchOf(
   // counts the blank line between them, and a file is listed once, where it was first changed.
   let start = 0;
   let cut = false;
+  let pictures = 0;
   const seen = new Set<string>();
-  return stretches.map(({ text, files }) => {
+  return stretches.map(({ text, files, images }) => {
     const left = Math.max(0, PER_MESSAGE_CHARS - start);
     const body = cut ? '' : text.length > left ? `${text.slice(0, left)}${c.truncated}` : text;
     cut ||= text.length > left;
     if (text) start += text.length + 2;
     const listed = files.filter((f) => !seen.has(f)).slice(0, PER_MESSAGE_FILES - seen.size);
     for (const f of listed) seen.add(f);
-    const actions = listed.length ? c.edited(listed.join(', ')) : '';
+    const drawn = images.slice(0, PER_MESSAGE_FILES - pictures);
+    pictures += drawn.length;
+    const actions = (listed.length ? c.edited(listed.join(', ')) : '') + (drawn.length ? c.drew(drawn.join(', ')) : '');
     return body || actions ? `[${who}${live ? c.live : ''}]: ${body}${actions}\n` : '';
   });
 }

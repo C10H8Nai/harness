@@ -46,6 +46,7 @@ export function App() {
   const composer = useRef<ComposerHandle>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const lastTop = useRef(0);
   const conversationId = state?.conversation.id;
   const hasMessages = !!state?.conversation.messages.length;
   // A new member's @name or a bridge draft, held until the input is there: it may come before the first state.
@@ -121,10 +122,13 @@ export function App() {
   }, []);
 
   // Follow the stream while the user is at the bottom; leave them alone when they scroll up.
-  useLayoutEffect(() => {
+  const follow = () => {
     const el = scroller.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [state]);
+    if (!el || !stick.current) return;
+    el.scrollTop = el.scrollHeight;
+    lastTop.current = el.scrollTop;
+  };
+  useLayoutEffect(follow, [state]);
 
   useEffect(() => {
     stick.current = true;
@@ -143,9 +147,7 @@ export function App() {
     const el = scroller.current;
     const inner = el?.firstElementChild;
     if (!el || !inner) return;
-    const ro = new ResizeObserver(() => {
-      if (stick.current) el.scrollTop = el.scrollHeight;
-    });
+    const ro = new ResizeObserver(follow);
     ro.observe(inner);
     ro.observe(el); // Expanding the pending list also changes the available chat height.
     return () => ro.disconnect();
@@ -155,7 +157,10 @@ export function App() {
     const el = scroller.current;
     if (!el) return;
     const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
-    stick.current = bottom;
+    // A picture can grow the chat before the event for our own scroll arrives: only moving up means the user left.
+    if (bottom) stick.current = true;
+    else if (el.scrollTop < lastTop.current) stick.current = false;
+    lastTop.current = el.scrollTop;
     setAtBottom(bottom);
   };
 

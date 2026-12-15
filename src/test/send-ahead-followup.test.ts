@@ -503,7 +503,7 @@ test('steer: what the run writes after taking it in shows below the message (P01
   const run = messages.find((m) => m.agent === 'claude')!;
   const asked = messages.find((m) => m.steered)!;
   assert.deepEqual(run.splits, [{ at: 1, message: asked.id }], 'cut where it read the message');
-  const shown = (pieces: ReturnType<typeof runPieces>) => pieces.map((p) => [p.before, p.parts.map((x) => (x.type === 'text' ? x.text : x.id))]);
+  const shown = (pieces: ReturnType<typeof runPieces>) => pieces.map((p) => [p.before, p.parts.map((x) => (x.type === 'text' ? x.text : x.type === 'tool' && x.id))]);
   assert.deepEqual(shown(runPieces(run)), [[[], ['Sorting the data.']], [[asked.id], ['Skipping fixtures. claude: done']]], 'the text after it is a part of its own');
   const cuts = [{ at: 0, message: 'a' }, { at: 1, message: 'b' }, { at: 1, message: 'c' }];
   assert.deepEqual(shown(runPieces({ parts: run.parts, splits: cuts })), [[['a'], ['Sorting the data.']], [['b', 'c'], ['Skipping fixtures. claude: done']]], 'empty stretches pass their messages on');
