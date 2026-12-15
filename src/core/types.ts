@@ -272,6 +272,8 @@ export type AgentEvent =
   | { kind: 'tool'; id: string; name: string; detail?: string }
   /** `stopped`: it ended because the CEO stopped the turn (P01S14C02), not because it failed. */
   | { kind: 'tool_done'; id: string; ok: boolean; stopped?: boolean }
+  /** A picture the agent's own tool made (P01S23C02), by its file. How an adapter learns the path is its own matter. */
+  | { kind: 'image'; path: string }
   | { kind: 'reconnecting'; message: string }
   /**
    * What the CLI said about a background task (P01S14): fields it didn't give are left out. `startedAt` only when the
@@ -390,7 +392,13 @@ export interface TextPart {
   type: 'text';
   text: string;
 }
-export type Part = TextPart | ToolPart;
+
+/** A generated picture, where it was made. Only the path is kept: once the file is gone, nothing is shown. */
+export interface ImagePart {
+  type: 'image';
+  path: string;
+}
+export type Part = TextPart | ToolPart | ImagePart;
 
 export interface RouteInfo {
   agent: AgentId;

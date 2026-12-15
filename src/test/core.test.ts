@@ -9,7 +9,7 @@ import type { ChildProcess } from 'node:child_process';
 import { trackChild, withProcessTracking } from '../core/processTracking';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import test from 'node:test';
 import { DETECTORS, findCliFiles, isWorkspaceFile, listCliEntries, probeCli } from '../core/cliDetectors';
 import { WS, fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
@@ -910,6 +910,8 @@ type CodexStep =
   | { collide: true }
   | { say: string }
   | { tool: string; exit?: number; steer?: boolean }
+  /** The finished `imageGeneration` item, as `codex app-server` 0.177.3 sends it. */
+  | { draw: object }
   | { final: string }
   | { usage: [number, number, number] }
   | { retry: string }
@@ -1017,6 +1019,9 @@ async function play(threadId, turnId, steps) {
         while (!steers.has(turnId) && !interrupted.has(turnId)) await new Promise((r) => waiters.push(r));
       }
       send('item/completed', { item: { type: 'commandExecution', id, command: s.tool, exitCode: s.exit ?? 0, status: s.exit ? 'failed' : 'completed' } });
+    } else if (s.draw) {
+      send('item/started', { item: { type: 'imageGeneration', id, status: 'in_progress', result: '' } });
+      send('item/completed', { item: { type: 'imageGeneration', id, status: 'completed', result: 'BASE64', failure: null, ...s.draw } });
     } else if (s.usage) send('thread/tokenUsage/updated', { tokenUsage: { total: tokens(s.usage), last: tokens(s.usage) } });
     else if (s.retry) send('error', { error: { message: s.retry }, willRetry: true });
     else if (s.waitInterrupt) {
@@ -3256,6 +3261,8 @@ type AcpStep =
   | { ask: object }
   | { rpc: { id: number; method: string; params: object }; async?: boolean }
   | { awaitReply: number }
+  /** Files the CLI writes, relative to its home folder. */
+  | { files: Record<string, string> }
   | { disconnect: true }
   | { reply: object }
   /** Answers the oldest open prompt with a JSON-RPC error. */
@@ -3270,7 +3277,7 @@ type AcpStep =
  * (one process per turn, so the turn count lives in a file), and logs every message it receives. Started without
  * `acp`, it acts as print mode: logs its arguments and prints a minimal `-p` stream that answers "print ok".
  */
-function fakeAcp(o: { caps?: object; turns: AcpStep[][]; load?: object[]; configError?: object }): { bin: string; log: () => any[]; dir: string } {
+function fakeAcp(o: { caps?: object; turns: AcpStep[][]; load?: object[]; configError?: object; draws?: Record<string, string> }): { bin: string; log: () => any[]; dir: string } {
   const dir = mkdtempSync(join(tmpdir(), 'harness-acp-'));
   const bin = join(dir, 'cli');
   const options = [
@@ -3278,7 +3285,7 @@ function fakeAcp(o: { caps?: object; turns: AcpStep[][]; load?: object[]; config
     { id: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon' }, { value: 'gemini-4-argon' }] },
     { id: 'thought_level', currentValue: 'high', options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }] },
   ];
-  const cfg = { dir, caps: o.caps ?? { loadSession: true, sessionCapabilities: { resume: {} } }, turns: o.turns, load: o.load ?? [], options, configError: o.configError };
+  const cfg = { dir, caps: o.caps ?? { loadSession: true, sessionCapabilities: { resume: {} } }, turns: o.turns, load: o.load ?? [], options, configError: o.configError, draws: o.draws };
   writeFileSync(
     bin,
     `#!/usr/bin/env node
@@ -3286,6 +3293,7 @@ const fs = require('node:fs'), path = require('node:path');
 const o = ${JSON.stringify(cfg)};
 const log = (x) => fs.appendFileSync(path.join(o.dir, 'log.jsonl'), JSON.stringify(x) + '\\n');
 const args = process.argv.slice(2);
+const write = (files) => { for (const [name, text] of Object.entries(files)) { const f = path.join(require('node:os').homedir(), name); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); } };
 if (args[0] === '--version') { console.log('0.0.0-fake'); process.exit(0); }
 if (args[0] !== 'acp') {
   log({ print: args });
@@ -3294,6 +3302,11 @@ if (args[0] !== 'acp') {
   const id = i >= 0 ? args[i + 1] : 'P-new';
   const ev = (event, body) => console.log(JSON.stringify({ event, conversation_id: id, [event]: body }));
   ev('init', { model: 'gemini-4-neon-low' });
+  if (o.draws) {
+    ev('step_update', { step_index: 0, state: 'ACTIVE', step_type: 'tool', tool_name: 'invoke_subagent' });
+    write(o.draws);
+    ev('step_update', { step_index: 0, state: 'DONE', step_type: 'tool', tool_name: 'invoke_subagent' });
+  }
   ev('step_update', { step_index: 1, state: 'DONE', step_type: 'agent_response', text_delta: 'print ok', usage: { input_tokens: 7, output_tokens: 3 } });
   ev('result', { status: 'SUCCESS', response: 'print ok', usage: { input_tokens: 900, output_tokens: 90 } });
   process.exit(0);
@@ -3315,6 +3328,8 @@ async function play() {
       out({ ...s.rpc, params: { sessionId: sid, ...s.rpc.params } });
       if (!s.async) while (!answers.has(s.rpc.id)) await next();
     } else if (s.awaitReply) { while (!answers.has(s.awaitReply)) await next(); }
+    // Drawing takes far longer than the messages before it need to arrive.
+    else if (s.files) { await new Promise((r) => setTimeout(r, 150)); write(s.files); }
     else if (s.disconnect) { process.stderr.write('stream was interrupted'); process.exit(1); }
     else if (s.ask) {
       const id = 'ask' + ++seq;
@@ -5323,7 +5338,7 @@ test('P01S15C08: a reply, clarification and follow-up precede the conclusion, in
   const next: ChatMessage = { id: 'later', createdAt: 1, role: 'user', status: 'done', parts: [{ type: 'text', text: 'later' }] };
   const rows = messageRows(JSON.parse(JSON.stringify([a.owner, b.owner, next])));
   assert.deepEqual(rows.flatMap(({ message, piece }) => [
-    ...(piece?.parts ?? message.parts).map((p) => p.type === 'text' ? p.text : p.id),
+    ...(piece?.parts ?? message.parts).map((p) => p.type === 'text' ? p.text : p.type === 'tool' && p.id),
     ...(piece?.card ? [message.id + ':' + piece.card] : []),
   ]), ['intro', 'a:' + first.id, 'other work', 'checking', 'b:' + clarify.id, 'a:' + clarify.id,
     'answer', 'b:' + first.id, 'next', 'a:' + second.id, 'b:' + second.id, 'conclusion', 'later']);
@@ -5411,7 +5426,7 @@ function transcript(messages: ChatMessage[]) {
 
 function visibleOrder(rows: ReturnType<typeof coreRows>) {
   return rows.flatMap(({ message, piece }) => [
-    ...(piece?.parts ?? message.parts).map(p => p.type === 'text' ? p.text : p.id),
+    ...(piece?.parts ?? message.parts).map(p => p.type === 'text' ? p.text : p.type === 'tool' && p.id),
     ...(piece?.card ? [message.agent + ':' + piece.card] : []),
   ]);
 }
@@ -5626,6 +5641,81 @@ test('P01S21C02: a side question reads a run still going in the same order, the 
   assert.ok(calls[2].req.prompt.includes([told('Claude', 'START'), told('CEO', '@claude STEER'), told('Claude', 'END')].join('\n')));
   calls[2].finish();
   await next;
+});
+
+test('P01S23C02: Codex shows its image tool at work and hands over each finished picture', async () => {
+  const fake = fakeCodex({ scripts: { draw: [
+    { draw: { savedPath: 'C:\\art\\one.png' } }, { draw: { status: 'failed', failure: { message: 'refused' }, savedPath: 'C:\\art\\no.png' } }, { draw: {} },
+    { say: 'Done.' }, { done: true },
+  ] } });
+  const events: AgentEvent[] = [];
+  const out = await new CodexAdapter(() => fake.bin).run({ prompt: 'draw', cwd: fake.dir, autonomy: 'auto' }, (e) => events.push(e), new AbortController().signal);
+  assert.equal(out.text, 'Done.');
+  assert.deepEqual(events.flatMap<unknown>((e) => e.kind === 'tool' ? [e.name] : e.kind === 'tool_done' ? [e.ok] : e.kind === 'image' ? [e.path] : []),
+    ['ImageGeneration', true, 'C:\\art\\one.png', 'ImageGeneration', false, 'ImageGeneration', true]);
+});
+
+test('P01S23C02: Gemini hands over only the pictures its session folder gained in this run, before it goes on or asks', async (t) => {
+  const old = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  t.after(() => { for (const [k, v] of Object.entries(old)) v === undefined ? delete process.env[k] : process.env[k] = v; });
+  process.env.HOME = process.env.USERPROFILE = mkdtempSync(join(tmpdir(), 'harness-agy-home-'));
+  const brain = (name: string, session = 'S-new') => '.gemini/antigravity-cli/brain/' + session + '/' + name;
+  const tool = (id: string, status: string) => ({ update: { sessionUpdate: 'tool_call', toolCallId: id, kind: 'other', title: 'Image Generator', status } });
+  const end = { reply: { stopReason: 'end_turn' } };
+  const fake = fakeAcp({
+    draws: { [brain('printed.jpg', 'P-new')]: '5' },
+    turns: [
+      // Another tool ends while the picture is being written: nothing is handed over until the last one is done.
+      [tool('a', 'in_progress'), tool('b', 'in_progress'), { files: { [brain('one.jpg')]: '1', [brain('scratch/draft.png')]: 'x', [brain('.system_generated/logs/media/seen.png')]: 'x', [brain('plan.md')]: 'x' } },
+        tool('b', 'completed'), said('Meanwhile.'), tool('a', 'completed'), said('First.'),
+        tool('c', 'in_progress'), { files: { [brain('two.jpg')]: '2' } }, tool('c', 'completed'), geminiForm(1), formDone(1), said('Picked.'), end],
+      [said('Nothing new.'), end],
+      [tool('d', 'in_progress'), { files: { [brain('one.jpg')]: 'redrawn' } }, tool('d', 'completed'), end],
+    ],
+  });
+  const run = async (extra: object) => {
+    const shown: string[] = [];
+    const askUser = async (_: unknown, send: (reply: unknown) => boolean) => { shown.push('?'); send({ answers: { q1: { options: ['1'] } } }); };
+    const out = await new GeminiAdapter(() => fake.bin).run({ prompt: 'x', cwd: fake.dir, autonomy: 'full', askUser, ...extra } as unknown as RunRequest, (e) => {
+      if (e.kind === 'text') shown.push(e.delta);
+      if (e.kind === 'image') shown.push(basename(e.path));
+    }, new AbortController().signal);
+    return { shown, out };
+  };
+  assert.deepEqual((await run({})).shown, ['Meanwhile.', 'one.jpg', 'First.', 'two.jpg', '?', 'Picked.']);
+  assert.deepEqual((await run({ sessionId: 'S-new' })).shown, ['Nothing new.'], 'the earlier pictures stay with the earlier reply');
+  assert.deepEqual((await run({ sessionId: 'S-new' })).shown, ['one.jpg'], 'drawn again under the same name');
+  assert.deepEqual((await run({ autonomy: 'auto' })).shown, ['printed.jpg', 'print ok'], 'print mode too');
+});
+
+test('P01S23C02: a reply keeps its pictures where they were made, and colleagues are told the files', async () => {
+  const { calls, conv, send, session } = memberSession();
+  const job = send('@codex draw');
+  calls[0].emit({ kind: 'text', delta: 'Drawing.' });
+  for (const path of ['a.png', 'a.png', 'b.png']) calls[0].emit({ kind: 'image', path });
+  calls[0].emit({ kind: 'text', delta: '@claude done', newBlock: true });
+  calls[0].finish('Drawing.\n\n@claude done');
+  await eventually(() => calls.length === 2, 'handoff');
+  const msg = conv.messages[1];
+  assert.deepEqual(msg.parts, [say('Drawing.'), { type: 'image', path: 'a.png' }, { type: 'image', path: 'b.png' }, say('@claude done')]);
+  assert.equal(messageText(msg), 'Drawing.\n\n@claude done');
+  assert.ok(calls[1].req.prompt.includes('done\n(generated images: a.png, b.png)'), calls[1].req.prompt);
+  calls[1].finish();
+  await job;
+  const review = session.orch.review(msg.id, session.prefs, 'gemini');
+  await eventually(() => calls.length === 3, 'review');
+  assert.ok(calls[2].req.prompt.includes('(generated images: a.png, b.png)'));
+  calls[2].finish();
+  await review;
+
+  const run = { id: 'run', role: 'agent', agent: 'claude', status: 'done', createdAt: 0 };
+  const image = (path: string) => ({ type: 'image', path });
+  assert.equal(await toldOf([{ ...run, parts: [edited('a'), image('x.png')] }]), '[Claude]: \n(edited files: a.ts)\n(generated images: x.png)\n');
+  assert.equal(await toldOf([{ ...run, parts: [image('x.png')] }]), '[Claude]: \n(generated images: x.png)\n', 'a reply without a word still tells where the picture is');
+  // A picture drawn before steering stays above the guide, one drawn after it goes below.
+  const guide = { id: 'guide', role: 'user', parts: [say('STEER')], status: 'done', createdAt: 0 };
+  assert.equal(await toldOf([{ ...run, parts: [image('x.png'), image('y.png')], splits: [{ at: 1, message: 'guide' }] }, guide]),
+    ['[Claude]: \n(generated images: x.png)\n', '[CEO]: STEER\n', '[Claude]: \n(generated images: y.png)\n'].join('\n'));
 });
 
 test('P01S20C01: core never imports or re-exports host code, including types', () => {

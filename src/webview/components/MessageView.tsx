@@ -19,7 +19,7 @@ import {
   messageText,
 } from '../../core/types';
 import { t, teamStatusLabel } from '../../i18n';
-import { usePreview } from '../previews';
+import { useGivesWay, usePreview } from '../previews';
 import { replyImages } from '../replyImages';
 import { type Piece, cx, formatDuration, formatTokens, isFileTool, messageTime, toolIcon } from '../util';
 import { post } from '../vscode';
@@ -105,9 +105,10 @@ function UserMessage({ message }: { message: ChatMessage }) {
 }
 
 /** The original text survives in replies, so only an unavailable user attachment needs a fallback. */
-function MessageImage({ path, reply = false }: { path: string; reply?: boolean }) {
+function MessageImage({ path, reply = false, named }: { path: string; reply?: boolean; named?: string[] }) {
   const preview = usePreview(path, reply);
-  if (reply && !preview) return null;
+  const givesWay = useGivesWay(path, preview, named);
+  if (reply && (!preview || givesWay)) return null;
   return (
     <button className={cx('message-image', preview === null && 'missing')} title={path} onClick={() => post({ type: 'openFile', path })}>
       {preview ? <img src={preview.src} alt={path} /> : preview === null ? path : <i className="codicon codicon-loading codicon-modifier-spin" />}
@@ -115,7 +116,8 @@ function MessageImage({ path, reply = false }: { path: string; reply?: boolean }
   );
 }
 
-function ReplyImages({ paths }: { paths: string[] }) {
+/** `named` comes with generated pictures: those the reply shows itself, in the place its author chose. */
+function ReplyImages({ paths, named }: { paths: string[]; named?: string[] }) {
   const row = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   useEffect(() => {
@@ -131,7 +133,7 @@ function ReplyImages({ paths }: { paths: string[] }) {
   }, []);
   return (
     <div className="reply-images" ref={row}>
-      {near && paths.map(path => <MessageImage key={path} path={path} reply />)}
+      {near && paths.map(path => <MessageImage key={path} path={path} named={named} reply />)}
     </div>
   );
 }
@@ -175,7 +177,7 @@ function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props)
     m.status === 'streaming' &&
     (whole
       ? !text && !m.parts.some((p) => p.type === 'tool' && p.status === 'running')
-      : !own.some((p) => (p.type === 'text' ? p.text.trim() : p.status === 'running')));
+      : !own.some((p) => (p.type === 'text' ? p.text.trim() : p.type === 'tool' && p.status === 'running')));
   // The turn is over but background tasks still run: the agent waits for them, it isn't thinking (P01S14).
   const backgroundRunning = (m.background ?? []).filter((x) => x.status === 'running').length;
   const awaitingBackground = m.status === 'streaming' && !!m.turnEnded && backgroundRunning > 0;
@@ -292,21 +294,28 @@ function RouteReason({ route }: { route: RouteInfo }) {
 }
 
 function Parts({ parts, live, start, images }: { parts: Part[]; live: boolean; start: number; images: Map<number, string[]> }) {
-  // Consecutive tool calls collapse into one group between paragraphs of text.
-  const blocks: ({ kind: 'text'; text: string; part: number } | { kind: 'tools'; tools: ToolPart[] })[] = [];
+  // Between paragraphs of text, tool calls collapse into one group and the pictures they made share one row.
+  const blocks: ({ kind: 'text'; text: string; part: number } | { kind: 'tools'; tools: ToolPart[] } | { kind: 'images'; paths: string[] })[] = [];
+  let tools: ToolPart[] | undefined;
+  let paths: string[] | undefined;
   for (const [index, p] of parts.entries()) {
     if (p.type === 'text') {
-      if (p.text.trim()) blocks.push({ kind: 'text', text: p.text, part: start + index });
+      if (!p.text.trim()) continue;
+      blocks.push({ kind: 'text', text: p.text, part: start + index });
+      tools = paths = undefined;
+    } else if (p.type === 'image') {
+      if (!paths) blocks.push({ kind: 'images', paths: (paths = []) });
+      paths.push(p.path);
     } else {
-      const last = blocks[blocks.length - 1];
-      if (last?.kind === 'tools') last.tools.push(p);
-      else blocks.push({ kind: 'tools', tools: [p] });
+      if (!tools) blocks.push({ kind: 'tools', tools: (tools = []) });
+      tools.push(p);
     }
   }
   return (
     <>
       {blocks.map((b, i) => {
-        if (b.kind === 'tools') return <ToolGroup key={i} tools={b.tools} live={live && i === blocks.length - 1} />;
+        if (b.kind === 'tools') return <ToolGroup key={i} tools={b.tools} live={live && b.tools === tools} />;
+        if (b.kind === 'images') return <ReplyImages key={i} paths={b.paths} named={[...images.values()].flat()} />;
         const paths = images.get(b.part);
         return (
           <Fragment key={i}>
