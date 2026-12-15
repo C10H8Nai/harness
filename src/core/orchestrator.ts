@@ -1573,9 +1573,11 @@ export class Orchestrator {
           answering: o.answering,
           native: o.native,
         };
-        // What a new session starts with. One under way has heard it once the member answers: a run that fails before
-        // its turn delivered nothing, and a command goes to the CLI as typed.
-        const told = (answered: boolean) => (!session || (answered && !o.native) ? { names, teammates } : { names: session.names, teammates: session.teammates });
+        // A command goes to the CLI as typed, without anything told along with it.
+        const told = o.native && session ? { names: session.names, teammates: session.teammates } : { names, teammates };
+        // Whether the CLI took the prompt in. One that failed before that told its session nothing: the session stays as
+        // it was, so the next turn brings the same messages again.
+        let reached = false;
         let owner = session?.id;
         const current = () => this.conversation === conv && this.deps.adapters[route.agent] === adapter &&
           this.deps.available().includes(route.agent) && conv.sessions[route.agent]?.id === owner;
@@ -1584,11 +1586,12 @@ export class Orchestrator {
           // the next prompt in the same session (P01S13).
           // Recorded as at the end of a run: a side answer's session isn't kept, and the context the member card shows
           // stays while the session is the same one (P01S12).
+          if (event.kind === 'session') reached = true;
           if (event.kind === 'session' && !o.ephemeral && !o.side &&
               (!local || (current() && (!owner || owner === event.id)))) {
             owner = event.id;
             const context = session?.id === event.id ? session.context : undefined;
-            conv.sessions[route.agent] = { id: event.id, ...cursor, ...told(false), ...(context && { context }) };
+            conv.sessions[route.agent] = { id: event.id, ...cursor, ...told, ...(context && { context }) };
           }
           this.apply(msg, event);
         };
@@ -1608,9 +1611,9 @@ export class Orchestrator {
         }
         ran = outcome.sessionId ?? session?.id;
 
-        if (outcome.sessionId && !o.ephemeral && !o.side && (!local || (current() && (!owner || outcome.sessionId === owner)))) {
+        if (outcome.sessionId && (reached || outcome.ok) && !o.ephemeral && !o.side && (!local || (current() && (!owner || outcome.sessionId === owner)))) {
           const context = sessionContext(session, outcome);
-          conv.sessions[route.agent] = { id: outcome.sessionId, ...cursor, ...told(outcome.ok || !!msg.parts.length), ...(context && { context }) };
+          conv.sessions[route.agent] = { id: outcome.sessionId, ...cursor, ...told, ...(context && { context }) };
         }
         if (outcome.usage) msg.usage = outcome.usage;
         if (outcome.notice) this.notice(outcome.notice, msg.id);
