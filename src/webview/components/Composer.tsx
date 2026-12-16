@@ -23,6 +23,8 @@ export interface ComposerHandle {
   mention(name: string): void;
   /** Adds `text` after the draft as its own paragraph, and leaves the caret at the end for the user to finish it. */
   append(text: string): void;
+  /** Adds a picture from a reply to the draft's attachments. */
+  attach(image: string): void;
 }
 
 /** Each member's commands as the host last read them; `error` when its CLI couldn't list them. */
@@ -137,7 +139,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   const [cmdNote, setCmdNote] = useState('');
   const [active, setActive] = useState(0);
   const [dragging, setDragging] = useState(false);
-  /** Drops and pastes the host has not answered yet: the message waits for their paths. */
+  /** Drops, pastes and picked pictures the host has not answered yet: the message waits for their paths. */
   const [attaching, setAttaching] = useState(0);
   /** Paths of the files attached to the draft. */
   const [attachments, setAttachments] = useState<string[]>(() => (loadUiState<{ attachments: string[] }>().attachments as string[]) ?? []);
@@ -193,6 +195,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
         area.current?.focus();
         area.current?.setSelectionRange(value.length, value.length);
       });
+    },
+    attach(image) {
+      setAttaching((n) => n + 1);
+      post({ type: 'attach', uris: [], files: [], image });
     },
   }));
 

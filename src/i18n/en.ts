@@ -376,6 +376,7 @@ export const en = {
     teamTasks: 'Team tasks',
     after: (tasks: string) => `after ${tasks}`,
     goToTask: 'Go to the run',
+    attachImage: 'Add to your message',
     actions: {
       retry: { label: 'Retry', title: 'Run again with the same agent' },
       retryElsewhere: (agent: string) => ({ label: 'Hand over', title: `${agent} is out of quota: a colleague will redo this` }),

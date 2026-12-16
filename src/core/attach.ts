@@ -28,18 +28,45 @@ export function onAgentsHost(scheme: string, remote: boolean): boolean {
 /** Saves an attachment that has no path on disk and returns the new file's path; `undefined` for an empty or oversized one. */
 export function saveAttachment(cwd: string, name: string, data: Buffer, now = new Date()): string | undefined {
   if (!data.length || data.length > MAX_BYTES) return undefined;
-  const dir = join(cwd, ATTACH_DIR);
-  mkdirSync(dir, { recursive: true });
-  // The folder ignores itself, so attachments never show up in the project's git status.
-  const ignore = join(dir, '.gitignore');
-  if (!existsSync(ignore)) writeFileSync(ignore, '*\n');
-
+  const dir = attachmentsFolder(cwd);
   const stamp = now.toISOString().replace(/[-:T]/g, '').slice(0, 14);
   const safe = safeName(name);
   let file = join(dir, `${stamp}-${safe}`);
   for (let i = 2; existsSync(file); i++) file = join(dir, `${stamp}-${i}-${safe}`);
   writeFileSync(file, data);
   return file;
+}
+
+function attachmentsFolder(cwd: string): string {
+  const dir = join(cwd, ATTACH_DIR);
+  mkdirSync(dir, { recursive: true });
+  // The folder ignores itself, so attachments never show up in the project's git status.
+  const ignore = join(dir, '.gitignore');
+  if (!existsSync(ignore)) writeFileSync(ignore, '*\n');
+  return dir;
+}
+
+/**
+ * A picture picked from a reply, as the CEO's message names it; `undefined` when the file is gone. Codex and agy keep
+ * theirs in folders that some agents may not read, so one from outside the project is copied in. The copy is named after
+ * the original and the time it last changed, and used again only while it still holds the same picture: a colleague may
+ * have worked on it, or two folders may hold files of one name and time.
+ */
+export async function pickedImage(file: string, cwd: string): Promise<string | undefined> {
+  const path = previewPath(file, cwd);
+  const info = path && (await stat(path).catch(() => undefined));
+  if (!path || !info || !info.isFile()) return undefined;
+  const named = promptPath(path, cwd);
+  if (!isAbsolute(named)) return named;
+  const bytes = await readFile(path);
+  const dir = attachmentsFolder(cwd);
+  const stamp = info.mtime.toISOString().replace(/\D/g, '');
+  const safe = safeName(path);
+  let copy = join(dir, `${stamp}-${safe}`);
+  for (let i = 2; existsSync(copy) && !(await readFile(copy)).equals(bytes); i++) copy = join(dir, `${stamp}-${i}-${safe}`);
+  // Written in one go, so a second click never compares with half a file.
+  if (!existsSync(copy)) writeFileSync(copy, bytes);
+  return promptPath(copy, cwd);
 }
 
 /** Pictures travel to the webview as data URLs, so larger ones are shown as a file name. */

@@ -75,8 +75,9 @@ window.addEventListener('message', (e: MessageEvent<ToWebview>) => {
     for (const file of e.data.paths) {
       const path = imagePath(file);
       if (!path) continue;
-      cache.delete(path);
+      // A picture already on screen stays there until its new version arrives.
       if (listeners.has(path)) request(path);
+      else cache.delete(path);
     }
   }
   if (e.data?.type !== 'previews') return;

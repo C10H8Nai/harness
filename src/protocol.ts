@@ -54,8 +54,11 @@ export type ToHost =
   | { type: 'openFile'; path: string }
   | { type: 'openLink'; url: string }
   | { type: 'copy'; text: string }
-  /** Files dropped or pasted into the composer: `uris` exist on disk, `files` carry their bytes as base64 (empty when too large). */
-  | { type: 'attach'; uris: string[]; files: { name: string; data: string }[] }
+  /**
+   * Files dropped or pasted into the composer: `uris` exist on disk, `files` carry their bytes as base64 (empty when too
+   * large). `image` is a picture picked from a reply, by the path the reply shows it under.
+   */
+  | { type: 'attach'; uris: string[]; files: { name: string; data: string }[]; image?: string }
   /** Pictures for image paths: attachments above the input, images a message names. */
   | { type: 'preview'; paths: string[] }
   /** A change to an agent's name, other names or color; the picture comes from pickAvatar. */

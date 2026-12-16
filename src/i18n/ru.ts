@@ -365,6 +365,7 @@ export const ru: Strings = {
     teamTasks: 'Задачи команды',
     after: (tasks) => `после ${tasks}`,
     goToTask: 'Перейти к выполнению',
+    attachImage: 'Прикрепить к сообщению',
     actions: {
       retry: { label: 'Повторить', title: 'Запустить ещё раз тем же агентом' },
       retryElsewhere: (agent) => ({ label: 'Передать другому', title: `У ${agent} кончился лимит — задачу переделает коллега` }),
