@@ -9,6 +9,7 @@ import { type Logger, launcher, nullLogger, truncate, tryParseJson } from '../pr
 import { shortPath } from './claude';
 import { acceptsQuestions } from '../questions';
 import { CodexQuestions } from './codexQuestions';
+import { fastshLabel, shellLabel, type ToolLabel } from './commandLabel';
 import { memberName } from './memberTools';
 
 /** An error reply from the app server, or (code `GONE`) no reply: the server went away, was closed or kept silent. */
@@ -680,20 +681,24 @@ class CodexTurn implements ThreadListener {
           this.lastMessage = String(item.text ?? '');
         }
         break;
-      case 'commandExecution':
-        this.tool(id, 'Shell', truncate(String(item.command ?? ''), 140));
+      case 'commandExecution': {
+        const { name, detail } = shellLabel(item);
+        this.tool(id, name, detail);
         if (completed) this.emit({ kind: 'tool_done', id, ok: item.exitCode === 0 || item.status === 'completed' });
         break;
+      }
       case 'fileChange': {
         const paths = (Array.isArray(item.changes) ? item.changes : []).map((c: any) => shortPath(String(c.path ?? ''), this.cwd));
         this.tool(id, 'Edit', truncate(paths.join(', '), 140));
         if (completed) this.emit({ kind: 'tool_done', id, ok: item.status === 'completed' });
         break;
       }
-      case 'mcpToolCall':
-        this.tool(id, `${item.server ?? 'mcp'}.${item.tool ?? ''}`);
+      case 'mcpToolCall': {
+        const { name, detail }: ToolLabel = item.server === 'fastsh' ? fastshLabel(item.tool, item.arguments) : { name: `${item.server ?? 'mcp'}.${item.tool ?? ''}` };
+        this.tool(id, name, detail);
         if (completed) this.emit({ kind: 'tool_done', id, ok: item.status !== 'failed' });
         break;
+      }
       case 'webSearch':
         this.tool(id, 'WebSearch', truncate(String(item.query ?? ''), 140));
         if (completed) this.emit({ kind: 'tool_done', id, ok: true });

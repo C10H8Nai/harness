@@ -596,6 +596,7 @@ export const ru: Strings = {
     noAnswer: (cli) => `${cli} завершил запуск без ответа`,
     noReply: (cli, what) => `${cli} не ответил на ${what}`,
     items: (n) => `${n} пунктов`,
+    batch: (first, n) => `команд: ${n} · ${first}`,
     inPath: (pattern, path) => `${pattern} в ${path}`,
     idleTimeout: (s) => `нет вывода ${s} с — запуск остановлен`,
     maxTimeout: (s) => `превышен лимит ${s} с — запуск остановлен`,

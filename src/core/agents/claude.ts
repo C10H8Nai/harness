@@ -6,6 +6,7 @@ import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, BackgroundTask
 import { type Logger, nullLogger, resolveBinary, runJsonl, runText, type StdinPipe, truncate, tryParseJson } from '../proc';
 import { acceptsQuestions } from '../questions';
 import { ClaudeQuestions } from './claudeQuestions';
+import { fastshLabel, type ToolLabel } from './commandLabel';
 import { localTime } from '../quota';
 
 const READONLY_COMMANDS = ['git status', 'git diff', 'git log', 'git show', 'git branch', 'ls', 'find', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'tree', 'pwd'];
@@ -516,7 +517,7 @@ class StreamState {
             this.pushText(block.text, true);
           } else if (block.type === 'tool_use' && !this.questions?.isQuestionTool(block.name)) {
             if (typeof block.input?.description === 'string') this.toolDescriptions.set(block.id, block.input.description);
-            this.emit({ kind: 'tool', id: block.id, name: block.name, detail: describeTool(block.name, block.input, this.cwd) });
+            this.emit({ kind: 'tool', id: block.id, ...toolLabel(block.name, block.input, this.cwd) });
           }
         }
         break;
@@ -733,6 +734,11 @@ export function parseClaudeUsage(text: string, now = new Date()): AgentLimits | 
 function parseResetTime(s: string, now: Date): number | undefined {
   const m = /^(?:([a-z]{3})[a-z]*\s+(\d{1,2}),?\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)$/i.exec(s);
   return m ? localTime(now, m[1], m[2], m[3], m[4], m[5]) : undefined;
+}
+
+function toolLabel(name: string, input: any, cwd: string): ToolLabel {
+  const fastsh = /^mcp__fastsh__(.+)$/.exec(name);
+  return fastsh ? fastshLabel(fastsh[1], input) : { name, detail: describeTool(name, input, cwd) };
 }
 
 export function describeTool(name: string, input: any, cwd: string): string | undefined {

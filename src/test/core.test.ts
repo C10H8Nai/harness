@@ -32,7 +32,7 @@ import { prompts } from '../core/prompts';
 import { exhaustedUntil, quotaError } from '../core/quota';
 import { manualMembers, registerMembers } from '../core/roster';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
-import { appendDraft, contextText, menuLeft, messageRows } from '../webview/util';
+import { appendDraft, contextText, menuLeft, messageRows, toolIcon } from '../webview/util';
 import { AGENT_IDS, AGENT_LABELS, messageText, parseNativeCommand, stopWork, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type AgentSession, type Autonomy, type ChatMessage, type Conversation, type NativeCommand, type Prefs, type RunInbox, type RunRequest, type ToolPart } from '../core/types';
 import { MemberQuestions } from '../core/memberQuestions';
 
@@ -912,6 +912,8 @@ type CodexStep =
   | { tool: string; exit?: number; steer?: boolean }
   /** The finished `imageGeneration` item, as `codex app-server` 0.177.3 sends it. */
   | { draw: object }
+  /** Any other item, whole. */
+  | { item: object }
   | { final: string }
   | { usage: [number, number, number] }
   | { retry: string }
@@ -1022,6 +1024,9 @@ async function play(threadId, turnId, steps) {
     } else if (s.draw) {
       send('item/started', { item: { type: 'imageGeneration', id, status: 'in_progress', result: '' } });
       send('item/completed', { item: { type: 'imageGeneration', id, status: 'completed', result: 'BASE64', failure: null, ...s.draw } });
+    } else if (s.item) {
+      send('item/started', { item: { id, ...s.item } });
+      send('item/completed', { item: { id, ...s.item } });
     } else if (s.usage) send('thread/tokenUsage/updated', { tokenUsage: { total: tokens(s.usage), last: tokens(s.usage) } });
     else if (s.retry) send('error', { error: { message: s.retry }, willRetry: true });
     else if (s.waitInterrupt) {
@@ -1346,6 +1351,57 @@ test('codex steer: a late refusal resumes once with the same permissions; lost d
       assert.deepEqual(session.orch.returned, [{ id: card.id, text: '@codex correction' }]);
     }
   }
+});
+
+test('commands say what ran them and what they ran (P01S14C03)', async () => {
+  // As `codex app-server` 0.177.3 sends a PowerShell command: a quoted command line, with the script apart from it.
+  const powershell = (script: string) => ({
+    type: 'commandExecution',
+    command: `"C:\\\\Windows\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe" -NoProfile -Command '${script}'`,
+    commandActions: [{ type: 'unknown', command: script }],
+    exitCode: 0,
+  });
+  const cmds = ['rg -n todo src', 'ls src'];
+  const calls: [string, object][] = [
+    ['run', { cmd: 'ls src', cwd: 'C:\\p' }],
+    ['run_batch', { cmds, cwd: 'C:\\p' }],
+    ['run_batch', { jobs: [{ cmd: 'npm test', id: 'a' }] }],
+    ['session', { action: 'start', cmd: 'npm run dev' }],
+    ['session', { action: 'write', id: 's1', input: 'typed text' }],
+  ];
+  const fastsh = ['fastsh: ls src', 'fastsh: 2 commands: rg -n todo src', 'fastsh: npm test', 'fastsh: start npm run dev', 'fastsh: write s1'];
+  const items = [
+    powershell('Get-Location | Select-Object Path'),
+    powershell('$OutputEncoding=[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $ErrorActionPreference = "Stop"\nrg -n todo src'),
+    powershell('[System.Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)\n[System.Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\nrg -n todo src'),
+    powershell('[Console]::OutputEncoding'),
+    { type: 'commandExecution', command: "/bin/bash -lc 'rg todo | head'", commandActions: [{ type: 'search', command: 'rg todo' }], exitCode: 0 },
+    { type: 'mcpToolCall', server: 'docs', tool: 'find', arguments: { q: 'x' }, status: 'completed' },
+    ...calls.map(([tool, args]) => ({ type: 'mcpToolCall', server: 'fastsh', tool, arguments: args, status: 'completed' })),
+  ];
+  const labels = async (run: (onEvent: (e: AgentEvent) => void) => Promise<{ ok: boolean; error?: string }>) => {
+    const events: AgentEvent[] = [];
+    const out = await run((e) => events.push(e));
+    assert.ok(out.ok, out.error);
+    return events.flatMap((e) => (e.kind === 'tool' ? [e.detail ? `${e.name}: ${e.detail}` : e.name] : []));
+  };
+  const signal = new AbortController().signal;
+  const codex = new CodexAdapter(() => fakeCodex({ scripts: { go: [...items.map((item) => ({ item })), { done: true as const }] } }).bin);
+  assert.deepEqual(await labels((onEvent) => codex.run({ prompt: 'go', cwd: tmpdir(), autonomy: 'full' }, onEvent, signal)), [
+    'PowerShell: Get-Location | Select-Object Path',
+    'PowerShell: rg -n todo src',
+    'PowerShell: rg -n todo src',
+    'PowerShell: [Console]::OutputEncoding',
+    "Shell: /bin/bash -lc 'rg todo | head'",
+    'docs.find',
+    ...fastsh,
+  ]);
+
+  const stream = join(mkdtempSync(join(tmpdir(), 'harness-fastsh-')), 'claude.jsonl');
+  const content = calls.map(([tool, input], i) => ({ type: 'tool_use', id: `f${i}`, name: `mcp__fastsh__${tool}`, input }));
+  writeFileSync(stream, [{ type: 'assistant', message: { id: 'm', content } }, { type: 'result', subtype: 'success', result: 'ok' }].map((l) => JSON.stringify(l)).join('\n') + '\n');
+  assert.deepEqual(await labels((onEvent) => new ClaudeAdapter(() => fakeCli(stream)).run({ prompt: 'x', cwd: tmpdir(), autonomy: 'full' }, onEvent, signal)), fastsh);
+  assert.deepEqual(['PowerShell', 'fastsh', 'fastsh.run_batch'].map(toolIcon), ['terminal', 'terminal', 'tools'], 'chats from before keep their icon');
 });
 
 test('codex app server: a turn streams text and tools; each turn sets its permissions; an exec thread resumes', async () => {

@@ -614,6 +614,7 @@ export const en = {
     noAnswer: (cli: string) => `${cli} ended the run without an answer`,
     noReply: (cli: string, what: string) => `${cli} did not answer ${what}`,
     items: (n: number) => `${n} items`,
+    batch: (first: string, n: number) => `${n} commands: ${first}`,
     inPath: (pattern: string, path: string) => `${pattern} in ${path}`,
     idleTimeout: (s: number) => `no output for ${s} s, so it was stopped`,
     maxTimeout: (s: number) => `ran past its ${s} s limit, so it was stopped`,

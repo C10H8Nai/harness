@@ -603,6 +603,7 @@ export const zhTW: Strings = {
     noAnswer: (cli) => `${cli} 執行結束但沒有回答`,
     noReply: (cli, what) => `${cli} 沒有回應 ${what}`,
     items: (n) => `${n} 個項目`,
+    batch: (first, n) => `共 ${n} 條：${first}`,
     inPath: (pattern, path) => `在 ${path} 中的 ${pattern}`,
     idleTimeout: (s) => `${s} 秒沒有任何輸出，已停止`,
     maxTimeout: (s) => `超過 ${s} 秒的上限，已停止`,
