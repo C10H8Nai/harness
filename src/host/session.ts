@@ -2,15 +2,17 @@ import { randomUUID } from 'node:crypto';
 import type * as vscode from 'vscode';
 import { chatMembers } from '../core/members';
 import { withValidPrefs } from '../core/restore';
-import { withoutRoles, type PrefsChange } from '../core/roles';
-import { newConversation, Orchestrator, parseMentions, type OrchestratorDeps } from '../core/orchestrator';
+import { pickedFor, withoutRoles, type PrefsChange } from '../core/roles';
+import { parseMentions, type Addressees } from '../core/mentions';
+import { newConversation, Orchestrator, type OrchestratorDeps } from '../core/orchestrator';
 import { keptChat, type AgentId, type ComposerDraft, type Conversation, type PreferencePick, type Prefs, type QueuedView } from '../core/types';
 import type { ToHost, ToWebview } from '../protocol';
 import type { ConversationStore } from './store';
 
 type RunRequest = Extract<ToHost, { type: 'send' | 'stop' | 'review' | 'fix' | 'rerun' | 'debate' | 'continueTeam' | 'unqueue' | 'sendQueued' | 'retract' }>;
 export type SharedDeps = Omit<OrchestratorDeps, 'onChange' | 'onRunStart' | 'onSettled' | 'onCheckpoint' | 'hasQueued'>;
-type SendRequest = Extract<RunRequest, { type: 'send' }>;
+/** `addressees`: whom it goes to, settled when it was sent (P01S25C02), however long it waits. */
+type SendRequest = Extract<RunRequest, { type: 'send' }> & { addressees?: Addressees };
 /** A queued message, with an ID of its own for the view to act on. Those sent ahead never wait here (P01S04 D6). */
 type Queued = SendRequest & { id: string; recipients?: QueuedView['recipients']; handoff?: (current: Prefs) => Promise<void> };
 
@@ -88,18 +90,19 @@ export class ChatSession {
         this.usePrefs(m.prefs);
         if (!m.text.trim()) return;
         // Roles are picked on the desktop (P01S08): a message from the phone is routed as before, the chat keeps its roles.
-        const sent = m.phone ? { ...m, prefs: withoutRoles(m.prefs) } : m;
-        if (this.orch.running && sent.priority) return this.sendAhead(sent.text, sent.prefs);
+        const sent: SendRequest = m.phone ? { ...m, prefs: withoutRoles(m.prefs) } : { ...m, addressees: this.orch.addressees(m.text, m.to) };
+        if (this.orch.running && sent.priority) return this.sendAhead(sent);
         if (this.orch.running) {
           const first = this.queue.findIndex((item) => item.handoff);
           // Resolve display labels once, not on every streaming update.
-          const { agents, all } = parseMentions(sent.text, phone);
-          const recipients = all ? 'all' : agents.length ? agents : undefined;
+          const { agents, all } = sent.addressees ?? parseMentions(sent.text, phone);
+          const owner = sent.prefs.mode === 'auto' ? pickedFor(sent.prefs, 'owner') : undefined;
+          const recipients = all ? 'all' : agents.length ? agents : owner ? [owner] : undefined;
           this.queue.splice(first < 0 ? this.queue.length : first, 0, { ...sent, id: randomUUID(), recipients, ...(phone && { phone }) });
           return this.changed();
         }
         this.begin(phone);
-        return this.orch.send(sent.text, sent.prefs);
+        return this.start(sent);
       }
       case 'stop': {
         // Chosen for work that has changed since (P01S14C02): the view shows what runs now and asks again.
@@ -134,9 +137,9 @@ export class ChatSession {
         this.queue.splice(this.queue.indexOf(item), 1);
         if (!this.orch.running) {
           this.begin(!!item.phone);
-          return this.orch.send(item.text, item.prefs);
+          return this.start(item);
         }
-        return this.sendAhead(item.text, item.prefs);
+        return this.sendAhead(item);
       }
       case 'retract':
         // Read meanwhile, or back already: nothing to return.
@@ -154,6 +157,10 @@ export class ChatSession {
   /** The chat's prefs for a request; from the phone, without the roles picked on the desktop (P01S08). */
   private prefsFor(m: { phone?: boolean }): Prefs {
     return m.phone ? withoutRoles(this.prefs) : this.prefs;
+  }
+
+  private start(m: SendRequest): Promise<void> {
+    return this.orch.send(m.text, m.prefs, undefined, m.addressees);
   }
 
   private begin(phone: boolean): void {
@@ -202,7 +209,7 @@ export class ChatSession {
    * a busy one gets a copy tied to its active run (D6). Several or everyone: each one
    * that way (D7 a). Nothing waits in the queue, and other chats are untouched.
    */
-  private async sendAhead(text: string, prefs: Prefs): Promise<void> {
+  private async sendAhead({ text, prefs, addressees }: SendRequest): Promise<void> {
     const id = randomUUID();
     // Written into turns in the order sent (P01S04C03): a correction sent while the router still places the message
     // before it must not reach the agent first. `busy`: its busy recipients once found, none if it doesn't get that far.
@@ -216,7 +223,7 @@ export class ChatSession {
       this.orch.hold(id, text);
       this.persist();
       this.changed();
-      const r = await this.orch.recipients(text, prefs);
+      const r = await this.orch.recipients(text, prefs, addressees);
       // Taken back, stopped, or another chat loaded while the router was choosing: the text is back in the input.
       const sent = this.orch.release(id);
       if (sent === undefined || !r) {
@@ -242,7 +249,7 @@ export class ChatSession {
     this.queue.shift();
     this.begin(!!next.phone);
     if (next.handoff) void next.handoff(this.prefs);
-    else void this.orch.send(next.text, next.prefs);
+    else void this.start(next);
   }
 
   /** The view put these taken-back texts into its input (P01S04 D7 b). */

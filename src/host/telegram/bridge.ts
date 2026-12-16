@@ -1,5 +1,5 @@
 import { usable } from '../../core/members';
-import { parseMentions } from '../../core/orchestrator';
+import { parseMentions } from '../../core/mentions';
 import { stripPlanBlock } from '../../core/plan';
 import { type Logger, truncate } from '../../core/proc';
 import { exhaustedUntil } from '../../core/quota';

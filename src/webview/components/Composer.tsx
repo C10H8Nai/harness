@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { lookOf, mentionLabel, mentionTarget } from '../../core/appearance';
+import { agentName, lookOf, mentionLabel, mentionTarget } from '../../core/appearance';
 import { usable } from '../../core/members';
 import { acceptDraft, appendDraft, chatMissingNote, draftOf } from '../../core/restore';
 import { pickedFor, ROLE_OF_MODE } from '../../core/roles';
@@ -10,10 +10,11 @@ import type { ToWebview } from '../../protocol';
 import { usePreview } from '../previews';
 import { acceptsSuggestion, offeredSuggestion } from '../suggestion';
 // Not core/restore's appendDraft: a bridge draft keeps the user's input exactly as typed (P01S11C03).
-import { appendDraft as appendAsTyped, cx } from '../util';
+import { appendDraft as appendAsTyped, cx, draftRecipients, nextFollow } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
 import { AvatarFace } from './Looks';
 import { MembersPicker } from './MembersPicker';
+import { Recipient } from './QueueList';
 import { pickBlocked, RolePicker } from './RolePicker';
 
 export interface ComposerHandle {
@@ -156,6 +157,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   const taken = useRef(new Set<string>());
 
   const [handoffRequested, setHandoffRequested] = useState(false);
+
+  /** The member a message naming nobody goes to: the one named last (P01S25C02). Kept by this view alone, until it is closed or reloaded. */
+  const [follow, setFollow] = useState<AgentId>();
+  const owner = pickedFor(prefs, 'owner');
+  const followGone = !!follow && !agents.some((a) => a.id === follow && usable(a));
+  useEffect(() => setFollow(undefined), [chat, prefs.mode, owner, followGone]);
 
   useEffect(() => {
     const restore = ({ data }: MessageEvent) => {
@@ -316,7 +323,6 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   const access = brainstorm ? (discussionAutonomy ?? 'readonly') : prefs.autonomy;
   // Attachments are part of the draft too: with any of them the CEO is already writing their own message.
   const offer = attachments.length || attaching > 0 ? undefined : offeredSuggestion(suggestion, text);
-  const owner = pickedFor(prefs, 'owner');
   const autoMode = owner
     ? { ...c.modes.auto, title: c.autoModeWithOwner(agents.find((a) => a.id === owner)?.label ?? AGENT_LABELS[owner]) }
     : c.modes.auto;
@@ -326,6 +332,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   const roleWarning = rolePick && roleWhy
     ? s.notices.rolePickAgain(agents.find((a) => a.id === rolePick)?.label ?? AGENT_LABELS[rolePick], roleWhy, s.notices.roleNames[ROLE_OF_MODE[prefs.mode]])
     : undefined;
+  // Attachments go at the end of the message, one path in backticks per line: the chat shows the images among them as pictures.
+  const body = [text.trim(), attachments.map((p) => `\`${p}\``).join('\n')].filter(Boolean).join('\n\n');
   const options: MentionOption[] = [
     ...agents.map((a) => ({
       id: a.id,
@@ -354,6 +362,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     const id = mentionTarget(name);
     return agents.find((a) => a.commands && a.id === id);
   };
+  const cmd = parseNativeCommand(text);
+  const runner = cmd?.mention ? commandMember(cmd.mention) : undefined;
+  // Read from the message as it will be sent: what is shown is what happens.
+  const recipients = draftRecipients(body, prefs, agents, follow, running && ahead, runner?.id);
 
   // `@member /query` at the start, up to the caret: the member's commands. The list is re-read each time it opens.
   const updateSlash = (value: string, caret: number) => {
@@ -421,24 +433,21 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     if (blocked) return;
     setSendMenu(false);
     if (attaching) return;
-    const cmd = parseNativeCommand(text);
     // A slash command needs a member to run it; `@Gemini /x` and other members without a list stay text.
     if (cmd && !cmd.mention) return setCmdNote(s.commands.pickMember);
-    const member = cmd?.mention ? commandMember(cmd.mention) : undefined;
-    if (cmd && member) {
-      const problem = commandProblem(member, cmd.name, cmd.args);
+    if (cmd && runner) {
+      const problem = commandProblem(runner, cmd.name, cmd.args);
       if (problem) return setCmdNote(problem);
       // A command runs at once and carries no files: the attachments stay on the draft for the next message.
-      post({ type: 'nativeCommand', text: text.trim(), agent: member.id, name: cmd.name, args: cmd.args, prefs, chat });
+      post({ type: 'nativeCommand', text: text.trim(), agent: runner.id, name: cmd.name, args: cmd.args, prefs, chat });
       setText('');
       setMention(null);
       setSlash(null);
       return;
     }
-    // Attachments go at the end of the message, one path in backticks per line: the chat shows the images among them as pictures.
-    const body = [text.trim(), attachments.map((p) => `\`${p}\``).join('\n')].filter(Boolean).join('\n\n');
     if (!body) return;
-    post({ type: 'send', text: body, prefs, ...(priority && { priority: true }) });
+    post({ type: 'send', text: body, prefs, ...(recipients?.follow && { to: recipients.follow }), ...(priority && { priority: true }) });
+    if (prefs.mode === 'auto') setFollow(nextFollow(body, agents, follow));
     setText('');
     setAttachments([]);
     setMention(null);
@@ -489,6 +498,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
         setMention(null);
         return;
       }
+    }
+    // Emptying a draft by holding the key down doesn't count: a press of its own does.
+    if (e.key === 'Backspace' && !text && !e.repeat && !e.nativeEvent.isComposing && recipients?.follow) {
+      setFollow(undefined);
+      return;
     }
     if (offer && acceptsSuggestion(e)) {
       // Setting a controlled textarea's value puts the caret at the end, so the CEO can edit before sending.
@@ -592,6 +606,26 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
                 <span className="mention-hint">{o.hint}</span>
               </button>
             ))}
+          </div>
+        )}
+        {recipients && (
+          <div className="recipients">
+            {recipients.alone ? (
+              <span>{c.recipient.alone(agentName(recipients.groups[0].agents[0]))}</span>
+            ) : !recipients.groups.length ? (
+              <span>{c.recipient.router}</span>
+            ) : (
+              recipients.groups.map((g) => (
+                <span key={g.how} data-how={g.how}>
+                  {c.recipient[g.how]} {g.agents.map((id) => <Recipient key={id} id={id} />)}
+                </span>
+              ))
+            )}
+            {recipients.follow && (
+              <button className="icon-button subtle" title={c.recipient.back} onClick={() => { setFollow(undefined); area.current?.focus(); }}>
+                <i className="codicon codicon-close" />
+              </button>
+            )}
           </div>
         )}
         <div className={cx('input-field', offer && 'offering')}>

@@ -1859,12 +1859,34 @@ kbd {
 .input-wrap {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 4px;
   padding: 6px 6px 6px 10px;
   border-radius: var(--radius);
   background: var(--vscode-input-background);
   border: 1px solid var(--vscode-input-border, var(--border));
+}
+
+.recipients {
+  flex: 0 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 10px;
+  min-height: 18px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.recipients .icon-button {
+  width: 18px;
+  height: 18px;
+  margin-left: -8px;
+}
+
+.recipients .icon-button .codicon {
+  font-size: 12px;
 }
 
 .input-wrap:focus-within {
