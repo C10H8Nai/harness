@@ -373,6 +373,10 @@ export const zhTW: Strings = {
     after: (tasks) => `在 ${tasks} 之後`,
     goToTask: '前往這次執行',
     attachImage: '附到輸入框',
+    stopOne: '停止',
+    stopTask: '停止此任務',
+    stopOneHint: (agent) => `只停止 ${agent} 的這則回覆，其他人和排隊中的訊息繼續`,
+    stopMember: (agent) => `停止 ${agent}`,
     actions: {
       retry: { label: '重試', title: '用同一個 agent 再跑一次' },
       retryElsewhere: (agent) => ({ label: '換人接手', title: `${agent} 額度用完：由其他成員重做` }),
@@ -425,6 +429,7 @@ export const zhTW: Strings = {
       return `${zhUser('r')}有新訊息，優先處理。`;
     },
     stopQuota: '訂閱額度快用完了。',
+    stopByHand: '有任務被單獨停止。按「再迭代一次」可繼續。',
     stopNoPlan: '組長沒有規劃下一次迭代。請按「再迭代一次」。',
     handoffLimit: (max, waiting) => `agent 已連續交棒 ${max} 次，接下來由${zhUser('lr')}決定。等待回覆的有：${waiting}。提及某個 agent 即可繼續。`,
     handoffDeferred: (waiting) => `交棒延後：${zhUser('r')}有新訊息。等待回覆的有：${waiting}。`,
@@ -436,6 +441,7 @@ export const zhTW: Strings = {
     takeover: (from, reset, to) => `${from} 的訂閱額度用完了（${reset}）。由 ${to} 接手。`,
     noTakeover: (from, reset) => `${from} 的訂閱額度用完了（${reset}），團隊裡其他成員也都沒有額度。`,
     reassigned: (task, from, reset, to) => `「${task}」：${from} 額度用完（${reset}），任務改交給 ${to}。`,
+    guideMissed: (agent) => `${agent} 已停止，沒有收到這則引導。`,
     sittingOut: (agents) => `額度用完，這次不參與：${agents}。`,
   },
 

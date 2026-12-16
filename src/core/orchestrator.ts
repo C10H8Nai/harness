@@ -265,6 +265,10 @@ export class Orchestrator {
   private sideRuns = new Map<AgentId, Promise<ChatMessage>>();
   /** Runs whose follow-ups were being read when Stop came (P01S04 D6): what would follow them doesn't start. */
   private halted = new WeakSet<ChatMessage>();
+  /** Runs stopped on their own, or whose follow-ups were being read then (P01S25): only what they would start is dropped. */
+  private dropped = new WeakSet<ChatMessage>();
+  /** Copies being written into a run as it was stopped on its own (P01S25 D4): `steer` settles them once the CLI has said how it went. */
+  private recalled = new WeakSet<Followup>();
   /** The answer an agent gave right after a run to what was sent ahead meanwhile (P01S04 D6), for the handoffs. */
   private readReplies = new WeakMap<ChatMessage, ChatMessage>();
   /** When the latest message sent ahead was sent. */
@@ -397,7 +401,12 @@ export class Orchestrator {
     if (this.preview) return;
     this.questions.close();
     if (!closing) this.takeBack(this.conversation);
-    if (closing) for (const m of this.conversation.messages) if (m.status === 'streaming' || m.status === 'routing') m.interrupted = true;
+    for (const m of this.conversation.messages) {
+      if (m.status !== 'streaming' && m.status !== 'routing') continue;
+      if (closing) m.interrupted = true;
+      // Stopped on its own a moment ago: this stops what would be read after it too.
+      this.dropped.delete(m);
+    }
     this.members.stop();
     for (const ac of this.controllers.keys()) ac.abort();
     for (const m of this.conversation.messages) if (m.status === 'routing') m.status = 'stopped';
@@ -405,25 +414,44 @@ export class Orchestrator {
   }
 
   /** The work in progress in `chat` is still `work` (P01S14C02): a stop chosen for it applies, not to work changed since. */
-  sameWork(chat: string | undefined, work: Pick<StopWork, 'runs' | 'tasks'>): boolean {
-    return (chat === undefined || chat === this.conversation.id) && sameStopWork(stopWork(this.conversation.messages), work);
+  sameWork(chat: string | undefined, work: Pick<StopWork, 'runs' | 'tasks'>, only?: string[]): boolean {
+    const messages = this.conversation.messages.filter((m) => !only || only.includes(m.id));
+    return (chat === undefined || chat === this.conversation.id) && sameStopWork(stopWork(messages), work);
+  }
+
+  /**
+   * Stops these runs and nothing else (P01S25): everyone else works on, and only what these runs would have started (a
+   * handoff, the next iteration) doesn't start. What is sent ahead to them from now on is read once their process is gone.
+   */
+  stopRuns(only: string[]): void {
+    if (this.preview) return;
+    const conv = this.conversation;
+    for (const m of conv.messages.filter((x) => only.includes(x.id) && x.status === 'streaming')) {
+      this.dropped.add(m);
+      this.inboxes.delete(m.id);
+      const mine = (conv.followups ?? []).filter((f) => f.work === m.id && !f.back && !f.unconfirmed);
+      for (const f of mine) if (f.steering) this.recalled.add(f);
+      this.takeBackFrom(conv, m.agent!, mine.filter((f) => !f.steering));
+      for (const [ac, id] of this.controllers) if (id === m.id) ac.abort();
+    }
+    this.deps.onChange();
   }
 
   /**
    * "Stop this turn only" (P01S14C02): the turn in progress of each run with background tasks still running is
    * interrupted; its tasks go on and wake it to report in the same box. Everyone else's work goes on. Once the turn
-   * did stop, nothing that would have followed it starts (a handoff, a synthesis).
+   * did stop, nothing that would have followed it starts (a handoff, a synthesis). `only`: just these runs (P01S25).
    */
-  async stopTurn(): Promise<TurnStop> {
+  async stopTurn(only?: string[]): Promise<TurnStop> {
     const conv = this.conversation;
-    const targets = conv.messages.filter((m) => m.status === 'streaming' && !m.turnEnded && (m.background ?? []).some((x) => x.status === 'running'));
+    const targets = conv.messages.filter((m) => (!only || only.includes(m.id)) && m.status === 'streaming' && !m.turnEnded && (m.background ?? []).some((x) => x.status === 'running'));
     if (!targets.length) return { ok: false, reason: t().cli.noTurn };
     const results = await Promise.all(
       targets.map(async (m): Promise<TurnStop> => {
         const interrupt = this.inboxes.get(m.id)?.interrupt;
         const r = interrupt ? await interrupt() : { ok: false as const, reason: t().cli.noTurn };
         if (r.ok && this.conversation === conv) {
-          this.halted.add(m);
+          (only ? this.dropped : this.halted).add(m);
           m.turnStopped = true;
           this.deps.onChange();
         }
@@ -608,6 +636,7 @@ export class Orchestrator {
     const userIdx = conv.messages.indexOf(user);
     const line = `/${name}${args ? ' ' + args : ''}`;
     const msg = this.add({ role: 'agent', agent, parts: [], status: 'streaming', replyTo: user.id, subtitle: line, command: line });
+    const choose = () => this.deps.router.forAgent(agent, text, this.routeContext(prefs, userIdx), undefined, this.lastTier(agent, userIdx));
     try {
       const ac = this.track(msg.id);
       let listed: { command?: NativeCommand; error?: string };
@@ -620,20 +649,20 @@ export class Orchestrator {
       if (ac.signal.aborted || this.conversation !== conv) {
         msg.status = 'stopped';
         msg.endedAt = Date.now();
-        return;
+        return await this.readHung(conv, msg, choose);
       }
       const command = listed.command;
-      const route = this.deps.router.forAgent(agent, text, this.routeContext(prefs, userIdx), undefined, this.lastTier(agent, userIdx));
+      const route = choose();
       const why = this.commandBlocked(agent, name, args, listed, msg);
       if (why) {
         msg.status = 'error';
         msg.error = why;
         msg.endedAt = Date.now();
-        return await this.readHung(conv, msg, route);
+        return await this.readHung(conv, msg, choose);
       }
       if (command!.kind === 'compact') {
         await this.compactSession(agent, route.model, args, msg);
-        return await this.readHung(conv, msg, route);
+        return await this.readHung(conv, msg, choose);
       }
       // A query on a chat the member hasn't joined yet stays out of its sessions.
       const fresh = command!.kind === 'query' && !conv.sessions[agent];
@@ -696,14 +725,15 @@ export class Orchestrator {
 
   /**
    * Messages sent ahead to a member while only its command ran (P01S04 D6) hang under that command. One run as a turn
-   * has them read by `dispatch`; after a compaction or a refusal they are read here, in the session as it is now.
+   * has them read by `dispatch`; after a compaction or a refusal they are read here, in the session as it is now, and so
+   * are those sent after the command was stopped on its own (P01S25).
    */
-  private async readHung(conv: Conversation, msg: ChatMessage, route: RouteInfo): Promise<void> {
-    if (msg.status === 'stopped' || this.conversation !== conv) return;
+  private async readHung(conv: Conversation, msg: ChatMessage, choose: () => RouteInfo): Promise<void> {
+    if ((msg.status === 'stopped' && !this.dropped.has(msg)) || this.conversation !== conv) return;
     const unread = takeFollowups(conv, msg.id);
     if (!unread.length) return;
     const line = msg.command!;
-    await this.readFollowups({ route, task: line, kind: 'answer', contextUntil: -1, seenAfter: -1 }, msg, unread);
+    await this.readFollowups({ route: choose(), task: line, kind: 'answer', contextUntil: -1, seenAfter: -1 }, msg, unread);
   }
 
   // ---------- Messages sent ahead to busy members (P01S04 D6, D7) ----------
@@ -791,6 +821,7 @@ export class Orchestrator {
     else if (conv.followups?.includes(f)) {
       delete f.steering;
       if (how === 'unconfirmed') f.unconfirmed = true;
+      else if (this.recalled.has(f)) this.takeBackFrom(conv, agent, [f]);
     }
     this.deps.onChange();
     return how;
@@ -1147,7 +1178,7 @@ export class Orchestrator {
       ...(picked ? { picked: true } : { failover: { prefs, ...(scoped && { exclude: AGENT_IDS.filter((a) => !team.includes(a)) }) } }),
     });
     const tasks = this.takePlan(plan, this.stillIn(ctx));
-    if (this.halted.has(plan)) return stopTasks(tasks);
+    if (this.cutShort(plan)) return stopTasks(tasks);
     // A colleague may have taken the plan over from a lead out of quota.
     if (tasks?.length) await this.teamLoop(plan, tasks, user, plan.agent ?? lead, prefs, 1);
   }
@@ -1199,7 +1230,7 @@ export class Orchestrator {
         ...(picked ? { picked: true } : { failover: { prefs } }),
       });
       const tasks = this.takePlan(plan, this.stillIn(ctx));
-      if (this.halted.has(plan)) return stopTasks(tasks);
+      if (this.cutShort(plan)) return stopTasks(tasks);
       if (tasks?.length) await this.teamLoop(plan, tasks, goal, plan.agent ?? lead, prefs, iteration);
     } finally {
       this.settle();
@@ -1282,6 +1313,8 @@ export class Orchestrator {
         if (report.teamStatus?.status !== 'continue' || !prefs.autopilot) return;
 
         const stop = (why: string) => this.notice(notices.autopilotStopped(why), report.id);
+        // A task stopped on its own would be planned again: the CEO says when to go on (P01S25).
+        if ([report, ...tasks.map((task) => this.find(task.messageId ?? ''))].some((m) => m && this.dropped.has(m))) return stop(notices.stopByHand);
         if (iteration >= max) return stop(notices.stopIterations(max));
         if (this.deps.hasQueued()) return stop(notices.stopQueued);
         if (team.every((a) => effectiveUsage(ctx.limits[a]) >= 90)) return stop(notices.stopQuota);
@@ -1434,11 +1467,19 @@ export class Orchestrator {
     }
   }
 
-  /** Replies with the answers given right after them to what was sent ahead meanwhile (P01S04 D6): those hand on too. */
+  /** Stopped, or stopped while what was sent ahead to it was read: what it would have started doesn't start. */
+  private cutShort(m: ChatMessage): boolean {
+    return this.halted.has(m) || this.dropped.has(m);
+  }
+
+  /**
+   * Replies with the answers given right after them to what was sent ahead meanwhile (P01S04 D6): those hand on too.
+   * Without those cut short: each reply counts for itself, in parallel or along a chain of handoffs.
+   */
   private andReadReplies(replies: ChatMessage[]): ChatMessage[] {
     return replies.flatMap((m) => {
       const next = this.readReplies.get(m);
-      return next ? [m, ...this.andReadReplies([next])] : [m];
+      return [...(this.cutShort(m) ? [] : [m]), ...(next ? this.andReadReplies([next]) : [])];
     });
   }
 
@@ -1661,13 +1702,15 @@ export class Orchestrator {
     // Messages sent ahead while this ran (P01S04 D6) are read now, before whoever waits on this run goes on: a team's
     // check waits for them, and the agent never runs twice at once. Taken in the same step that ended the run, so one
     // sent a moment later finds the agent free and is answered aside instead.
-    const unread = ac.signal.aborted ? [] : takeFollowups(conv, msg.id);
+    // Stopped on its own (P01S25), it is left with what was sent after that.
+    const unread = ac.signal.aborted && !this.dropped.has(msg) ? [] : takeFollowups(conv, msg.id);
     if (msg.outOfQuota) this.unreadable(conv, route.agent, unread);
     else if (unread.length) {
       const reply = await this.readFollowups(o, msg, unread, ran);
       // Stopped while reading them: nothing that would follow this run starts (a handoff, a synthesis, the plan).
-      if (reply && (reply.status === 'stopped' || this.halted.has(reply))) this.halted.add(msg);
-      else if (reply) this.readReplies.set(msg, reply);
+      if (reply && this.dropped.has(reply)) this.dropped.add(msg);
+      else if (reply && (reply.status === 'stopped' || this.halted.has(reply))) this.halted.add(msg);
+      if (reply) this.readReplies.set(msg, reply);
     }
     if (msg.outOfQuota && o.failover && !this.localReplies.has(msg)) return (await this.takeOver(o, msg)) ?? msg;
     // Nobody takes a hand-picked role over (P01S08): the CEO is told which role to pick again.
@@ -1753,6 +1796,20 @@ export class Orchestrator {
     const running = this.conversation.messages.filter((m) => m.agent === agent && (m.status === 'streaming' || m.status === 'routing'));
     const work = running.filter((m) => !m.command);
     return work.filter((m) => !m.side).at(-1) ?? work.at(-1) ?? running.at(-1);
+  }
+
+  /**
+   * Copies a run stopped on its own didn't read (P01S25 D4). For that member alone, the message goes back to the input.
+   * Also for others, or in the chat already, it stays theirs, so nobody gets it twice, and this member is named under it.
+   */
+  private takeBackFrom(conv: Conversation, agent: AgentId, list: Followup[]): void {
+    if (!list.length) return;
+    const others = conv.followups!.filter((f) => !list.includes(f));
+    conv.followups = others;
+    const shared = list.filter((f) => f.posted || others.some((g) => g.id === f.id));
+    for (const f of shared) this.notice(t().notices.guideMissed(agentName(agent)), this.post(f, agent).id);
+    this.giveBack(conv, list.filter((f) => !shared.includes(f)));
+    tidy(conv);
   }
 
   /** Never implicitly return an uncertain message, even via another recipient's copy of the same ID. */

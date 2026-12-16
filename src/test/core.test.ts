@@ -3040,6 +3040,26 @@ test('native commands: run in the chat they were typed in, keep its session, and
   assert.equal(runs.at(-1), 'claude h prompt');
   assert.deepEqual(orch.conversation.followups ?? [], []);
   assert.deepEqual(orch.conversation.sessions.claude!.context, { used: 40, limit: 1000 });
+
+  // Stopped on its own while the CLI lists its commands, or while it compacts (P01S25C01): what was sent before goes back
+  // to the input, what is sent after is read in the same session. Stop for everything starts nothing, as before.
+  for (const [during, all] of [['lookup', false], ['compact', false], ['lookup', true], ['compact', true]] as const) {
+    const id = `${during}-${all}`;
+    const before = runs.length;
+    hold = new Promise<void>((r) => (free = r));
+    orch.load(chat(id));
+    const command = orch.nativeCommand('@claude /compact', 'claude', 'compact', '', async () => (during === 'lookup' && (await hold), compact), prefs);
+    for (let i = 0; i < 200 && during === 'compact' && compacts.at(-1) !== id; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.ok(orch.hang('f1', 'before', 'claude', Date.now()));
+    orch.stopRuns([reply().id]);
+    assert.ok(orch.hang('f2', 'after', 'claude', Date.now()));
+    if (all) orch.stop();
+    free();
+    await command;
+    assert.equal(reply().status, 'stopped');
+    assert.deepEqual(runs.slice(before), all ? [] : [`claude ${id} prompt`], id);
+    assert.deepEqual(orch.conversation.followups?.map((f) => [f.text, f.back]), all ? [['before', true], ['after', true]] : [['before', true]], id);
+  }
 });
 
 test('claude adapter (P01S14C02): "stop this turn only" interrupts the turn in progress, the first or one a task woke, and keeps the input open until the tasks report; refused, repeated, between turns or broken off later, it says so', async () => {
@@ -3307,6 +3327,24 @@ test('stop this turn only (P01S14C02): only the turn of the run with background 
   await until(() => !orch.running);
   assert.deepEqual([of('claude').status, of('claude').background![0].status, session.queue.length, codexRuns], ['stopped', 'stopped', 0, 2]);
   assert.deepEqual(tools('claude'), ['stopped'], 'a tool End everything cut off is stopped, not failed');
+
+  // The same choice for Claude alone (P01S25C01): Codex beside it works on, whatever is picked.
+  refuse = false;
+  for (const turn of [true, false]) {
+    const before = codexRuns;
+    const both = orch.send('@claude @codex run the tests', auto);
+    await until(() => orch.backgroundRunning().claude === 1 && codexRuns === before + 1);
+    const only = [of('claude').id];
+    const own = stopWork([of('claude')]);
+    assert.equal(orch.sameWork(chat(), own), false, 'not the work of the whole chat');
+    await session.run({ type: 'stop', only, turn, chat: chat(), runs: own.runs, tasks: own.tasks });
+    await until(() => (turn ? !!of('claude').turnStopped : of('claude').status === 'stopped'));
+    assert.deepEqual([of('claude').background![0].status, of('codex').status], [turn ? 'running' : 'stopped', 'streaming']);
+    codexGo();
+    if (turn) wake();
+    await both;
+    assert.deepEqual([of('claude').status, of('codex').status, codexRuns], [turn ? 'done' : 'stopped', 'done', before + 1], 'Claude hands nothing on');
+  }
 });
 
 // ---- P01S17C01: the ACP layer and Gemini over `agy acp` ----

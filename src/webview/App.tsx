@@ -65,11 +65,13 @@ export function App() {
   }, [mention, draft, state]);
   // Stop pressed while background tasks run (P01S14C02): what to stop, asked for the work running then.
   const [choosing, setChoosing] = useState<StopChoosing | null>(null);
-  const work = stopWork(state?.conversation.messages ?? []);
+  const only = choosing?.only;
+  const chosen = (state?.conversation.messages ?? []).filter((m) => !only || only.includes(m.id));
+  const work = stopWork(chosen);
   const workKey = `${conversationId}|${work.runs.join()}|${work.tasks.join()}`;
   // The choice follows the work: changed, it is asked again for what runs now; no background task left, it goes.
   useEffect(
-    () => setChoosing((c) => (!c ? c : !work.tasks.length ? null : sameStopWork(c, work) ? c : { runs: work.runs, tasks: work.tasks })),
+    () => setChoosing((c) => (!c ? c : !work.tasks.length ? null : sameStopWork(c, work) ? c : { only: c.only, runs: work.runs, tasks: work.tasks })),
     [workKey],
   );
 
@@ -178,6 +180,14 @@ export function App() {
 
   const pick = useCallback((text: string, mode: Mode) => composer.current?.fill(text, mode), []);
 
+  const askStop = (runs: ChatMessage[], only?: string[]) => {
+    const { tasks, runs: live } = stopWork(runs);
+    // Background tasks would end with their run: which of them to stop is asked first.
+    setChoosing(tasks.length ? { only, runs: live, tasks } : null);
+    if (!tasks.length) post({ type: 'stop', only });
+  };
+  const stopRuns = useCallback((runs: ChatMessage[]) => askStop(runs, runs.map((m) => m.id)), []);
+
   const blocked = !!state?.historyBlock;
   const busy = blocked || !!state?.running || !state?.trusted;
   const agents = useMemo(() => (state && prefs ? withMembers(state.agents, prefs) : []), [state?.agents, prefs]);
@@ -186,8 +196,8 @@ export function App() {
   const actions = useMemo(() => {
     if (!prefs) return null;
     const review: ReviewChoice = { agents, reviewer: prefs.reviewer, pick: (id) => updatePrefs(pickReviewer(prefs, id), 'reviewer') };
-    return { busy, review, attach: (image: string) => composer.current?.attach(image) };
-  }, [busy, agents, prefs, spent, updatePrefs]);
+    return { busy, review, attach: (image: string) => composer.current?.attach(image), ...(!blocked && { stop: stopRuns }) };
+  }, [busy, blocked, agents, prefs, spent, updatePrefs]);
 
   if (!state || !prefs) {
     return (
@@ -232,7 +242,7 @@ export function App() {
   return (
     <div className="app">
       <LookStyles looks={state.looks} />
-      <Header state={{ ...state, agents }} prefs={prefs} onPrefs={updatePrefs} />
+      <Header state={{ ...state, agents }} prefs={prefs} onPrefs={updatePrefs} onStop={blocked ? undefined : stopRuns} />
       {(state.historyBlock || state.historyProblem) && (
         <div className="save-warning" role="status">{t().host.shared[state.historyBlock ?? 'broken']}</div>
       )}
@@ -293,11 +303,10 @@ export function App() {
           sessions={state.conversation.sessions}
           chat={state.conversation.id}
           onStop={() => {
-            if (choosing) setChoosing(null);
-            else if (work.tasks.length) setChoosing({ runs: work.runs, tasks: work.tasks });
-            else post({ type: 'stop' });
+            if (choosing && !only) setChoosing(null);
+            else askStop(messages);
           }}
-          above={choosing && <StopChoice work={work} chat={state.conversation.id} choosing={choosing} onChoosing={setChoosing} />}
+          above={choosing && <StopChoice work={work} who={only && chosen[0]?.agent && agentName(chosen[0].agent)} chat={state.conversation.id} choosing={choosing} onChoosing={setChoosing} />}
         />
       ) : (
         <TrustNotice workspace={state.workspace} />

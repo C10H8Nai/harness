@@ -257,6 +257,38 @@ textarea:focus-visible {
   font-weight: 600;
 }
 
+/* P01S25: stops the member's work, over the end of its capsule while the mouse or the keyboard is on it. */
+.agent-card-row {
+  position: relative;
+  border-radius: inherit;
+}
+
+.agent-stop {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--border);
+  background: var(--vscode-editorWidget-background, var(--surface));
+  color: var(--bad);
+  transform: translateY(-50%);
+  opacity: 0;
+}
+
+.agent-stop .codicon {
+  font-size: 12px;
+}
+
+.agent-card-row:is(:hover, :has(:focus-visible)) .agent-stop {
+  opacity: 1;
+}
+
+.agent-stop.icon-button:hover {
+  border-color: var(--vscode-focusBorder);
+  background: var(--vscode-editorWidget-background, var(--surface));
+}
+
 /* P01S14: the background tasks a member still has running, counted on its capsule. */
 .agent-card .bg-count {
   flex: none;
@@ -903,6 +935,13 @@ textarea:focus-visible {
   75% {
     content: '...';
   }
+}
+
+/* How long a reply has run, and the button that stops it alone (P01S25). */
+.live-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .elapsed {

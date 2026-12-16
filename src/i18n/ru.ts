@@ -366,6 +366,10 @@ export const ru: Strings = {
     after: (tasks) => `после ${tasks}`,
     goToTask: 'Перейти к выполнению',
     attachImage: 'Прикрепить к сообщению',
+    stopOne: 'Остановить',
+    stopTask: 'Остановить эту задачу',
+    stopOneHint: (agent) => `Остановить только этот ответ (${agent}): остальные и очередь продолжат`,
+    stopMember: (agent) => `Остановить: ${agent}`,
     actions: {
       retry: { label: 'Повторить', title: 'Запустить ещё раз тем же агентом' },
       retryElsewhere: (agent) => ({ label: 'Передать другому', title: `У ${agent} кончился лимит — задачу переделает коллега` }),
@@ -419,6 +423,7 @@ export const ru: Strings = {
       return `у ${ceo('gen')} новое сообщение — сначала оно.`;
     },
     stopQuota: 'лимиты подписок почти исчерпаны.',
+    stopByHand: 'вы остановили одну из задач. Нажмите «Ещё итерация», чтобы продолжить.',
     stopNoPlan: 'лид не дал план следующей итерации. Нажмите «Ещё итерация».',
     handoffLimit: (max, waiting) =>
       `Агенты передали ход друг другу ${max} раз подряд — дальше решает ${ceo()}. Ждут ответа: ${waiting}. Упомяните агента, чтобы продолжить.`,
@@ -431,6 +436,7 @@ export const ru: Strings = {
     takeover: (from, reset, to) => `У ${from} кончился лимит подписки (${reset}). Задачу берёт ${to}.`,
     noTakeover: (from, reset) => `У ${from} кончился лимит подписки (${reset}), а у остальных агентов лимитов тоже нет.`,
     reassigned: (task, from, reset, to) => `«${task}»: у ${from} кончился лимит (${reset}) — задачу берёт ${to}.`,
+    guideMissed: (agent) => `${agent}: остановлен, это сообщение не прочитано.`,
     sittingOut: (agents) => `Без лимита, пропускают: ${agents}.`,
   },
 

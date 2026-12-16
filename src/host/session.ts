@@ -103,12 +103,17 @@ export class ChatSession {
       }
       case 'stop': {
         // Chosen for work that has changed since (P01S14C02): the view shows what runs now and asks again.
-        if (m.runs && !this.orch.sameWork(m.chat, { runs: m.runs, tasks: m.tasks ?? [] })) return this.changed();
+        if (m.runs && !this.orch.sameWork(m.chat, { runs: m.runs, tasks: m.tasks ?? [] }, m.only)) return this.changed();
         if (m.turn) {
           // The rest of the work goes on, the queue too.
-          const result = await this.orch.stopTurn();
+          const result = await this.orch.stopTurn(m.only);
           void this.webview?.postMessage({ type: 'turnStop', ...result } satisfies ToWebview);
           return;
+        }
+        if (m.only) {
+          this.orch.stopRuns(m.only);
+          // What was waiting for them went back to the input, or to the others: a reload right after keeps that.
+          return this.persist();
         }
         this.queue.length = 0;
         return phone ? this.orch.stop() : this.orch.halt();

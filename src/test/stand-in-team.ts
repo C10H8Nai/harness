@@ -1,7 +1,7 @@
 // Stand-in agents for the "send ahead" tests (P01S04): chats whose runs are recorded and never start a CLI.
 import { tmpdir } from 'node:os';
 import { Router } from '../core/router';
-import { AGENT_IDS, messageText, type AgentAdapter, type AgentId, type Autonomy, type Prefs, type RunRequest } from '../core/types';
+import { AGENT_IDS, messageText, type AgentAdapter, type AgentId, type Autonomy, type Prefs, type RunRequest, type SteerResult } from '../core/types';
 import { ChatSession } from '../host/session';
 
 const pkg = require('../../package.json');
@@ -38,11 +38,14 @@ export function team(
     /** The error a run ends with instead of a reply (none: it succeeds). */
     errors?: Partial<Record<AgentId, (prompt: string) => string | undefined>>;
     /**
-     * The agent's runs take messages mid-turn (P01S04C03): each is taken in at once, or reported missed or uncertain when the run ends.
+     * The agent's runs take messages mid-turn (P01S04C03): each is taken in at once, or reported late, missed or uncertain when the run ends.
      */
-    steer?: Partial<Record<AgentId, 'adopted' | 'missed' | 'unconfirmed'>>;
+    steer?: Partial<Record<AgentId, SteerResult>>;
     /** Written in the same read as the CLI's echo of a message it took in (P01S04C06). */
     echo?: Partial<Record<AgentId, string>>;
+    /** A stopped run's process takes until then to go. */
+    dying?: Promise<void>;
+    maxIterations?: number;
   } = {},
 ) {
   const runs: Run[] = [];
@@ -84,6 +87,7 @@ export function team(
           }
           try {
             if (gate) await Promise.race([gate, stopped(signal)]);
+            if (signal.aborted) await opts.dying;
           } finally {
             if (!classifier) live.set(id, live.get(id)! - 1);
             // Like a CLI's process: gone before what it missed is reported.
@@ -121,7 +125,7 @@ export function team(
         onLimits: () => {},
         onExhausted: () => {},
         onRunEnd: () => {},
-        maxIterations: () => 1,
+        maxIterations: () => opts.maxIterations ?? 1,
         maxHandoffs: () => 3,
       },
       store as any,
