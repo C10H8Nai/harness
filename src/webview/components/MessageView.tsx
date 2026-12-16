@@ -45,7 +45,8 @@ const TASK_STATUS_ICONS: Record<TaskStatus, string> = {
 };
 
 // Only the action bar needs to react to a change of availability or reviewer. `attach` takes a reply's picture to the draft.
-export const MessageActions = createContext<{ busy: boolean; review: ReviewChoice; attach: (image: string) => void } | null>(null);
+// `stop` stops just these runs (P01S25); none in a chat that can only be read here.
+export const MessageActions = createContext<{ busy: boolean; review: ReviewChoice; attach: (image: string) => void; stop?: (runs: ChatMessage[]) => void } | null>(null);
 
 interface Props {
   blocked?: boolean;
@@ -255,7 +256,12 @@ function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props)
             {s.thinking}<span className="dots" />
           </div>
         )}
-        {tail && live && <Elapsed since={m.createdAt} />}
+        {tail && live && (
+          <div className="live-foot">
+            <Elapsed since={m.createdAt} />
+            <StopOne m={m} />
+          </div>
+        )}
 
         {tail && m.status === 'error' && (
           <div className="error-box">
@@ -580,6 +586,19 @@ function BackgroundTasks({ tasks }: { tasks: BackgroundTask[] }) {
 function clock(ms: number): string {
   const d = new Date(ms);
   return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':');
+}
+
+/** Stops this reply alone (P01S25): the button by the input stops everything. */
+function StopOne({ m }: { m: ChatMessage }) {
+  const stop = useContext(MessageActions)?.stop;
+  if (!stop || !m.agent || m.status !== 'streaming') return null;
+  const s = t().message;
+  return (
+    <button className="action stop-one" title={s.stopOneHint(agentName(m.agent))} onClick={() => stop([m])}>
+      <i className="codicon codicon-debug-stop" />
+      {m.kind === 'task' ? s.stopTask : s.stopOne}
+    </button>
+  );
 }
 
 function Elapsed({ since }: { since: number }) {

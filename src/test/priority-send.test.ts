@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { prompts } from '../core/prompts';
-import { messageText } from '../core/types';
+import { messageText, type AgentId } from '../core/types';
+import type { ChatSession } from '../host/session';
+import { t as i18n } from '../i18n';
 import { until } from './session-host';
 import { notices, PREFS, send, team, texts, tick } from './stand-in-team';
 
@@ -545,4 +547,169 @@ test('guide fix: only addressed side replies flag the blocked handoff, including
   assert.ok(!t.worked().includes('gemini'));
   release();
   await job;
+});
+
+// ---------- Stopping one member on their own (P01S25C01) ----------
+
+const runOf = (s: ChatSession, agent: AgentId) => s.orch.conversation.messages.filter((m) => m.agent === agent).at(-1)!;
+const stopOne = (s: ChatSession, agent: AgentId) => s.run({ type: 'stop', only: [runOf(s, agent).id] });
+const count = (list: AgentId[], agent: AgentId) => list.filter((x) => x === agent).length;
+
+test('stop one: the others and the queue go on; a reply that has ended is left alone; the queue follows the last one stopped', async () => {
+  const t = team();
+  const a = t.chat();
+  const release = t.hold('claude');
+  t.hold('codex');
+  void send(a, '@claude @codex look into it');
+  await until(() => t.worked().length === 2, 'both at work');
+  await send(a, '@gemini then the docs');
+  await stopOne(a, 'codex');
+  await until(() => runOf(a, 'codex').status === 'stopped', 'Codex stopped');
+  await tick();
+  assert.deepEqual([runOf(a, 'claude').status, texts(a)], ['streaming', ['@gemini then the docs']]);
+  t.hold('gemini');
+  release();
+  await until(() => t.worked().includes('gemini'), 'the queue goes on once Claude is done');
+  await stopOne(a, 'claude');
+  assert.equal(runOf(a, 'claude').status, 'done');
+
+  await send(a, '@claude and the tests');
+  await stopOne(a, 'gemini');
+  await until(() => !a.orch.running && !a.queue.length, 'the next message follows');
+  assert.deepEqual([runOf(a, 'gemini').status, t.worked().at(-1)], ['stopped', 'claude']);
+});
+
+test('stop one: of parallel replies only the stopped one starts nobody; in a chain of handoffs the chain ends there', async () => {
+  const t = team({
+    replies: {
+      claude: (p) => (/in parallel/.test(p) ? 'Mine is in. @gemini please review.' : 'Started. @codex please carry on.'),
+      codex: (p) => (/a guide/.test(p) ? 'noted' : /in parallel/.test(p) ? 'Mine too. @claude please check.' : 'Carried on. @gemini please review.'),
+    },
+  });
+  const reading = async (a: ChatSession, text: string) => {
+    const from = t.runs.length;
+    const release = t.hold('codex');
+    void send(a, text);
+    await until(() => count(t.worked(from), 'codex') === 1, 'Codex at work');
+    await send(a, '@codex a guide', true);
+    t.hold('codex');
+    release();
+    await until(() => count(t.worked(from), 'codex') === 2, 'Codex reads the guide');
+    await stopOne(a, 'codex');
+    await until(() => !a.orch.running, 'done');
+    return t.worked(from);
+  };
+  assert.deepEqual(await reading(t.chat(), '@claude @codex do it in parallel'), ['claude', 'codex', 'codex', 'gemini'], "Claude's handoff goes on, Codex's doesn't");
+  assert.deepEqual(await reading(t.chat(), '@claude start the chain'), ['claude', 'codex', 'codex'], 'nobody takes over from Codex');
+});
+
+test('stop one: a discussion is summed up from the others', async () => {
+  const t = team();
+  const a = t.chat({ ...PREFS, mode: 'brainstorm', agents: ['claude', 'codex', 'gemini'] });
+  t.hold('codex');
+  void send(a, 'ideas for the release');
+  await until(() => t.worked().length === 3, 'all three');
+  await stopOne(a, 'codex');
+  await until(() => !a.orch.running, 'done');
+  const sum = a.orch.conversation.messages.find((m) => m.kind === 'synthesis');
+  assert.equal(sum?.status, 'done');
+  assert.doesNotMatch(t.runs.at(-1)!.prompt, /### Codex/);
+});
+
+test('stop one: a guide for that member alone goes back; a shared one stays with the others; one sent while they stop is read next', async () => {
+  let gone!: () => void;
+  const t = team({ dying: new Promise<void>((r) => (gone = r)) });
+  const a = t.chat();
+  const release = t.hold('claude');
+  t.hold('gemini');
+  void send(a, '@claude @gemini sort the test data');
+  await until(() => t.worked().length === 2, 'both at work');
+  await send(a, '@gemini only for you', true);
+  await send(a, '@claude @gemini for both', true);
+  await stopOne(a, 'gemini');
+  assert.deepEqual(a.orch.returned.map((r) => r.text), ['@gemini only for you']);
+  const waiting = () => (a.orch.conversation.followups ?? []).filter((f) => !f.back).map((f) => [f.text, f.agent]);
+  assert.deepEqual(waiting(), [['@claude @gemini for both', 'claude']]);
+  assert.deepEqual(notices(a), [i18n().notices.guideMissed('Gemini')]);
+
+  await send(a, '@gemini do this instead', true);
+  assert.deepEqual(waiting().at(-1), ['@gemini do this instead', 'gemini'], 'waits for the process to go');
+  gone();
+  await until(() => count(t.worked(), 'gemini') === 2, 'read next');
+  const read = t.runs.filter((r) => r.agent === 'gemini').at(-1)!;
+  assert.match(read.prompt, /do this instead/);
+  assert.equal(read.autonomy, 'full', 'a turn like the one stopped, not a side answer');
+  release();
+  await until(() => !a.orch.running, 'done');
+  assert.deepEqual(t.worked(), ['claude', 'gemini', 'gemini', 'claude'], 'Claude reads the shared one once');
+  assert.equal(a.orch.conversation.messages.filter((m) => m.role === 'user' && /for both/.test(messageText(m))).length, 1);
+  assert.deepEqual(t.overlaps, []);
+});
+
+test('stop one: a guide the CLI is still answering for goes back only once it says it missed it; what is sent after the stop is read', async () => {
+  for (const how of ['late', 'unconfirmed', 'missed'] as const) {
+    let gone!: () => void;
+    const t = team({ steer: { claude: how }, dying: new Promise<void>((r) => (gone = r)) });
+    const a = t.chat();
+    t.hold('claude');
+    void send(a, '@claude sort the test data');
+    await until(() => t.worked().length === 1, 'at work');
+    await send(a, '@claude before the stop', true);
+    await until(() => !!a.orch.conversation.followups?.[0]?.steering, 'being written');
+    await stopOne(a, 'claude');
+    assert.deepEqual([a.orch.returned, a.orch.conversation.followups?.[0]?.steering], [[], true], 'nobody knows yet');
+    await send(a, '@claude after the stop', true);
+    gone();
+    await until(() => !a.orch.running, 'done');
+    const waiting = (a.orch.conversation.followups ?? []).filter((f) => !f.back).map((f) => [f.text, f.unconfirmed]);
+    assert.deepEqual(a.orch.returned.map((r) => r.text), how === 'missed' ? ['@claude before the stop'] : [], how);
+    assert.deepEqual(waiting, how === 'unconfirmed' ? [['@claude before the stop', true]] : [], how);
+    const taken = a.orch.conversation.messages.filter((m) => m.steered).map(messageText);
+    assert.deepEqual(taken, how === 'late' ? ['@claude before the stop'] : [], how);
+    assert.equal(t.worked().length, 2, 'one more turn');
+    assert.match(t.runs[1].prompt, /after the stop/);
+    assert.doesNotMatch(t.runs[1].prompt.split('---').at(-1)!, /before the stop/);
+  }
+});
+
+test('stop one: the window closing meanwhile, what was sent since waits in the chat and starts nobody', async () => {
+  let gone!: () => void;
+  const t = team({ dying: new Promise<void>((r) => (gone = r)) });
+  const a = t.chat();
+  t.hold('gemini');
+  void send(a, '@gemini sort the test data');
+  await until(() => t.worked().length === 1, 'at work');
+  await stopOne(a, 'gemini');
+  await send(a, '@gemini do this instead', true);
+  const closed = a.shutdown();
+  gone();
+  await closed;
+  await until(() => !a.orch.running, 'stopped');
+  await tick();
+  assert.deepEqual([t.worked(), a.orch.conversation.followups?.map((f) => f.text)], [['gemini'], ['@gemini do this instead']]);
+});
+
+test('stop one: a team task stops, the rest of the plan and the check go on, and Autopilot waits for the CEO', async () => {
+  const task = (id: string, agent: AgentId, dependsOn: string[] = []) => ({ id, title: id, agent, domain: 'code', tier: 'standard', dependsOn, task: `do ${id}` });
+  const planned = (tasks: object[]) => `\n\n\`\`\`team-plan\n${JSON.stringify({ tasks })}\n\`\`\``;
+  const verdict = (status: string) => `Checked.\n\n\`\`\`team-status\n{"status": "${status}", "reason": "x"}\n\`\`\``;
+  const first = [task('one', 'gemini'), task('two', 'codex'), task('three', 'gemini', ['two']), task('four', 'codex')];
+  let checks = 0;
+  const t = team({
+    maxIterations: 3,
+    replies: { claude: (p) => (!p.includes('team-status') ? `Plan.${planned(first)}` : ++checks === 1 ? verdict('continue') + planned([task('again', 'codex')]) : verdict('done')) },
+  });
+  const a = t.chat({ ...PREFS, mode: 'team', autopilot: true, agents: ['claude', 'codex', 'gemini'] });
+  t.hold('codex');
+  void send(a, 'build the parser');
+  await until(() => t.worked().includes('codex'), 'Codex on two');
+  await stopOne(a, 'codex');
+  await until(() => !a.orch.running, 'the round ended');
+  const statuses = () => a.orch.conversation.messages.filter((m) => m.plan).map((m) => m.plan!.map((x) => x.status));
+  assert.deepEqual(statuses(), [['done', 'stopped', 'skipped', 'done'], ['pending']]);
+  assert.deepEqual([checks, notices(a)], [1, [i18n().notices.autopilotStopped(i18n().notices.stopByHand)]]);
+
+  await a.run({ type: 'continueTeam', id: a.orch.conversation.messages.find((m) => m.kind === 'report')!.id });
+  await until(() => !a.orch.running, 'the next one, on request');
+  assert.deepEqual([statuses()[1], checks], [['done'], 2]);
 });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
 import { exhaustedUntil } from '../../core/quota';
-import { chatName, type AgentId, type AgentLimits, type AgentView, type ContextUsage, type Effort, type LimitWindow, type Prefs, type TelegramView, type ViewState } from '../../core/types';
+import { chatName, type AgentId, type AgentLimits, type AgentView, type ChatMessage, type ContextUsage, type Effort, type LimitWindow, type Prefs, type TelegramView, type ViewState } from '../../core/types';
 import { formatReset, t } from '../../i18n';
 import { contextText, cx, limitLevel, limitsTooltip, liveWindow, relativeTime } from '../util';
 import { post } from '../vscode';
@@ -14,6 +14,8 @@ interface Props {
   state: ViewState;
   prefs: Prefs;
   onPrefs: (p: Prefs) => void;
+  /** Stops these runs and nothing else (P01S25). None in a chat that can only be read here. */
+  onStop?: (runs: ChatMessage[]) => void;
 }
 
 /** Gemini 的可選等級取自 CLI 回報的各個模型名稱。 */
@@ -44,7 +46,7 @@ function withModel(prefs: Prefs, agent: AgentView, model: string | undefined): P
   return { ...prefs, models: { ...prefs.models, [agent.id]: model }, efforts: keeps ? prefs.efforts : { ...prefs.efforts, [agent.id]: undefined } };
 }
 
-export function Header({ state, prefs, onPrefs }: Props) {
+export function Header({ state, prefs, onPrefs, onStop }: Props) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [looksOpen, setLooksOpen] = useState(false);
   const closeLooks = useCallback(() => setLooksOpen(false), []);
@@ -77,6 +79,7 @@ export function Header({ state, prefs, onPrefs }: Props) {
       <div className="team-strip">
         {state.agents.map((a) => {
           const card = a.id === 'gemini' ? geminiCard(a.models, prefs) : undefined;
+          const runs = conversation.messages.filter((m) => m.agent === a.id && m.status === 'streaming');
           return (
             <AgentPill
               key={a.id}
@@ -90,6 +93,7 @@ export function Header({ state, prefs, onPrefs }: Props) {
               open={panel === a.id}
               onOpen={(open) => setPanel((v) => (open ? a.id : v === a.id ? undefined : v))}
               onLooks={() => setLooksOpen(true)}
+              onStop={onStop && runs.length ? () => onStop(runs) : undefined}
             />
           );
         })}
@@ -144,7 +148,7 @@ interface PinProps {
   onLooks: () => void;
 }
 
-function AgentPill({ agent, pinned, effort, levels, context, open, onOpen, onPin, onEffort, onLooks }: PinProps & { open: boolean; onOpen: (open: boolean) => void }) {
+function AgentPill({ agent, pinned, effort, levels, context, open, onOpen, onPin, onEffort, onLooks, onStop }: PinProps & { open: boolean; onOpen: (open: boolean) => void; onStop?: () => void }) {
   const off = !agent.installed || !agent.enabled;
   const a = t().agents;
   // Left out of this chat: the capsule says so, its model and quota menu still work.
@@ -167,33 +171,40 @@ function AgentPill({ agent, pinned, effort, levels, context, open, onOpen, onPin
 
   return (
     <div className={cx('agent-card', `agent-${agent.id}`, off && 'off', left && 'excluded', agent.busy && 'busy', !!until && 'out', open && 'open')}>
-      <button
-        type="button"
-        className="agent-card-face"
-        title={open ? undefined : tooltip}
-        // The name may be folded away when narrow: the button still says whose it is.
-        aria-label={`${agent.label} — ${status}`}
-        aria-haspopup={off ? undefined : 'menu'}
-        aria-expanded={off ? undefined : open}
-        onClick={() => (off ? post({ type: 'command', command: agent.installed ? 'settings' : 'refresh' }) : onOpen(!open))}
-      >
-        <span className="avatar small">
-          <AvatarFace agent={agent.id} />
-        </span>
-        <span className="agent-card-name">{agent.label}</span>
-        {off || (left && !agent.busy) ? (
-          <span className="agent-card-status">{status}</span>
-        ) : (
-          <QuotaRing limits={agent.limits} out={!!until} />
-        )}
-        {/* Its runs' background tasks still going in this chat (P01S14): the count stays on the capsule, the tooltip says what it is. */}
-        {!off && agent.background ? (
-          <span className="bg-count">
-            <i className="codicon codicon-server-process" />
-            {agent.background}
+      <div className="agent-card-row">
+        <button
+          type="button"
+          className="agent-card-face"
+          title={open ? undefined : tooltip}
+          // The name may be folded away when narrow: the button still says whose it is.
+          aria-label={`${agent.label} — ${status}`}
+          aria-haspopup={off ? undefined : 'menu'}
+          aria-expanded={off ? undefined : open}
+          onClick={() => (off ? post({ type: 'command', command: agent.installed ? 'settings' : 'refresh' }) : onOpen(!open))}
+        >
+          <span className="avatar small">
+            <AvatarFace agent={agent.id} />
           </span>
-        ) : null}
-      </button>
+          <span className="agent-card-name">{agent.label}</span>
+          {off || (left && !agent.busy) ? (
+            <span className="agent-card-status">{status}</span>
+          ) : (
+            <QuotaRing limits={agent.limits} out={!!until} />
+          )}
+          {/* Its runs' background tasks still going in this chat (P01S14): the count stays on the capsule, the tooltip says what it is. */}
+          {!off && agent.background ? (
+            <span className="bg-count">
+              <i className="codicon codicon-server-process" />
+              {agent.background}
+            </span>
+          ) : null}
+        </button>
+        {onStop && (
+          <button type="button" className="icon-button agent-stop" title={t().message.stopMember(agent.label)} aria-label={t().message.stopMember(agent.label)} onClick={onStop}>
+            <i className="codicon codicon-debug-stop" />
+          </button>
+        )}
+      </div>
       {open && <AgentMenu agent={agent} pinned={pinned} effort={effort} levels={levels} context={context} until={until} onPin={onPin} onEffort={onEffort} onLooks={onLooks} onClose={() => onOpen(false)} />}
     </div>
   );

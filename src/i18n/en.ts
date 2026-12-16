@@ -377,6 +377,10 @@ export const en = {
     after: (tasks: string) => `after ${tasks}`,
     goToTask: 'Go to the run',
     attachImage: 'Add to your message',
+    stopOne: 'Stop',
+    stopTask: 'Stop this task',
+    stopOneHint: (agent: string) => `Stop only this reply of ${agent}: everyone else and the queue go on`,
+    stopMember: (agent: string) => `Stop ${agent}`,
     actions: {
       retry: { label: 'Retry', title: 'Run again with the same agent' },
       retryElsewhere: (agent: string) => ({ label: 'Hand over', title: `${agent} is out of quota: a colleague will redo this` }),
@@ -431,6 +435,7 @@ export const en = {
       return `${ceo()} has a new message, it goes first.`;
     },
     stopQuota: 'subscription limits are nearly used up.',
+    stopByHand: 'you stopped one of its tasks. Click “Another iteration” to continue.',
     stopNoPlan: 'the lead didn’t plan the next iteration. Click “Another iteration”.',
     handoffLimit: (max: number, waiting: string) =>
       `Agents handed the turn to each other ${max} times in a row, so ${ceo()} decides next. Waiting for an answer: ${waiting}. Mention an agent to continue.`,
@@ -443,6 +448,7 @@ export const en = {
     takeover: (from: string, reset: string, to: string) => `${from} ran out of its subscription quota (${reset}). ${to} takes over.`,
     noTakeover: (from: string, reset: string) => `${from} ran out of its subscription quota (${reset}), and nobody else on the team has quota left.`,
     reassigned: (task: string, from: string, reset: string, to: string) => `«${task}»: ${from} is out of quota (${reset}), the task goes to ${to}.`,
+    guideMissed: (agent: string) => `${agent} was stopped before reading this.`,
     sittingOut: (agents: string) => `Out of quota, sitting this one out: ${agents}.`,
   },
 

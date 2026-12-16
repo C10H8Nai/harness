@@ -23,8 +23,9 @@ export type ToHost =
   /**
    * `runs`, `tasks`: the work in progress the CEO chose for and the background tasks it left (P01S14C02); work changed
    * since makes the choice void. `turn`: "Stop this turn only", which ends no run and spares those tasks.
+   * `only`: just these runs; everything else goes on, the queue too (P01S25).
    */
-  | { type: 'stop'; turn?: boolean; chat?: string; runs?: string[]; tasks?: string[] }
+  | { type: 'stop'; only?: string[]; turn?: boolean; chat?: string; runs?: string[]; tasks?: string[] }
   | { type: 'prefs'; prefs: Prefs; picked?: PreferencePick }
   | { type: 'newChat' }
   | { type: 'openChat'; id: string }
