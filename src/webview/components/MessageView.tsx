@@ -44,8 +44,8 @@ const TASK_STATUS_ICONS: Record<TaskStatus, string> = {
   skipped: 'circle-slash',
 };
 
-// Only the action bar needs to react to a change of availability or reviewer.
-export const MessageActions = createContext<{ busy: boolean; review: ReviewChoice } | null>(null);
+// Only the action bar needs to react to a change of availability or reviewer. `attach` takes a reply's picture to the draft.
+export const MessageActions = createContext<{ busy: boolean; review: ReviewChoice; attach: (image: string) => void } | null>(null);
 
 interface Props {
   blocked?: boolean;
@@ -108,11 +108,22 @@ function UserMessage({ message }: { message: ChatMessage }) {
 function MessageImage({ path, reply = false, named }: { path: string; reply?: boolean; named?: string[] }) {
   const preview = usePreview(path, reply);
   const givesWay = useGivesWay(path, preview, named);
+  const actions = useContext(MessageActions);
   if (reply && (!preview || givesWay)) return null;
-  return (
+  const picture = (
     <button className={cx('message-image', preview === null && 'missing')} title={path} onClick={() => post({ type: 'openFile', path })}>
       {preview ? <img src={preview.src} alt={path} /> : preview === null ? path : <i className="codicon codicon-loading codicon-modifier-spin" />}
     </button>
+  );
+  if (!reply) return picture;
+  const label = t().message.attachImage;
+  return (
+    <div className="reply-image">
+      {picture}
+      <button className="icon-button attach-image" title={label} aria-label={label} onClick={() => actions?.attach(path)}>
+        <i className="codicon codicon-attach" />
+      </button>
+    </div>
   );
 }
 

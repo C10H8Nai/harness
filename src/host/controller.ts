@@ -4,7 +4,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import * as vscode from 'vscode';
-import { imagePreview, onAgentsHost, promptPath, saveAttachment } from '../core/attach';
+import { imagePreview, onAgentsHost, pickedImage, promptPath, saveAttachment } from '../core/attach';
 import { fileLink, IMAGE_FILE } from '../core/paths';
 import { findCliFiles, isWorkspaceFile, localLocations, listCliEntries, probeCli } from '../core/cliDetectors';
 import { ClaudeAdapter } from '../core/agents/claude';
@@ -1068,7 +1068,7 @@ export class Controller implements vscode.Disposable {
     }
   }
 
-  /** Files dropped or pasted into the composer. Only the view that asked gets the paths: it puts them into its draft. */
+  /** Files for the composer: dropped, pasted or picked from a reply. Only the view that asked gets the paths: it puts them into its draft. */
   private async attachFiles(webview: vscode.Webview, m: Extract<ToHost, { type: 'attach' }>): Promise<void> {
     const cwd = this.cwd();
     const paths = new Set<string>();
@@ -1090,6 +1090,16 @@ export class Controller implements vscode.Disposable {
       }
       if (file) paths.add(promptPath(file, cwd));
       else void vscode.window.showWarningMessage(t().host.attachSkipped(f.name));
+    }
+    if (m.image && vscode.workspace.isTrusted) {
+      try {
+        const path = await pickedImage(m.image, cwd);
+        if (path) paths.add(path);
+        else void vscode.window.showWarningMessage(t().host.fileNotFound(m.image));
+      } catch (e) {
+        this.log.error(`attachment ${m.image}: ${String(e)}`);
+        void vscode.window.showWarningMessage(t().host.attachSkipped(m.image));
+      }
     }
     // Always answer, even with nothing: the view holds its message back until its attachments have settled.
     const msg: ToWebview = { type: 'attached', paths: [...paths] };

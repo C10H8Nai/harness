@@ -372,6 +372,7 @@ export const zhTW: Strings = {
     teamTasks: '團隊任務',
     after: (tasks) => `在 ${tasks} 之後`,
     goToTask: '前往這次執行',
+    attachImage: '附到輸入框',
     actions: {
       retry: { label: '重試', title: '用同一個 agent 再跑一次' },
       retryElsewhere: (agent) => ({ label: '換人接手', title: `${agent} 額度用完：由其他成員重做` }),

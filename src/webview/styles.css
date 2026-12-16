@@ -1758,11 +1758,37 @@ kbd {
   margin: 8px 0;
 }
 
-.reply-images .message-image {
+.reply-image {
+  position: relative;
   min-width: 0;
   max-width: 320px;
   display: grid;
+}
+
+.reply-images .message-image {
+  min-width: 0;
+  display: grid;
   place-items: center;
+}
+
+/* Shown over the picture's corner while the mouse or the keyboard is on it. */
+.attach-image {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  border: 1px solid var(--border);
+  background: var(--vscode-editorWidget-background, var(--surface));
+  opacity: 0;
+}
+
+.reply-image:is(:hover, :has(:focus-visible)) .attach-image {
+  opacity: 1;
+}
+
+/* Toolbar hover colors are see-through: over a picture the button needs its own ground. */
+.attach-image.icon-button:hover {
+  border-color: var(--vscode-focusBorder);
+  background: var(--vscode-editorWidget-background, var(--surface));
 }
 
 .reply-images .message-image:hover {

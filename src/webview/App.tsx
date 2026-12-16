@@ -186,7 +186,7 @@ export function App() {
   const actions = useMemo(() => {
     if (!prefs) return null;
     const review: ReviewChoice = { agents, reviewer: prefs.reviewer, pick: (id) => updatePrefs(pickReviewer(prefs, id), 'reviewer') };
-    return { busy, review };
+    return { busy, review, attach: (image: string) => composer.current?.attach(image) };
   }, [busy, agents, prefs, spent, updatePrefs]);
 
   if (!state || !prefs) {

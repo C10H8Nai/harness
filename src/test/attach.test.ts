@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, truncateSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { ATTACH_DIR, imagePreview, onAgentsHost, previewPath, promptPath, saveAttachment } from '../core/attach';
+import { ATTACH_DIR, imagePreview, onAgentsHost, pickedImage, previewPath, promptPath, saveAttachment } from '../core/attach';
 import { fileLink, splitAttachments } from '../core/paths';
 import { replyImages } from '../webview/replyImages';
 import type { ChatMessage } from '../core/types';
@@ -47,6 +47,44 @@ test('attachments: files on disk are named by path, files that arrive as bytes a
   assert.ok(onAgentsHost('vscode-remote', true), 'a remote window: the files of the host the agents run on');
   assert.ok(!onAgentsHost('file', true), 'a remote window: a file of the machine in front of the CEO');
   assert.ok(!onAgentsHost('https', false));
+});
+
+test('a picture picked from a reply: named in place inside the project, copied in from outside it', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'harness-pick-'));
+  writeFileSync(join(cwd, '圖 1.png'), 'inside');
+  assert.equal(await pickedImage('./圖 1.png', cwd), '圖 1.png');
+  assert.equal(await pickedImage(join(cwd, '圖 1.png'), cwd), '圖 1.png');
+
+  const drawn = join(mkdtempSync(join(tmpdir(), 'harness-drawn-')), 'ig 1.png');
+  writeFileSync(drawn, 'first');
+  utimesSync(drawn, 0, new Date('2026-12-16T03:04:05.678Z'));
+  const copy = await pickedImage(drawn, cwd);
+  assert.equal(copy, '.harness/attachments/20261216030405678-ig_1.png');
+  assert.equal(await pickedImage(drawn.replace(/\\/g, '/'), cwd), copy, 'picked again, the same copy');
+  assert.deepEqual(readdirSync(join(cwd, ATTACH_DIR)).sort(), ['.gitignore', '20261216030405678-ig_1.png']);
+
+  writeFileSync(drawn, 'redrawn');
+  utimesSync(drawn, 0, new Date('2026-12-16T04:00:00Z'));
+  const second = (await pickedImage(drawn, cwd))!;
+  assert.equal(readFileSync(join(cwd, second), 'utf8'), 'redrawn');
+  assert.equal(readFileSync(join(cwd, copy!), 'utf8'), 'first', 'an earlier message keeps the picture it was sent with');
+
+  const twin = join(mkdtempSync(join(tmpdir(), 'harness-drawn-')), 'ig 1.png');
+  writeFileSync(twin, 'another picture');
+  utimesSync(twin, 0, new Date('2026-12-16T04:00:00Z'));
+  const other = (await pickedImage(twin, cwd))!;
+  assert.equal(other, '.harness/attachments/20261216040000000-2-ig_1.png');
+  assert.equal(readFileSync(join(cwd, other), 'utf8'), 'another picture', 'the same name and time in another folder');
+  assert.equal(await pickedImage(twin, cwd), other);
+
+  writeFileSync(join(cwd, second), 'edited by a colleague');
+  const original = (await pickedImage(drawn, cwd))!;
+  assert.equal(readFileSync(join(cwd, original), 'utf8'), 'redrawn', 'the original, not the copy a colleague worked on');
+  assert.equal(readFileSync(join(cwd, second), 'utf8'), 'edited by a colleague');
+
+  assert.equal(await pickedImage('gone.png', cwd), undefined);
+  assert.equal(await pickedImage(join(dirname(drawn), 'gone.png'), cwd), undefined);
+  assert.equal(await pickedImage('//server/share/a.png', cwd), undefined, 'a share is not contacted');
 });
 
 test('reply images: use Markdown destinations, skip fenced examples and URLs, and keep each last mention in place', () => {
