@@ -15,7 +15,7 @@ function status(copy: Followup, short = false) {
   return short ? c.pendingRouting : c.aheadRouting;
 }
 
-function Recipient({ id, dotOnly }: { id: AgentId; dotOnly?: boolean }) {
+export function Recipient({ id, dotOnly }: { id: AgentId; dotOnly?: boolean }) {
   return <b className={`pending-recipient agent-${id}`} data-agent={id}>{!dotOnly && agentName(id)}</b>;
 }
 

@@ -22,7 +22,8 @@ import { OpenCodeTimers, openCodeForm, OpenCodeMembers } from '../core/agents/op
 import { OpenCodeAdapter, type OpenCodeMember } from '../core/agents/opencode';
 import { CodexQuestions } from '../core/agents/codexQuestions';
 import { resolveLocale, setLocale, t } from '../i18n';
-import { Orchestrator, discussionTier, handoffMentions, mentionTaken, mergeBackground, newConversation, parseMentions, sessionContext, teamBrief } from '../core/orchestrator';
+import { handoffMentions, parseMentions } from '../core/mentions';
+import { Orchestrator, discussionTier, mentionTaken, mergeBackground, newConversation, sessionContext, teamBrief } from '../core/orchestrator';
 import { nullLogger, resolveBinary, runJsonl } from '../core/proc';
 import { supportsHistoryLock, Writer } from '../host/historyLock';
 import { SharedHistory } from '../host/sharedHistory';

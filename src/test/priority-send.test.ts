@@ -4,10 +4,12 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setLooks } from '../core/appearance';
 import { prompts } from '../core/prompts';
-import { messageText, type AgentId } from '../core/types';
+import { messageText, type AgentId, type AgentView, type Prefs } from '../core/types';
 import type { ChatSession } from '../host/session';
 import { t as i18n } from '../i18n';
+import { draftRecipients, nextFollow } from '../webview/util';
 import { until } from './session-host';
 import { notices, PREFS, send, team, texts, tick } from './stand-in-team';
 
@@ -712,4 +714,166 @@ test('stop one: a team task stops, the rest of the plan and the check go on, and
   await a.run({ type: 'continueTeam', id: a.orch.conversation.messages.find((m) => m.kind === 'report')!.id });
   await until(() => !a.orch.running, 'the next one, on request');
   assert.deepEqual([statuses()[1], checks], [['done'], 2]);
+});
+
+// ---------- Whom a message goes to (P01S25C02) ----------
+
+const sendTo = (s: ChatSession, text: string, to: AgentId, priority = false) => s.run({ type: 'send', text, prefs: s.prefs, to, ...(priority && { priority: true }) });
+
+test('recipient: sent, sent ahead, queued and then sent ahead, a message naming nobody goes to the member shown', async () => {
+  const t = team();
+  const owned: Prefs = { ...PREFS, roles: { owner: 'claude' } };
+  const a = t.chat(owned);
+  await sendTo(a, 'and here?', 'codex');
+  assert.deepEqual(t.worked(), ['codex'], 'not the owner');
+  assert.equal(a.prefs.roles?.owner, 'claude');
+
+  const release = t.hold('claude');
+  void send(a, 'sort the test data');
+  await until(() => t.worked().length === 2, 'the owner at work');
+  await sendTo(a, 'X', 'codex');
+  await send(a, 'Y');
+  await send(a, '@gemini Z');
+  assert.deepEqual(a.queue.map((q) => q.recipients), [['codex'], ['claude'], ['gemini']]);
+  await sendTo(a, 'aside', 'codex', true);
+  assert.deepEqual([t.worked().at(-1), t.runs.at(-1)!.autonomy], ['codex', 'readonly']);
+  await sendTo(a, 'a guide', 'claude', true);
+  assert.deepEqual(a.orch.conversation.followups?.map((f) => [f.text, f.agent]), [['a guide', 'claude']]);
+  await sendTo(a, 'W', 'gemini');
+  await a.run({ type: 'sendQueued', id: a.queue.at(-1)!.id });
+  assert.deepEqual(t.worked().slice(2), ['codex', 'gemini'], 'queued, then sent ahead to the same one');
+
+  // Another owner meanwhile changes nothing for what was sent before.
+  a.usePrefs({ ...owned, roles: { owner: 'gemini' } });
+  const from = t.runs.length;
+  release();
+  await until(() => !a.orch.running && !a.queue.length, 'done');
+  assert.deepEqual(t.worked(from), ['claude', 'codex', 'claude', 'gemini'], 'the guide, X, Y, Z');
+});
+
+test('recipient: one who has left the chat is named, and nobody else gets the message', async () => {
+  const t = team();
+  const a = t.chat();
+  const release = t.hold('claude');
+  void send(a, '@claude sort the test data');
+  await until(() => t.worked().length === 1, 'at work');
+  await sendTo(a, 'X', 'codex');
+  const without: Prefs = { ...PREFS, agents: ['claude', 'gemini'] };
+  a.usePrefs(without);
+  await a.run({ type: 'send', text: 'aside', prefs: without, to: 'codex', priority: true });
+  release();
+  await until(() => !a.orch.running && !a.queue.length, 'done');
+  assert.deepEqual(t.worked(), ['claude']);
+  const why = i18n().notices.notMember('Codex');
+  assert.deepEqual(notices(a), [why, why]);
+});
+
+test('recipient: members named stay the ones a queued message goes to, renamed, switched off or joined since', async () => {
+  const exhausted = { updatedAt: 0, exhausted: { until: Date.now() / 1000 + 3600, message: '' } };
+  const t = team({ limits: { gemini: exhausted } });
+  const members: Prefs = { ...PREFS, roles: { owner: 'claude', moderator: 'claude' }, agents: ['claude', 'codex'] };
+  try {
+    setLooks({ codex: { name: 'Shiori' } });
+    for (const ahead of [false, true]) {
+      const a = t.chat(members);
+      const from = t.runs.length;
+      const release = t.hold('claude');
+      void send(a, 'sort the test data');
+      await until(() => t.worked(from).length === 1, 'the owner at work');
+      await send(a, '@Shiori X');
+      await send(a, '@Shiori @gemini Y');
+      assert.deepEqual(a.queue.map((q) => q.recipients), [['codex'], ['codex']]);
+      setLooks({ codex: { name: 'Luna' } });
+      a.usePrefs({ ...members, agents: ['claude', 'codex', 'gemini'] });
+      if (ahead) for (const { id } of [...a.queue]) await a.run({ type: 'sendQueued', id });
+      release();
+      await until(() => !a.orch.running && !a.queue.length, 'done');
+      assert.deepEqual(t.worked(from), ['claude', 'codex', 'codex'], ahead ? 'sent ahead' : 'in turn');
+      setLooks({ codex: { name: 'Shiori' } });
+    }
+
+    const a = t.chat(members);
+    const from = t.runs.length;
+    const release = t.hold('claude');
+    void send(a, '@claude sort the test data');
+    await until(() => t.worked(from).length === 1, 'at work');
+    await send(a, '@all a name for it?');
+    await send(a, '@codex X');
+    assert.equal(a.queue[0].recipients, 'all');
+    const gate = t.hold('codex');
+    release();
+    await until(() => t.worked(from).length === 3, 'everyone asked');
+    t.off.add('codex');
+    gate();
+    await until(() => !a.orch.running && !a.queue.length, 'done');
+    assert.ok(t.worked(from).slice(3).every((id) => id === 'claude'), 'only the summary');
+    assert.equal(notices(a).at(-1), i18n().notices.unavailable('Shiori'));
+    assert.equal(t.worked(from).length, 4, 'X is handed to nobody else');
+    t.off.clear();
+
+    const b = t.chat({ ...PREFS });
+    const start = t.runs.length;
+    await send(b, '@all a name for it?');
+    assert.ok(!t.worked(start).includes('gemini'), 'out of quota: sits out, as shown');
+
+    const u = team();
+    for (const ahead of [false, true]) {
+      const c = u.chat(members);
+      const begin = u.runs.length;
+      const go = u.hold('claude');
+      void send(c, '@claude sort the test data');
+      await until(() => u.worked(begin).length === 1, 'at work');
+      await send(c, '@all a name for it?');
+      c.usePrefs({ ...members, agents: ['claude', 'codex', 'gemini'] });
+      if (ahead) await c.run({ type: 'sendQueued', id: c.queue[0].id });
+      go();
+      await until(() => !c.orch.running && !c.queue.length, 'done');
+      assert.deepEqual([...new Set(u.worked(begin))], ['claude', 'codex'], 'everyone in the chat when it was sent');
+    }
+    const d = u.chat(members);
+    await send(d, '@codex @gemini look');
+    assert.deepEqual(notices(d), [i18n().notices.notMember('Gemini')]);
+  } finally {
+    setLooks({});
+  }
+});
+
+test('recipient: the input shows whom the draft goes to', () => {
+  const view = (id: AgentId, o: Partial<AgentView> = {}): AgentView => ({ id, label: id, installed: true, enabled: true, busy: false, models: [], ...o });
+  const agents = [view('claude', { busy: true }), view('codex'), view('gemini')];
+  const without = [agents[0], agents[1], view('gemini', { excluded: true })];
+  const owned: Prefs = { ...PREFS, roles: { owner: 'claude' } };
+  const show = (text: string, prefs = owned, follow?: AgentId, guiding = false, members = agents) => {
+    const r = draftRecipients(text, prefs, members, follow, guiding);
+    return r && [r.groups.map((g) => [g.how, ...g.agents].join(' ')).join(', '), r.follow, r.alone].filter((x) => x !== undefined);
+  };
+  assert.deepEqual(show(''), ['to claude']);
+  assert.deepEqual(show('', PREFS), [''], 'the router chooses');
+  assert.deepEqual(show('go on', owned, 'codex'), ['to codex', 'codex']);
+  assert.deepEqual(show('go on', PREFS, 'codex'), ['to codex', 'codex']);
+  assert.deepEqual(show('', owned, 'claude'), ['to claude'], 'the owner is nothing to change back from');
+  assert.deepEqual(show('', owned, 'gemini', false, without), ['to claude'], 'gone from the chat');
+  assert.deepEqual(show('@gemini look', owned, 'codex'), ['to gemini']);
+  assert.deepEqual(show('see `@gemini`', owned, 'codex'), ['to codex', 'codex'], 'quoted, not called');
+  assert.deepEqual(show('@all look', owned, 'codex'), ['to claude codex gemini']);
+  assert.equal(show('@gemini look', owned, 'codex', false, without), undefined, 'nobody here gets it');
+  assert.deepEqual(show('@codex @gemini look', owned, undefined, false, without), ['to codex']);
+  assert.deepEqual(show('@claude @codex look', owned, undefined, true), ['guide claude, aside codex']);
+  assert.deepEqual(show('', PREFS, undefined, true), ['']);
+  const spent = { updatedAt: 0, exhausted: { until: Date.now() / 1000 + 3600, message: '' } };
+  const tired = [agents[0], agents[1], view('gemini', { limits: spent })];
+  assert.deepEqual(show('@all look', owned, undefined, false, tired), ['to claude codex'], 'out of quota sits out');
+  assert.deepEqual(show('@all look', owned, undefined, true, tired), ['guide claude, aside codex gemini'], 'sent ahead, each gets it');
+  assert.deepEqual(show('@all look', owned, undefined, false, [tired[2]]), ['to gemini'], 'nobody else is left');
+  const command = draftRecipients('@codex /skill ask @gemini', owned, agents, 'gemini', true, 'codex');
+  assert.deepEqual(command, { groups: [{ how: 'to', agents: ['codex'] }] }, 'run by its member at once, not aside');
+  const teamMode: Prefs = { ...owned, mode: 'team' };
+  assert.deepEqual(show('@codex a typo', teamMode), ['to codex', true]);
+  for (const text of ['a typo', '@codex @gemini a typo', '@all a typo']) assert.equal(show(text, teamMode, 'codex'), undefined, text);
+  assert.equal(show('@codex an idea', { ...owned, mode: 'brainstorm' }), undefined);
+
+  assert.equal(nextFollow('@codex look', agents), 'codex');
+  assert.equal(nextFollow('go on', agents, 'codex'), 'codex');
+  assert.equal(nextFollow('@gemini look', without, 'codex'), 'codex', 'refused: nothing was asked');
+  for (const text of ['@claude @gemini look', '@all look']) assert.equal(nextFollow(text, agents, 'codex'), undefined, text);
 });

@@ -1,7 +1,7 @@
 // Stand-in agents for the "send ahead" tests (P01S04): chats whose runs are recorded and never start a CLI.
 import { tmpdir } from 'node:os';
 import { Router } from '../core/router';
-import { AGENT_IDS, messageText, type AgentAdapter, type AgentId, type Autonomy, type Prefs, type RunRequest, type SteerResult } from '../core/types';
+import { AGENT_IDS, messageText, type AgentAdapter, type AgentId, type AgentLimits, type Autonomy, type Prefs, type RunRequest, type SteerResult } from '../core/types';
 import { ChatSession } from '../host/session';
 
 const pkg = require('../../package.json');
@@ -46,6 +46,7 @@ export function team(
     /** A stopped run's process takes until then to go. */
     dying?: Promise<void>;
     maxIterations?: number;
+    limits?: Partial<Record<AgentId, AgentLimits>>;
   } = {},
 ) {
   const runs: Run[] = [];
@@ -121,7 +122,7 @@ export function team(
         log: { info: () => {}, error: () => {} },
         cwd: () => tmpdir(),
         available: () => AGENT_IDS.filter((id) => !off.has(id)),
-        limits: () => ({}),
+        limits: () => opts.limits ?? {},
         onLimits: () => {},
         onExhausted: () => {},
         onRunEnd: () => {},

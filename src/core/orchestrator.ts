@@ -1,8 +1,8 @@
 import { acceptsQuestions, interruptQuestions, questionCuts, Questions } from './questions';
 import { randomUUID } from 'node:crypto';
-import MarkdownIt from 'markdown-it';
 import { formatReset, t } from '../i18n';
-import { addressed, agentName, agentTitle, mentionMatch, mentionTarget, nameProblem, rosterKey, rosterLine, userName, userTagAt } from './appearance';
+import { addressed, agentName, agentTitle, mentionTarget, nameProblem, rosterKey, rosterLine, userName } from './appearance';
+import { handoffMentions, parseMentions, type Addressees } from './mentions';
 import { messageRows } from './messageOrder';
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
 import { isBuiltIn, manualMembers } from './roster';
@@ -178,79 +178,12 @@ export function mentionTaken(word: string, id?: AgentId): boolean {
   return mentionTarget(word) !== undefined || (id !== undefined && !!nameProblem(id, word));
 }
 
-export function parseMentions(text: string, phone = false): { agents: AgentId[]; all: boolean } {
-  return scanMentions(phone ? text : mentionProse(text));
-}
-
-function scanMentions(text: string): { agents: AgentId[]; all: boolean } {
-  const agents = new Set<AgentId>();
-  let all = false;
-  // Not after a Latin or Cyrillic letter or a digit (admin@example.local); CJK writes `請@助手` without a space.
-  for (const m of text.matchAll(/(?<![\p{Lu}\p{Ll}\p{Lt}\p{N}])@([\p{L}\p{N}_-]+)/gu)) {
-    // A domain goes on with a dot: `客服@team.example` is an address, not a call to the team.
-    if (/^\.[A-Za-z0-9]/.test(text.slice(m.index + m[0].length))) continue;
-    const hit = mentionMatch(m[1]);
-    // The user's whole title reaching past an agent's name (`@Claude Code`, `@小林老師`) calls the user, not the agent.
-    const own = userTagAt(text.slice(m.index + 1));
-    if (own && (!hit || own >= hit.length)) continue;
-    const target = hit?.target;
-    if (target === 'all') all = true;
-    else if (target) agents.add(target);
-  }
-  return { agents: AGENT_IDS.filter((id) => agents.has(id)), all };
-}
-
 /**
  * The context figure a session keeps after a run (P01S12): the run's own, else the session's last one when the run told
  * nothing (it failed before its first request). A new session never takes the old one's.
  */
 export function sessionContext(before: AgentSession | undefined, outcome: RunOutcome): ContextUsage | undefined {
   return outcome.context ?? (before?.id === outcome.sessionId ? before?.context : undefined);
-}
-
-/** Read the way the panel shows a reply (`webview/components/Markdown.tsx`): what shows as code is code here too. */
-const markdown = new MarkdownIt({ html: false, linkify: true, breaks: true });
-type MarkdownToken = ReturnType<MarkdownIt['parse']>[number];
-
-/**
- * Colleagues an agent addresses in its reply. Code blocks, inline code and quotes cite text rather than address
- * anyone: agents put a name in backticks to talk about a colleague without passing the turn.
- */
-export function handoffMentions(text: string, phone = false): { agents: AgentId[]; all: boolean } {
-  // A quote is any line starting with `>`, even one Markdown would join to the paragraph above.
-  const unquoted = text
-    .split('\n')
-    .filter((line) => !/^\s*>/.test(line))
-    .join('\n');
-  return scanMentions(mentionProse(unquoted, phone));
-}
-
-/** Only filter the routing copy. The original request, including code and paths, still goes to the agent. */
-function mentionProse(text: string, phone = false): string {
-  if (!text.includes('@')) return '';
-  // Markdown unescapes \@, losing the separator in a Windows path.
-  const source = phone ? text : text.replace(/\\@/g, '/@');
-  return markdown
-    .parse(source, {})
-    .filter((token) => token.type === 'inline')
-    .map((token) => proseOf(token.children ?? [], phone))
-    .join('\n');
-}
-
-function proseOf(children: MarkdownToken[], phone: boolean): string {
-  let link = false;
-  return children.map((c) => {
-    if (c.type === 'link_open') link = true;
-    if (c.type === 'link_close') link = false;
-    if (c.type !== 'text') return c.type.endsWith('break') ? '\n' : ' ';
-    if (phone) return c.content;
-    // Linkify may include the next CJK sentence in a URL. Other schemes (e.g. vscode:) remain plain text.
-    const words = link
-      ? c.content.replace(/^[^，。！？；、]*/u, ' ')
-      : c.content.replace(/\b[a-z][\w+.-]*:\/\/[^\s，。！？；、]*/giu, ' ');
-    // Both /@team and a standalone @team/package are data. A space before /compact still leaves a real mention.
-    return words.replace(/(?<=[\\/])@|@(?=[\p{L}\p{N}_-]+(?:[\\/]|\.[a-z0-9]))/giu, ' ');
-  }).join('');
 }
 
 export function newConversation(): Conversation {
@@ -472,8 +405,23 @@ export class Orchestrator {
 
   // ---------- Entry points ----------
 
-  /** `to`: a message sent ahead (P01S04) goes to these agents, those of them still in the chat, and to no one else. */
-  async send(text: string, prefs: Prefs, to?: AgentId[]): Promise<void> {
+  /**
+   * Whom a message sent now goes to (P01S25C02). `shown`: the member the panel showed for a message naming nobody.
+   * Undefined when the owner or the router takes it, or when it names only members this chat can't use.
+   */
+  addressees(text: string, shown?: AgentId): Addressees | undefined {
+    const available = this.deps.available();
+    const { agents, all } = parseMentions(text);
+    if (!agents.length && !all) return shown ? { agents: [shown], all, absent: [] } : undefined;
+    const here = all ? available : agents.filter((a) => available.includes(a));
+    return here.length ? { agents: here, all, absent: agents.filter((a) => !here.includes(a)) } : undefined;
+  }
+
+  /**
+   * `to`: a message sent ahead (P01S04) goes to these agents, those of them still in the chat, and to no one else.
+   * `sent`: the same for the members it went to when it was sent (P01S25C02), however it runs.
+   */
+  async send(text: string, prefs: Prefs, to?: AgentId[], sent?: Addressees): Promise<void> {
     const conv = this.conversation;
     const user = this.add({ role: 'user', parts: [{ type: 'text', text }], status: 'done' });
     if (conv.messages.filter((m) => m.role === 'user').length === 1) conv.title = truncate(text.replace(/\s+/g, ' ').trim(), 60);
@@ -485,12 +433,12 @@ export class Orchestrator {
       return this.settle();
     }
 
-    const mentions = parseMentions(text, this.deps.fromPhone?.());
+    const mentions = sent ?? parseMentions(text, this.deps.fromPhone?.());
     const mentioned = (to ?? mentions.agents).filter((a) => available.includes(a));
     // Recipients chosen when the message was sent ahead may have left since: they are named like the mentions.
-    const outsiders = this.mentionNotices(to ? AGENT_IDS.filter((a) => to.includes(a) || mentions.agents.includes(a)) : mentions.agents, user.id);
+    const outsiders = this.mentionNotices(to ? AGENT_IDS.filter((a) => to.includes(a) || mentions.agents.includes(a)) : [...mentions.agents, ...(sent?.absent ?? [])], user.id);
     // Calling an agent the chat left out doesn't hand the message to someone else.
-    if ((outsiders && !mentioned.length && !mentions.all) || (to && !mentioned.length)) return this.settle();
+    if ((outsiders && !mentioned.length && !mentions.all) || ((to || sent) && !mentioned.length)) return this.settle();
 
     // A message sent ahead keeps to its recipients: left with one of them, it is that one's question.
     const discussion = (prefs.mode === 'brainstorm' || mentions.all) && (!to || mentioned.length >= 2);
@@ -510,8 +458,8 @@ export class Orchestrator {
       if (discussion) {
         // Members that wait to be named join only when named here, or when everyone is called.
         const manual = manualMembers(available, prefs.agents);
-        const joining = mentions.all ? available : available.filter((a) => mentioned.includes(a) || !manual.includes(a));
-        const team = mentioned.length >= 2 ? mentioned : this.healthy(joining, user.id);
+        const joining = sent?.all ? mentioned : mentions.all ? available : available.filter((a) => mentioned.includes(a) || !manual.includes(a));
+        const team = mentioned.length >= 2 && !sent?.all ? mentioned : this.healthy(joining, user.id);
         await this.brainstorm(text, user, team, prefs, to && team);
       } else if (teamWork && available.length >= 2) {
         await this.teamwork(text, user, mentioned.length >= 2 ? mentioned : this.healthy(available, user.id), prefs, undefined, !!to, mentioned.length >= 2 ? mentioned : undefined);
@@ -559,12 +507,13 @@ export class Orchestrator {
    * `one`: it is for a single agent, who may answer it aside. One, several or everyone is read from the message as
    * written, before those outside the chat drop out. Undefined when nobody: it names only agents this chat can't use
    * (the message is posted with the reason, nobody starts), or the chat was stopped or replaced while routing.
+   * `sent`: whom it went to when it was sent (P01S25C02).
    */
-  async recipients(text: string, prefs: Prefs): Promise<{ to: AgentId[]; one: boolean } | undefined> {
+  async recipients(text: string, prefs: Prefs, sent?: Addressees): Promise<{ to: AgentId[]; one: boolean } | undefined> {
     const conv = this.conversation;
     const available = this.deps.available();
-    const mentions = parseMentions(text);
-    const named = mentions.all ? available : mentions.agents.filter((a) => available.includes(a));
+    const mentions = sent ?? parseMentions(text);
+    const named = mentions.all && !sent ? available : mentions.agents.filter((a) => available.includes(a));
     if (named.length) return { to: named, one: !mentions.all && mentions.agents.length === 1 };
     const refuse = (why: (anchor: string) => void) => {
       why(this.add({ role: 'user', parts: [{ type: 'text', text }], status: 'done' }).id);

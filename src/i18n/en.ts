@@ -199,6 +199,15 @@ export const en = {
     } as Record<Autonomy, Labeled>,
     mentionAll: 'All',
     mentionAllHint: 'brainstorm with the whole team',
+    /** Whom the draft goes to, above the input (P01S25C02); `guide` and `aside` as in the send modes. */
+    recipient: {
+      to: 'To',
+      guide: 'Steer',
+      aside: 'Ask aside',
+      router: 'Assigned automatically',
+      alone: (name: string) => `Only ${name} gets this. The team won't start.`,
+      back: 'Back to the usual recipient (Backspace in an empty input)',
+    },
     cancelHandoff: 'Cancel handoff',
     unqueue: 'Take it back to the input',
     detach: 'Remove the attachment',

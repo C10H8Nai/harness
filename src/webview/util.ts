@@ -1,5 +1,9 @@
 import { messageRows as orderedRows, messageStretches } from '../core/messageOrder';
-import type { AgentId, AgentLimits, ChatMessage, ContextUsage, Followup, LimitWindow, QueuedView } from '../core/types';
+import { usable } from '../core/members';
+import { exhaustedUntil } from '../core/quota';
+import { parseMentions } from '../core/mentions';
+import { pickedFor } from '../core/roles';
+import type { AgentId, AgentLimits, AgentView, ChatMessage, ContextUsage, Followup, LimitWindow, Prefs, QueuedView } from '../core/types';
 import { formatReset, formatTokens, t } from '../i18n';
 
 export { runPieces, type Piece, type RunPiece } from '../core/messageOrder';
@@ -139,4 +143,44 @@ export function pendingRows(followups: Followup[] | undefined, queue: QueuedView
   const rows: PendingRow[] = [...guides.values()];
   for (const item of queue) rows.push({ ...item, kind: item.handoff ? 'handoff' : 'queue' });
   return rows;
+}
+
+/** Whom a draft goes to as it stands (P01S25C02). No groups: the router chooses. */
+export interface DraftRecipients {
+  groups: { how: 'to' | 'guide' | 'aside'; agents: AgentId[] }[];
+  /** The member talked to last, who gets it because it names nobody. Sent along, so that what was shown is what happens. */
+  follow?: AgentId;
+  /** Team mode with one member named: the team doesn't start. */
+  alone?: boolean;
+}
+
+/**
+ * Mirrors the host (`Orchestrator.send`, `recipients`). `follow`: the member the user named last in this tab; `guiding`:
+ * someone is at work and the message is sent ahead; `command`: the member whose own CLI command the draft is, run by them
+ * at once with the chat's permissions. Undefined when there is nothing to tell.
+ */
+export function draftRecipients(text: string, prefs: Prefs, agents: AgentView[], follow?: AgentId, guiding = false, command?: AgentId): DraftRecipients | undefined {
+  const members = agents.filter(usable);
+  const { agents: named, all } = parseMentions(text);
+  // Everyone called to talk: those out of quota sit out, unless nobody would be left. Sent ahead, it goes to each of them.
+  const healthy = guiding ? [] : members.filter((a) => !exhaustedUntil(a.limits));
+  const everyone = healthy.length ? healthy : members;
+  const called = (command ? members.filter((a) => a.id === command) : all ? everyone : members.filter((a) => named.includes(a.id))).map((a) => a.id);
+  if (prefs.mode === 'team' && called.length === 1) return { groups: [{ how: 'to', agents: called }], alone: true };
+  if (prefs.mode !== 'auto' || (!called.length && named.length)) return undefined;
+  const owner = pickedFor(prefs, 'owner');
+  const talking = !called.length && follow !== owner && members.some((a) => a.id === follow) ? follow : undefined;
+  const to = called.length ? called : [talking ?? owner].filter((id) => id !== undefined);
+  const busy = (id: AgentId) => !!agents.find((a) => a.id === id)?.busy;
+  const groups = guiding && !command
+    ? [{ how: 'guide' as const, agents: to.filter(busy) }, { how: 'aside' as const, agents: to.filter((id) => !busy(id)) }]
+    : [{ how: 'to' as const, agents: to }];
+  return { groups: groups.filter((g) => g.agents.length), ...(talking && { follow: talking }) };
+}
+
+/** The member to talk to after this message (P01S25C02): the one it names alone; naming several or everyone ends it. */
+export function nextFollow(text: string, agents: AgentView[], follow?: AgentId): AgentId | undefined {
+  const { agents: named, all } = parseMentions(text);
+  if (all || named.length > 1) return undefined;
+  return agents.some((a) => a.id === named[0] && usable(a)) ? named[0] : follow;
 }
