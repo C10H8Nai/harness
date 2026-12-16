@@ -58,7 +58,7 @@ export function limitsTooltip(l?: AgentLimits): string {
 const TOOL_ICONS: [RegExp, string][] = [
   [/^(read|view)/i, 'file'],
   [/(edit|write|patch|notebook)/i, 'edit'],
-  [/(bash|shell|command|exec)/i, 'terminal'],
+  [/bash|shell|command|exec|^fastsh$/i, 'terminal'],
   [/(grep|glob|search|find)/i, 'search'],
   [/web/i, 'globe'],
   [/(task|agent)/i, 'person'],
