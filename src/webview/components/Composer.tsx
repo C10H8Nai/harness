@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { agentName, lookOf, mentionLabel, mentionTarget } from '../../core/appearance';
 import { usable } from '../../core/members';
 import { acceptDraft, appendDraft, chatMissingNote, draftOf } from '../../core/restore';
@@ -804,7 +804,16 @@ function Picker<T extends string>({
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   const current = options.find((o) => o.id === value) ?? options[0];
+
+  // The toolbar wraps, so a button can end up near either edge: move its menu back inside the panel.
+  useLayoutEffect(() => {
+    if (!open || !menu.current) return;
+    const { left, right } = menu.current.getBoundingClientRect();
+    const shift = Math.max(8 - left, Math.min(0, window.innerWidth - 8 - right));
+    menu.current.style.translate = `${shift}px`;
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -833,7 +842,7 @@ function Picker<T extends string>({
         <i className="codicon codicon-chevron-down chevron" />
       </button>
       {open && (
-        <div className="picker-menu" role="listbox" aria-label={label} onKeyDown={onMenuKey}>
+        <div className="picker-menu" role="listbox" aria-label={label} onKeyDown={onMenuKey} ref={menu}>
           <div className="picker-title">{label}</div>
           {options.map((o) => {
             const option = (
