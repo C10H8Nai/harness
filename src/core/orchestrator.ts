@@ -334,6 +334,7 @@ export class Orchestrator {
   stop(closing = false): void {
     if (this.preview) return;
     this.questions.close();
+    for (const inbox of this.inboxes.values()) inbox.settle?.();
     if (!closing) this.takeBack(this.conversation);
     for (const m of this.conversation.messages) {
       if (m.status !== 'streaming' && m.status !== 'routing') continue;
@@ -605,8 +606,7 @@ export class Orchestrator {
       // Stopped, or another chat was opened meanwhile (which stops this one's work): it runs nowhere.
       if (ac.signal.aborted || this.conversation !== conv) {
         msg.status = 'stopped';
-        stopOver(msg);
-        msg.endedAt = Date.now();
+        this.ended(conv, msg);
         return await this.readHung(conv, msg, choose);
       }
       const command = listed.command;
@@ -615,7 +615,7 @@ export class Orchestrator {
       if (why) {
         msg.status = 'error';
         msg.error = why;
-        msg.endedAt = Date.now();
+        this.ended(conv, msg);
         return await this.readHung(conv, msg, choose);
       }
       if (command!.kind === 'compact') {
@@ -674,10 +674,7 @@ export class Orchestrator {
       msg.error = errorText(e);
       this.deps.log.error(`${agent} compaction failed: ${errorText(e)}`);
     } finally {
-      this.controllers.delete(ac);
-      stopOver(msg);
-      msg.endedAt = Date.now();
-      conv.updatedAt = Date.now();
+      this.ended(conv, msg, ac);
       this.deps.onChange();
     }
   }
@@ -688,14 +685,30 @@ export class Orchestrator {
    * are those sent after the command was stopped on its own (P01S25).
    */
   private async readHung(conv: Conversation, msg: ChatMessage, choose: () => RouteInfo): Promise<void> {
-    if ((msg.status === 'stopped' && !this.dropped.has(msg)) || this.conversation !== conv) return;
-    const unread = takeFollowups(conv, msg.id);
+    if (this.conversation !== conv) return;
+    const unread = this.unread(conv, msg, msg.status === 'stopped');
     if (!unread.length) return;
     const line = msg.command!;
     await this.readFollowups({ route: choose(), task: line, kind: 'answer', contextUntil: -1, seenAfter: -1 }, msg, unread);
   }
 
+  /** A run is over, however it ended: an answer, a compaction or a command that never started. */
+  private ended(conv: Conversation, msg: ChatMessage, ac?: AbortController): void {
+    if (ac) this.controllers.delete(ac);
+    stopOver(msg);
+    msg.endedAt = Date.now();
+    conv.updatedAt = Date.now();
+  }
+
   // ---------- Messages sent ahead to busy members (P01S04 D6, D7) ----------
+
+  /**
+   * Takes what was sent ahead to a run that is over, to be read now. Nothing after Stop for everything; a member stopped
+   * on its own is left with what was sent after that (P01S25).
+   */
+  private unread(conv: Conversation, work: ChatMessage, stopped: boolean): Followup[] {
+    return stopped && !this.dropped.has(work) ? [] : takeFollowups(conv, work.id);
+  }
 
   /** A message sent ahead whose recipient the router is still choosing: shown meanwhile; Stop or "take back" return it. */
   hold(id: string, text: string): void {
@@ -1658,25 +1671,21 @@ export class Orchestrator {
         const { agents, all } = handoffMentions(messageText(msg));
         if (all || agents.some((id) => id !== route.agent)) msg.sideMention = true;
       }
-      this.controllers.delete(ac);
+      this.ended(conv, msg, ac);
       delete msg.reconnectNotice;
-      stopOver(msg);
       this.questions.close(msg);
       this.inboxes.delete(msg.id);
       for (const p of msg.parts) if (p.type === 'tool' && p.status === 'running') p.status = toolEnd(msg.status);
       // Stopping ends the process and its background tasks with it; a process gone without a word leaves them unknown.
       for (const t of msg.background ?? []) if (t.status === 'running') t.status = msg.status === 'stopped' ? 'stopped' : 'unknown';
       delete msg.turnEnded;
-      msg.endedAt = Date.now();
-      conv.updatedAt = Date.now();
       this.deps.onChange();
       this.deps.onRunEnd(route.agent, msg.createdAt);
     }
     // Messages sent ahead while this ran (P01S04 D6) are read now, before whoever waits on this run goes on: a team's
     // check waits for them, and the agent never runs twice at once. Taken in the same step that ended the run, so one
     // sent a moment later finds the agent free and is answered aside instead.
-    // Stopped on its own (P01S25), it is left with what was sent after that.
-    const unread = ac.signal.aborted && !this.dropped.has(msg) ? [] : takeFollowups(conv, msg.id);
+    const unread = this.unread(conv, msg, ac.signal.aborted);
     if (msg.outOfQuota) this.unreadable(conv, route.agent, unread);
     else if (unread.length) {
       const reply = await this.readFollowups(o, msg, unread, ran);

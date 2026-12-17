@@ -35,7 +35,7 @@ export interface AcpExit {
  */
 export class AcpConnection {
   private readonly child: ChildProcess;
-  private readonly pending = new Map<number, { method: string; resolve: (v: any) => void; reject: (e: Error) => void }>();
+  private readonly pending = new Map<number, { method: string; resolve: (v: any) => void; reject: (e: AcpError) => void }>();
   private seq = 0;
   private stderr = '';
   private done = false;
@@ -100,11 +100,15 @@ export class AcpConnection {
   }
 
   request<T = any>(method: string, params: unknown): Promise<T> {
-    if (this.done) return Promise.reject(new AcpError(method, -32000, this.exitText('', this.child.exitCode)));
+    return new Promise((resolve, reject) => this.call(method, params, resolve, reject));
+  }
+
+  /** A request whose reply is handled in its place among the notifications; a promise would hear of it after them. */
+  call(method: string, params: unknown, resolve: (result: any) => void, reject: (e: AcpError) => void): void {
+    if (this.done) return reject(new AcpError(method, -32000, this.exitText('', this.child.exitCode)));
     const id = ++this.seq;
-    const reply = new Promise<T>((resolve, reject) => this.pending.set(id, { method, resolve, reject }));
+    this.pending.set(id, { method, resolve, reject });
     this.send({ jsonrpc: '2.0', id, method, params });
-    return reply;
   }
 
   notify(method: string, params: unknown): void {

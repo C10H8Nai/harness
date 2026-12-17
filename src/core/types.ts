@@ -196,6 +196,11 @@ export interface RunInbox {
   writeMember?: (text: string) => Promise<SteerResult>;
   write?: (text: string, taken?: (late: boolean) => void, claim?: () => boolean) => Promise<SteerResult>;
   /**
+   * Calls taken now for what the CLI has confirmed, though its place in the output has not come yet (P01S04C05): a stop
+   * takes the rest back, and that place may never come.
+   */
+  settle?: () => void;
+  /**
    * Ends the turn in progress but not the run (P01S14C02): the CLI stops what it is doing in the foreground, its
    * background tasks go on and wake it with how they ended. Set while the turn can still be stopped this way.
    */

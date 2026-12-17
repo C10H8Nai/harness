@@ -61,6 +61,11 @@ export class AcpForms {
 
   constructor(private readonly ask: AskUser) {}
 
+  /** A question still waits for its answer, or for the CLI to take the answer in. */
+  get waiting(): boolean {
+    return this.pending.size > 0;
+  }
+
   open(id: string | number, params: any): Promise<unknown> {
     // A repeated packet must not answer (or reject) the original RPC a second time.
     if (this.seen.has(id)) return Promise.resolve(undefined);

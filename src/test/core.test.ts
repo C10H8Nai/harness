@@ -3368,6 +3368,8 @@ type AcpStep =
   | { reply: object }
   /** Answers the oldest open prompt with a JSON-RPC error. */
   | { fail: object }
+  /** Refuses the newest prompt. */
+  | { refuse: object }
   | { waitPrompt: true }
   | { waitCancel: true }
   /** Starts a long-running child (a tool), records its pid, and ignores cancel and the end of stdin from then on. */
@@ -3449,6 +3451,7 @@ async function play() {
       await new Promise(() => {});
     } else if (s.reply) out({ id: prompts.shift(), result: s.reply });
     else if (s.fail) out({ id: prompts.shift(), error: s.fail });
+    else if (s.refuse) out({ id: prompts.pop(), error: s.refuse });
   }
   running = false;
 }
@@ -3630,15 +3633,139 @@ test('acp: a turn ends with the reply to its last prompt, not the first one stee
     ],
   });
   const events: AgentEvent[] = [];
+  const told: string[] = [];
   const out = await runAcpTurn(
-    { cli: 'fake', binary: (await resolveBinary(fake.bin))!, args: ['acp'], cwd: ws, prompt: 'first', config: () => [], policy: refuseAll, turnUsage: true, log: { info: () => {}, error: () => {} }, onReady: (send) => assert.ok(send('second')) },
+    { cli: 'fake', binary: (await resolveBinary(fake.bin))!, args: ['acp'], cwd: ws, prompt: 'first', config: () => [], policy: refuseAll, turnUsage: true, log: { info: () => {}, error: () => {} }, onSteerable: (steer) => { if (!told.length) steer?.('second', (how) => told.push(how)); } },
     (e) => events.push(e),
     new AbortController().signal,
   );
   assert.ok(out.ok, out.error);
   assert.equal(out.text, 'Both done.');
+  assert.deepEqual(told, ['confirmed', 'adopted']);
   assert.deepEqual(events.filter((e) => e.kind === 'tool_done').map((e) => e.kind === 'tool_done' && e.id), ['t1', 't2'], 'tools after the first reply belong to the turn');
   assert.deepEqual(out.usage, { input: 320, output: 32, cached: 20 }, 'per-turn usage adds up every reply of the turn');
+});
+
+test('P01S04C05: Gemini reads messages in the turn; what it was saying ends above them, what follows goes below', async () => {
+  const over = { update: { sessionUpdate: 'usage_update', used: 5, size: 100 } };
+  const tool = (id: string, status: string, sessionUpdate = 'tool_call') => ({ update: { sessionUpdate, toolCallId: id, kind: 'execute', title: id, status } });
+  const end = { reply: { stopReason: 'end_turn' } };
+  const fake = fakeAcp({ turns: [[
+    said('1. One'), { waitPrompt: true }, end, said(', two.'), over,
+    said('Noted.'), over, tool('t1', 'in_progress'), { waitPrompt: true }, end, tool('t1', 'completed', 'tool_call_update'),
+    { waitPrompt: true }, end, over, tool('t2', 'in_progress'), tool('t2', 'completed', 'tool_call_update'), said('All done.'), over, end,
+  ]] });
+  const inbox: RunInbox = {};
+  const seen: AgentEvent[] = [];
+  const cuts: string[] = [];
+  const results: Promise<string>[] = [];
+  const write = (text: string, claim = true) => {
+    results.push(inbox.write!(text, () => cuts.push(text + ' | ' + seen.map((e) => (e.kind === 'text' ? e.delta : e.kind === 'tool' ? e.id : '')).join('')), () => claim));
+  };
+  const adapter = new GeminiAdapter(() => fake.bin);
+  const run = adapter.run({ prompt: 'x', cwd: fake.dir, autonomy: 'full', inbox }, (e) => {
+    seen.push(e);
+    if (e.kind === 'tool' && e.id === 't1') write('during a tool');
+    if (e.kind === 'tool_done' && e.id === 't1') write('while thinking');
+  }, new AbortController().signal);
+  await eventually(() => !!inbox.write, 'the inbox');
+  // Before the CLI has started: held, so one taken back is never sent.
+  write('at the start');
+  write('taken back', false);
+  const out = await run;
+  assert.ok(out.ok, out.error);
+  assert.deepEqual(cuts, ['at the start | 1. One, two.', 'during a tool | 1. One, two.Noted.t1', 'while thinking | 1. One, two.Noted.t1t2']);
+  assert.deepEqual(await Promise.all(results), ['adopted', 'missed', 'adopted', 'adopted']);
+  const sent = fake.log().filter((m) => m.method === 'session/prompt').map((m) => m.params.prompt[0].text);
+  assert.deepEqual(sent, ['x', 'at the start', 'during a tool', 'while thinking']);
+  assert.equal(fake.log().filter((m) => m.start).length, 1, 'one run');
+  assert.equal(inbox.write, undefined);
+
+  // Print mode takes nothing mid-turn.
+  const still: RunInbox = {};
+  await adapter.run({ prompt: 'x', cwd: fake.dir, autonomy: 'auto', inbox: still }, () => assert.equal(still.write, undefined), new AbortController().signal);
+});
+
+test('P01S04C05: a message waits for an open question, a refused one leaves the turn alone, a stop never resends', async () => {
+  const start = (turn: AcpStep[], on: (e: AgentEvent, write: (text: string) => void, stop: () => void, cards: Questions, msg: ChatMessage) => void) => {
+    const fake = fakeAcp({ turns: [turn] });
+    const msg: ChatMessage = { id: 'm', role: 'agent', status: 'streaming', createdAt: 1, parts: [] };
+    const cards = new Questions(() => {});
+    const ac = new AbortController();
+    const inbox: RunInbox = {};
+    const results: Promise<string>[] = [];
+    const run = new GeminiAdapter(() => fake.bin).run({ prompt: 'x', cwd: fake.dir, autonomy: 'full', inbox, askUser: cards.forRun(msg, ac.signal) },
+      (e) => on(e, (text) => results.push(inbox.write?.(text) ?? Promise.resolve('unsupported')), () => ac.abort(), cards, msg), ac.signal);
+    assert.ok(inbox.write, 'takes messages from the first moment');
+    const sent = () => fake.log().map((m) => (m.method === 'session/prompt' ? m.params.prompt[0].text : m.id === 1 && m.result ? 'answer' : '')).filter(Boolean);
+    return run.then(async (out) => ({ out, sent: sent(), results: await Promise.all(results) }));
+  };
+  const end = { reply: { stopReason: 'end_turn' } };
+  const asking = { update: { sessionUpdate: 'tool_call', toolCallId: 'form-1', kind: 'other', title: 'Ask', status: 'in_progress' } };
+
+  // The refused call in between makes sure the card is open before the text arrives.
+  const asked = await start([said('Hm.'), asking, { ...geminiForm(1), async: true }, { rpc: { id: 99, method: 'mystery', params: {} } }, said('Waiting.'), { awaitReply: 1 }, formDone(1), { waitPrompt: true }, end, said('Mint it is.'), end], (e, write, _stop, cards, msg) => {
+    if (e.kind !== 'text' || e.delta !== 'Waiting.') return;
+    write('and hurry');
+    cards.answer(msg.questions![0].id, { answers: { q1: { options: ['1'] } } });
+  });
+  assert.ok(asked.out.ok, asked.out.error);
+  assert.deepEqual(asked.sent, ['x', 'answer', 'and hurry']);
+  assert.deepEqual(asked.results, ['adopted']);
+
+  const spent = await start([said('⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h0m0s.'), end], (e, write) => {
+    if (e.kind === 'session') write('meanwhile');
+  });
+  assert.match(spent.out.error!, /^Individual quota reached/);
+  assert.deepEqual([spent.sent, spent.results], [['x'], ['missed']], 'never sent on the strength of a quota notice');
+
+  const refused = await start([said('Busy.'), { waitPrompt: true }, { refuse: { code: -32603, message: "Can't add this prompt" } }, said(' Still.'), said(' Done.'), end], (e, write) => {
+    if (e.kind === 'text' && e.delta === 'Busy.') write('psst');
+    if (e.kind === 'text' && e.delta === ' Still.') write('correction');
+  });
+  assert.ok(refused.out.ok, refused.out.error);
+  assert.equal(refused.out.text, 'Busy. Still. Done.');
+  assert.deepEqual(refused.results, ['missed', 'unsupported'], 'both read after the turn, in the order sent');
+  assert.deepEqual(refused.sent, ['x', 'psst']);
+
+  const stopped = await start([said('Busy.'), { waitPrompt: true }, said(' Still.'), { waitCancel: true }], (e, write, stop) => {
+    if (e.kind !== 'text') return;
+    if (e.delta === 'Busy.') return write('written');
+    stop();
+    write('after the stop');
+  });
+  assert.equal(stopped.out.error, t().cli.stopped);
+  assert.deepEqual(stopped.results, ['unconfirmed', 'missed']);
+  assert.deepEqual(stopped.sent, ['x', 'written']);
+});
+
+test('P01S04C05: stopping everything keeps in the chat what Gemini has confirmed, and gives back what it has not', async () => {
+  const over = { update: { sessionUpdate: 'usage_update', used: 5, size: 100 } };
+  for (const confirmed of [true, false]) {
+    // Confirmed while the sentence goes on: its place in the output has not come when Stop is pressed.
+    const fake = fakeAcp({ turns: [[said('1. One'), { waitPrompt: true }, ...(confirmed ? [{ reply: { stopReason: 'end_turn' } }] : []), said(', two.'), { waitCancel: true }, over]] });
+    let step = 0;
+    let steered: Promise<string> | undefined;
+    let chat: Conversation | undefined;
+    const text = () => messageText(chat!.messages.find((m) => m.role === 'agent')!);
+    const run = askOld(fake.bin, fake.dir, (orch) => {
+      chat = orch.conversation;
+      if (step === 0 && chat.messages.some((m) => m.agent === 'gemini') && text().includes('One')) {
+        step = 1;
+        orch.hang('f', 'then colours', 'gemini', Date.now());
+        steered = orch.steer('f', 'gemini');
+      } else if (step === 1 && text().includes('two.')) {
+        step = 2;
+        orch.stop();
+      }
+    });
+    assert.equal((await run).status, 'stopped');
+    assert.equal(await steered, confirmed ? 'adopted' : 'unconfirmed');
+    const users = chat!.messages.filter((m) => m.role === 'user').map(messageText);
+    assert.equal(users.includes('then colours'), confirmed);
+    assert.deepEqual((chat!.followups ?? []).map((f) => [f.text, !!f.back]), confirmed ? [] : [['then colours', true]]);
+    assert.equal(fake.log().filter((m) => m.start).length, 1, 'never sent again');
+  }
 });
 
 test('acp: permissions — full access refuses any request and says which tool; editable allows only paths inside the workspace', async () => {
