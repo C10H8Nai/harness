@@ -1205,11 +1205,12 @@ test('codex steer: two early messages wait for turn/started and are sent one at 
   const run = codex.run({ cwd, prompt: 'start', autonomy: 'auto', inbox }, () => {}, new AbortController().signal);
   assert.ok(inbox.write, 'available before acquire');
   const cuts: string[] = [];
-  const writes = ['one', 'two'].map((text) => inbox.write!(text, () => cuts.push(text)));
+  // One taken back before its turn to be written doesn't hold up the next (P01S25C03).
+  const writes = ['one', 'withdrawn', 'two'].map((text) => inbox.write!(text, () => cuts.push(text), () => text !== 'withdrawn'));
   await eventually(() => cuts.length === 2, 'both taken while still active');
   writeFileSync(hold, '');
   assert.ok((await run).ok);
-  assert.deepEqual(await Promise.all(writes), ['adopted', 'adopted']);
+  assert.deepEqual(await Promise.all(writes), ['adopted', 'missed', 'adopted']);
   assert.deepEqual(cuts, ['one', 'two']);
   const log = fake.log();
   const steers = log.filter((m) => m.method === 'turn/steer');
@@ -1294,9 +1295,11 @@ test('codex steer: a late refusal resumes once with the same permissions; lost d
     const conv = session.orch.conversation;
     const card = conv.followups![0];
     assert.equal(card.steering, true);
-    assert.equal(session.orch.retract(card.id), false);
     if (steer === 'wrongTurn') {
-      for (const text of ['@codex second', '@codex third']) await session.run({ type: 'send', text, prefs, priority: true });
+      for (const text of ['@codex second', '@codex withdrawn', '@codex third']) await session.run({ type: 'send', text, prefs, priority: true });
+      const { id } = conv.followups!.find((f) => f.text === '@codex withdrawn')!;
+      assert.ok(session.orch.retract(id), 'not written yet: it can go back (P01S25C03)');
+      assert.ok(session.orch.received([id]));
     }
     if (steer === 'echoFirst') {
       await eventually(() => conv.messages.some((m) => m.steered), 'the message is shown before turn end');
@@ -1304,6 +1307,7 @@ test('codex steer: a late refusal resumes once with the same permissions; lost d
     }
     if (steer === 'waitStop') {
       await eventually(() => fake.log().some((m) => m.method === 'turn/steer'), 'request sent before stop');
+      assert.equal(session.orch.retract(card.id), false, 'Codex may be reading it');
       await session.run({ type: 'stop' });
     }
     await run;
@@ -1338,7 +1342,7 @@ test('codex steer: a late refusal resumes once with the same permissions; lost d
         assert.equal(starts.length, 2, 'only the unsent copies are read after the run');
         const next = starts[1].params.input[0].text;
         assert.match(next, /second[\s\S]*third/);
-        assert.doesNotMatch(next, /@codex correction/);
+        assert.doesNotMatch(next, /@codex correction|withdrawn/);
         assert.equal(conv.followups?.length, 1);
       } else assert.equal(starts.length, 1, 'no auto-retry');
       assert.equal(conv.followups?.[0], card);
@@ -1561,6 +1565,8 @@ test('codex app server: a stop the server never confirms keeps the run until the
   await new Promise((r) => setTimeout(r, 6000));
   assert.equal(aDone, false, 'A is not shown stopped while its turn may still work');
   assert.ok(running(pid), "B's turn keeps the server");
+  const waits = (events: AgentEvent[]) => events.flatMap((e) => (e.kind === 'stopping' ? [e.message] : []));
+  assert.deepEqual([waits(a), waits(b)], [[t().cli.stopShared], []], 'A says what it waits for (P01S25C03)');
   writeFileSync(hold, '');
   const outB = await runB;
   assert.ok(outB.ok, outB.error);

@@ -258,6 +258,8 @@ export const en = {
     pendingMore: (n: number) => `Show ${n} more`,
     pendingLess: 'Show fewer',
     pendingStep: 'Sending',
+    /** Not written yet: it waits for an earlier one to be read, or for the turn to begin (P01S25C03). */
+    pendingWait: 'Next to send',
     pendingTurn: 'After turn',
     pendingUnknown: 'Unconfirmed',
     pendingRouting: 'Routing',
@@ -265,6 +267,7 @@ export const en = {
     suggestionHint: 'Press Tab to use the suggestion, then edit it or send it with Enter',
     retract: 'Take back',
     retractTitle: 'Take it back to the input before it is read',
+    retractSent: (who: string) => `Already sent to ${who}, so it can’t be taken back. Send a correction, or stop ${who}.`,
     mode: 'Mode',
     autopilot: 'Autopilot',
     autopilotOn:
@@ -390,6 +393,8 @@ export const en = {
     stopTask: 'Stop this task',
     stopOneHint: (agent: string) => `Stop only this reply of ${agent}: everyone else and the queue go on`,
     stopMember: (agent: string) => `Stop ${agent}`,
+    stopping: 'Stopping…',
+    stopSlow: (agent: string) => `Still waiting for ${agent}’s CLI to end.`,
     actions: {
       retry: { label: 'Retry', title: 'Run again with the same agent' },
       retryElsewhere: (agent: string) => ({ label: 'Hand over', title: `${agent} is out of quota: a colleague will redo this` }),
@@ -614,6 +619,7 @@ export const en = {
     stopped: 'stopped',
     noTurn: 'this turn can no longer be stopped on its own',
     stopUnconfirmed: 'the CLI did not confirm it',
+    stopShared: 'Codex hasn’t confirmed the stop. Other work uses the same Codex, so it can only be forced to end once that is done.',
     exited: (cli: string, code: number | null) => `${cli} exited with code ${code}`,
     notOpenCode: "its help doesn't say it is OpenCode",
     noCommands: (cli: string) => `${cli} didn’t list its commands`,

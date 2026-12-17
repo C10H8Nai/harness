@@ -632,7 +632,7 @@ test('stop one: a guide for that member alone goes back; a shared one stays with
   assert.deepEqual(a.orch.returned.map((r) => r.text), ['@gemini only for you']);
   const waiting = () => (a.orch.conversation.followups ?? []).filter((f) => !f.back).map((f) => [f.text, f.agent]);
   assert.deepEqual(waiting(), [['@claude @gemini for both', 'claude']]);
-  assert.deepEqual(notices(a), [i18n().notices.guideMissed('Gemini')]);
+  assert.deepEqual(notices(a), [], 'named once someone has read it: it can still go back (P01S25C03)');
 
   await send(a, '@gemini do this instead', true);
   assert.deepEqual(waiting().at(-1), ['@gemini do this instead', 'gemini'], 'waits for the process to go');
@@ -644,12 +644,15 @@ test('stop one: a guide for that member alone goes back; a shared one stays with
   release();
   await until(() => !a.orch.running, 'done');
   assert.deepEqual(t.worked(), ['claude', 'gemini', 'gemini', 'claude'], 'Claude reads the shared one once');
-  assert.equal(a.orch.conversation.messages.filter((m) => m.role === 'user' && /for both/.test(messageText(m))).length, 1);
+  const shared = a.orch.conversation.messages.filter((m) => m.role === 'user' && /for both/.test(messageText(m)));
+  assert.equal(shared.length, 1);
+  assert.deepEqual(notices(a), [i18n().notices.guideMissed('Gemini')]);
+  assert.equal(a.orch.conversation.messages.find((m) => m.role === 'system')!.replyTo, shared[0].id);
   assert.deepEqual(t.overlaps, []);
 });
 
 test('stop one: a guide the CLI is still answering for goes back only once it says it missed it; what is sent after the stop is read', async () => {
-  for (const how of ['late', 'unconfirmed', 'missed'] as const) {
+  for (const how of ['late', 'unconfirmed', 'missed', 'waiting'] as const) {
     let gone!: () => void;
     const t = team({ steer: { claude: how }, dying: new Promise<void>((r) => (gone = r)) });
     const a = t.chat();
@@ -659,12 +662,17 @@ test('stop one: a guide the CLI is still answering for goes back only once it sa
     await send(a, '@claude before the stop', true);
     await until(() => !!a.orch.conversation.followups?.[0]?.steering, 'being written');
     await stopOne(a, 'claude');
-    assert.deepEqual([a.orch.returned, a.orch.conversation.followups?.[0]?.steering], [[], true], 'nobody knows yet');
+    if (how === 'waiting') assert.equal(a.orch.returned.length, 1, 'never written: back at once (P01S25C03)');
+    else assert.deepEqual([a.orch.returned, a.orch.conversation.followups?.[0]?.steering], [[], true], 'nobody knows yet');
+    const run = runOf(a, 'claude');
+    assert.ok(run.stopping, 'shown as stopping until its process is gone (P01S25C03)');
+    assert.equal(a.orch.stopping, false, 'stopping everything stays possible');
     await send(a, '@claude after the stop', true);
     gone();
     await until(() => !a.orch.running, 'done');
+    assert.deepEqual([run.status, run.stopping], ['stopped', undefined]);
     const waiting = (a.orch.conversation.followups ?? []).filter((f) => !f.back).map((f) => [f.text, f.unconfirmed]);
-    assert.deepEqual(a.orch.returned.map((r) => r.text), how === 'missed' ? ['@claude before the stop'] : [], how);
+    assert.deepEqual(a.orch.returned.map((r) => r.text), how === 'missed' || how === 'waiting' ? ['@claude before the stop'] : [], how);
     assert.deepEqual(waiting, how === 'unconfirmed' ? [['@claude before the stop', true]] : [], how);
     const taken = a.orch.conversation.messages.filter((m) => m.steered).map(messageText);
     assert.deepEqual(taken, how === 'late' ? ['@claude before the stop'] : [], how);
@@ -672,6 +680,49 @@ test('stop one: a guide the CLI is still answering for goes back only once it sa
     assert.match(t.runs[1].prompt, /after the stop/);
     assert.doesNotMatch(t.runs[1].prompt.split('---').at(-1)!, /before the stop/);
   }
+});
+
+test('stop one: a guide the others still wait for, taken back after all, is never shown to anyone (P01S25C03)', async () => {
+  const t = team({ steer: { codex: 'waiting' } });
+  const a = t.chat();
+  const release = t.hold('codex');
+  t.hold('gemini');
+  void send(a, '@codex @gemini sort the test data');
+  await until(() => t.worked().length === 2, 'both at work');
+  await send(a, '@codex @gemini drop the fixtures', true);
+  await stopOne(a, 'gemini');
+  await until(() => runOf(a, 'gemini').status === 'stopped', 'Gemini stopped');
+  assert.deepEqual(a.orch.conversation.messages.map((m) => m.role), ['user', 'agent', 'agent'], 'not in the chat: nobody has read it yet');
+  await a.run({ type: 'retract', id: a.orch.conversation.followups![0].id });
+  assert.deepEqual(a.orch.returned.map((r) => r.text), ['@codex @gemini drop the fixtures']);
+  release();
+  await until(() => !a.orch.running, 'done');
+  await send(a, '@codex @claude next');
+  await until(() => !a.orch.running, 'next done');
+  assert.equal(t.worked().length, 4);
+  for (const r of t.runs) assert.doesNotMatch(r.prompt, /drop the fixtures/);
+});
+
+test('stop everything: work started meanwhile can be stopped, and a guide for a member still ending is read (P01S25C03)', async () => {
+  let gone!: () => void;
+  const t = team({ dying: new Promise<void>((r) => (gone = r)) });
+  const a = t.chat();
+  t.hold('codex');
+  void send(a, '@codex sort the test data');
+  await until(() => t.worked().length === 1, 'at work');
+  await a.run({ type: 'stop' });
+  assert.equal(a.orch.stopping, true);
+  const release = t.hold('gemini');
+  void send(a, '@gemini look this up', true);
+  await until(() => t.worked().includes('gemini'), 'Gemini answers aside');
+  assert.equal(a.orch.stopping, false, 'Gemini can be stopped');
+  await send(a, '@codex only the new ones', true);
+  gone();
+  await until(() => t.worked().filter((x) => x === 'codex').length === 2, 'Codex reads it');
+  assert.match(t.runs.at(-1)!.prompt, /only the new ones/);
+  release();
+  await until(() => !a.orch.running, 'done');
+  assert.deepEqual([a.orch.stopping, a.orch.conversation.followups], [false, undefined]);
 });
 
 test('stop one: the window closing meanwhile, what was sent since waits in the chat and starts nobody', async () => {

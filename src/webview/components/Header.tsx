@@ -79,7 +79,7 @@ export function Header({ state, prefs, onPrefs, onStop }: Props) {
       <div className="team-strip">
         {state.agents.map((a) => {
           const card = a.id === 'gemini' ? geminiCard(a.models, prefs) : undefined;
-          const runs = conversation.messages.filter((m) => m.agent === a.id && m.status === 'streaming');
+          const runs = conversation.messages.filter((m) => m.agent === a.id && m.status === 'streaming' && !m.stopping);
           return (
             <AgentPill
               key={a.id}

@@ -944,6 +944,19 @@ textarea:focus-visible {
   gap: 8px;
 }
 
+.stopping {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.stopping .codicon {
+  flex: none;
+  font-size: 12px;
+}
+
 .elapsed {
   color: var(--muted);
   font-size: 11px;
@@ -1588,7 +1601,7 @@ kbd {
 }
 
 .pending-line:has(.pending-summary:hover),
-.followup-retract:hover:not(:disabled) {
+.followup-retract:hover:not([aria-disabled='true']) {
   background: var(--surface-2);
 }
 
@@ -1665,6 +1678,17 @@ kbd {
   border-radius: 4px;
   padding: 2px 6px;
   color: var(--fg);
+}
+
+.followup-retract[aria-disabled='true'] {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.pending-why {
+  padding: 0 8px 6px;
+  color: var(--fg);
+  font-size: 11px;
 }
 
 .pending-detail {

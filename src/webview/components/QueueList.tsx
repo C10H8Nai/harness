@@ -10,7 +10,7 @@ const VISIBLE = 3;
 function status(copy: Followup, short = false) {
   const c = t().composer;
   if (copy.unconfirmed) return short ? c.pendingUnknown : c.unconfirmed;
-  if (copy.steering) return short ? c.pendingStep : c.readAfterStep;
+  if (copy.steering) return short ? (copy.sent ? c.pendingStep : c.pendingWait) : c.readAfterStep;
   if (copy.agent) return short ? c.pendingTurn : c.readAfterTurn;
   return short ? c.pendingRouting : c.aheadRouting;
 }
@@ -21,6 +21,8 @@ export function Recipient({ id, dotOnly }: { id: AgentId; dotOnly?: boolean }) {
 
 function Item({ row }: { row: PendingRow }) {
   const [expanded, setExpanded] = useState(false);
+  // Stays after the click: the message may reach the CLI just before the host hears of it (P01S25C03).
+  const [asked, setAsked] = useState(false);
   const c = t().composer;
   const guide = row.kind === 'guide' ? row : undefined;
   const handoff = row.kind === 'handoff';
@@ -29,6 +31,7 @@ function Item({ row }: { row: PendingRow }) {
   // A mixed row must not hide an uncertain delivery behind an ordinary wait.
   const urgent = guide?.copies.find((copy) => copy.unconfirmed) ?? guide?.copies.find((copy) => copy.steering) ?? guide?.copies[0];
   const names = recipients === 'all' ? c.mentionAll : recipients?.map((id) => agentName(id)).join(', ');
+  const locked = guide?.sentTo.length ? c.retractSent(guide.sentTo.map((id) => agentName(id)).join(', ')) : undefined;
   const title = [label, !handoff && names, urgent && status(urgent), row.text].filter(Boolean).join(' · ');
 
   return (
@@ -46,8 +49,8 @@ function Item({ row }: { row: PendingRow }) {
           </>}
         </button>
         {guide ? (
-          <button className="followup-retract" title={guide.unconfirmed ? c.retractUnconfirmed : c.retractTitle}
-            disabled={guide.locked} onClick={() => post({ type: 'retract', id: row.id })}>
+          <button className="followup-retract" title={locked ?? (guide.unconfirmed ? c.retractUnconfirmed : c.retractTitle)}
+            aria-disabled={!!locked} onClick={() => { setAsked(true); if (!locked) post({ type: 'retract', id: row.id }); }}>
             {c.retract}
           </button>
         ) : (
@@ -63,6 +66,7 @@ function Item({ row }: { row: PendingRow }) {
           </>
         )}
       </div>
+      {asked && locked && <div className="pending-why" role="status">{locked}</div>}
       {expanded && (
         <div className="pending-detail">
           {guide ? guide.copies.map((copy) => (

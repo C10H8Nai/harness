@@ -39,8 +39,9 @@ export function team(
     errors?: Partial<Record<AgentId, (prompt: string) => string | undefined>>;
     /**
      * The agent's runs take messages mid-turn (P01S04C03): each is taken in at once, or reported late, missed or uncertain when the run ends.
+     * `waiting`: never written, like one behind an earlier message Codex hasn't read (P01S25C03).
      */
-    steer?: Partial<Record<AgentId, SteerResult>>;
+    steer?: Partial<Record<AgentId, SteerResult | 'waiting'>>;
     /** Written in the same read as the CLI's echo of a message it took in (P01S04C06). */
     echo?: Partial<Record<AgentId, string>>;
     /** A stopped run's process takes until then to go. */
@@ -69,7 +70,10 @@ export function team(
           const missed: (() => void)[] = [];
           const steer = opts.steer?.[id];
           if (steer && req.inbox) {
-            req.inbox.write = (text, taken) => {
+            req.inbox.write = (text, taken, claim) => {
+              // Still behind an earlier one when the run ends, so it was never written.
+              if (steer === 'waiting') return new Promise((r) => missed.push(() => r('missed')));
+              if (claim?.() === false) return Promise.resolve('missed');
               run.steered.push(text);
               if (steer !== 'adopted') return new Promise((r) => missed.push(() => r(steer)));
               taken?.(false);

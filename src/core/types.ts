@@ -185,14 +185,16 @@ export type SteerResult = 'adopted' | 'late' | 'missed' | 'unconfirmed';
  * The adapter installs write while the run can take messages, and settles every write before returning. The CLI
  * read the message in this turn (adopted) or a later turn of the same run (late), definitely missed it (read once
  * after the run), or may have read it (unconfirmed: never resend automatically). Call taken at the read boundary,
- * before emitting subsequent output, so the view can split the run there (P01S04C06).
+ * before emitting subsequent output, so the view can split the run there (P01S04C06). A message may wait in the
+ * adapter first: call claim right before writing it to the CLI. False means it was taken back meanwhile, so it isn't
+ * written and counts as missed (P01S25C03).
  */
 export interface RunInbox {
   /** A running CLI can accept ordinary steering before its private return channel is ready. */
   memberReady?: Promise<boolean>;
   /** Directed input is separate from user steering for members that only implement questions. */
   writeMember?: (text: string) => Promise<SteerResult>;
-  write?: (text: string, taken?: (late: boolean) => void) => Promise<SteerResult>;
+  write?: (text: string, taken?: (late: boolean) => void, claim?: () => boolean) => Promise<SteerResult>;
   /**
    * Ends the turn in progress but not the run (P01S14C02): the CLI stops what it is doing in the foreground, its
    * background tasks go on and wake it with how they ended. Set while the turn can still be stopped this way.
@@ -275,6 +277,8 @@ export type AgentEvent =
   /** A picture the agent's own tool made (P01S23C02), by its file. How an adapter learns the path is its own matter. */
   | { kind: 'image'; path: string }
   | { kind: 'reconnecting'; message: string }
+  /** The stop asked for can't finish yet (P01S25C03): what it waits for. */
+  | { kind: 'stopping'; message: string }
   /**
    * What the CLI said about a background task (P01S14): fields it didn't give are left out. `startedAt` only when the
    * CLI gave the time.
@@ -509,6 +513,10 @@ export interface ChatMessage {
   questionCuts?: { at: number; after: string; order: number; steers: number; card?: string }[];
   /** Stopped because the window went away (a crash, a reload) while it ran, not by the CEO (P01S13). */
   interrupted?: boolean;
+  /** When the CEO asked to stop this run, until it has ended (P01S25C03). */
+  stopping?: number;
+  /** What that stop is waiting for, when the CLI's adapter knows. */
+  stopNotice?: string;
   /** Tasks this run left running in the background, and how each ended (P01S14). */
   background?: BackgroundTask[];
   /**
@@ -540,11 +548,15 @@ export interface Followup {
   posted?: string;
   /** When it was sent: copies, and one the router took a while to place, are read in this order. */
   createdAt: number;
-  /**
-   * Written into the member's turn in progress, waiting to hear whether it was taken in after the current step
-   * (P01S04C03). Can't be taken back meanwhile: the CLI may be reading it.
-   */
+  /** Who won't read it after all: said under the message once someone has, since until then it can go back (P01S25C03). */
+  notes?: string[];
+  /** On its way into the member's turn in progress, to be read after the current step (P01S04C03). */
   steering?: boolean;
+  /**
+   * Written to the CLI, which may be reading it: it can't be taken back. Without this it still waits in Harness, behind
+   * an earlier one or for the turn to begin (P01S25C03).
+   */
+  sent?: boolean;
   /** Delivery may have succeeded. Only an explicit take-back can return this copy to the input. */
   unconfirmed?: boolean;
   /**
@@ -672,6 +684,8 @@ export interface ViewState {
   history: { id: string; blocked?: 'busy' | 'conflict' | 'broken' | 'removed'; title: string; pinned?: boolean; archived?: boolean; updatedAt: number; name?: string; blank?: true; unsaved?: boolean; running?: boolean }[];
   agents: AgentView[];
   running: boolean;
+  /** Stop was pressed for everything, and something hasn't ended yet (P01S25C03). */
+  stopping?: boolean;
   /** Messages the CEO sent while the team was busy, in the order they will run. */
   queue: QueuedView[];
   prefs: Prefs;

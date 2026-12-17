@@ -250,6 +250,7 @@ export const ru: Strings = {
     pendingMore: (n: number) => `Ещё ${n}`,
     pendingLess: 'Свернуть',
     pendingStep: 'Отправка',
+    pendingWait: 'Ждёт отправки',
     pendingTurn: 'После хода',
     pendingUnknown: 'Не подтверждено',
     pendingRouting: 'Выбор',
@@ -257,6 +258,7 @@ export const ru: Strings = {
     suggestionHint: 'Нажмите Tab, чтобы вставить подсказку, затем отредактируйте её или отправьте по Enter',
     retract: 'Вернуть',
     retractTitle: 'Вернуть в поле ввода, пока не прочитано',
+    retractSent: (who) => `Уже передано (${who}), вернуть нельзя. Отправьте уточнение или остановите работу.`,
     mode: 'Режим',
     autopilot: 'Автопилот',
     autopilotOn:
@@ -378,6 +380,8 @@ export const ru: Strings = {
     stopTask: 'Остановить эту задачу',
     stopOneHint: (agent) => `Остановить только этот ответ (${agent}): остальные и очередь продолжат`,
     stopMember: (agent) => `Остановить: ${agent}`,
+    stopping: 'Останавливается…',
+    stopSlow: (agent) => `CLI агента ${agent} ещё не завершился.`,
     actions: {
       retry: { label: 'Повторить', title: 'Запустить ещё раз тем же агентом' },
       retryElsewhere: (agent) => ({ label: 'Передать другому', title: `У ${agent} кончился лимит — задачу переделает коллега` }),
@@ -596,6 +600,7 @@ export const ru: Strings = {
     stopped: 'остановлено',
     noTurn: 'этот ход уже нельзя остановить отдельно',
     stopUnconfirmed: 'CLI не подтвердил остановку',
+    stopShared: 'Codex не подтвердил остановку. Тем же Codex пользуется другая работа: принудительно завершить его можно только после неё.',
     exited: (cli, code) => `${cli} завершился с кодом ${code}`,
     notOpenCode: 'по справке это не OpenCode',
     noCommands: (cli) => `${cli} не прислал список команд`,
