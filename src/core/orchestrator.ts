@@ -318,6 +318,7 @@ export class Orchestrator {
       // Background tasks went with their process; how they ended is no longer known (P01S14).
       for (const t of m.background ?? []) if (t.status === 'running') t.status = 'unknown';
       delete m.turnEnded;
+      stopOver(m);
     }
     this.conversation = conv;
     // Nothing runs in a chat just loaded: what was sent ahead and never read (a reload, a crash) goes back to the input.
@@ -337,6 +338,7 @@ export class Orchestrator {
     for (const m of this.conversation.messages) {
       if (m.status !== 'streaming' && m.status !== 'routing') continue;
       if (closing) m.interrupted = true;
+      else if (m.status === 'streaming') m.stopping ??= Date.now();
       // Stopped on its own a moment ago: this stops what would be read after it too.
       this.dropped.delete(m);
     }
@@ -361,10 +363,11 @@ export class Orchestrator {
     const conv = this.conversation;
     for (const m of conv.messages.filter((x) => only.includes(x.id) && x.status === 'streaming')) {
       this.dropped.add(m);
+      m.stopping ??= Date.now();
       this.inboxes.delete(m.id);
       const mine = (conv.followups ?? []).filter((f) => f.work === m.id && !f.back && !f.unconfirmed);
-      for (const f of mine) if (f.steering) this.recalled.add(f);
-      this.takeBackFrom(conv, m.agent!, mine.filter((f) => !f.steering));
+      for (const f of mine) if (f.sent) this.recalled.add(f);
+      this.takeBackFrom(conv, m.agent!, mine.filter((f) => !f.sent));
       for (const [ac, id] of this.controllers) if (id === m.id) ac.abort();
     }
     this.deps.onChange();
@@ -401,6 +404,11 @@ export class Orchestrator {
   halt(): void {
     if (this.running) this.halting = true;
     this.stop();
+  }
+
+  /** Stop was pressed for everything and only waits for that to end (P01S25C03): nothing started since could be stopped. */
+  get stopping(): boolean {
+    return this.halting && this.running && [...this.controllers.keys()].every((ac) => ac.signal.aborted);
   }
 
   // ---------- Entry points ----------
@@ -597,6 +605,7 @@ export class Orchestrator {
       // Stopped, or another chat was opened meanwhile (which stops this one's work): it runs nowhere.
       if (ac.signal.aborted || this.conversation !== conv) {
         msg.status = 'stopped';
+        stopOver(msg);
         msg.endedAt = Date.now();
         return await this.readHung(conv, msg, choose);
       }
@@ -666,6 +675,7 @@ export class Orchestrator {
       this.deps.log.error(`${agent} compaction failed: ${errorText(e)}`);
     } finally {
       this.controllers.delete(ac);
+      stopOver(msg);
       msg.endedAt = Date.now();
       conv.updatedAt = Date.now();
       this.deps.onChange();
@@ -720,6 +730,11 @@ export class Orchestrator {
   hang(id: string, text: string, agent: AgentId, createdAt: number): boolean {
     const work = this.currentWork(agent);
     if (!work) return false;
+    // Sent after Stop: read once that run is gone, as after stopping this member alone (P01S25).
+    if (work.stopping) {
+      this.dropped.add(work);
+      this.inboxes.delete(work.id);
+    }
     const list = (this.conversation.followups ??= []);
     // In the order sent, also after the router took its time placing an earlier one.
     const at = list.findIndex((f) => f.createdAt > createdAt);
@@ -729,13 +744,13 @@ export class Orchestrator {
   }
 
   /**
-   * Takes back a message sent ahead before it is read (D7 b), every copy of it. False when none is left, or while a
-   * copy is being written into a turn (P01S04C03): the CLI may be reading it.
+   * Takes back a message sent ahead before it is read (D7 b), every copy of it. False when none is left, or once a
+   * copy was written into a turn (P01S04C03): the CLI may be reading it.
    */
   retract(id: string): boolean {
     const conv = this.conversation;
     const mine = (conv.followups ?? []).filter((f) => f.id === id && !f.back);
-    if (mine.some((f) => f.steering)) return false;
+    if (mine.some((f) => f.sent)) return false;
     this.giveBack(conv, mine);
     return mine.length > 0;
   }
@@ -765,10 +780,18 @@ export class Orchestrator {
       conv.followups = conv.followups.filter((g) => g !== f);
       tidy(conv);
     };
-    const how = await write(ceoTask(f.text, false) + prompts().steerNote, take);
+    // Until then it waits in the adapter, where it can still be taken back (P01S25C03).
+    const claim = () => {
+      if (!conv.followups?.includes(f)) return false;
+      f.sent = true;
+      this.deps.onChange();
+      return true;
+    };
+    const how = await write(ceoTask(f.text, false) + prompts().steerNote, take, claim);
     if (how === 'adopted' || how === 'late') take(how === 'late');
     else if (conv.followups?.includes(f)) {
       delete f.steering;
+      delete f.sent;
       if (how === 'unconfirmed') f.unconfirmed = true;
       else if (this.recalled.has(f)) this.takeBackFrom(conv, agent, [f]);
     }
@@ -1637,6 +1660,7 @@ export class Orchestrator {
       }
       this.controllers.delete(ac);
       delete msg.reconnectNotice;
+      stopOver(msg);
       this.questions.close(msg);
       this.inboxes.delete(msg.id);
       for (const p of msg.parts) if (p.type === 'tool' && p.status === 'running') p.status = toolEnd(msg.status);
@@ -1723,16 +1747,17 @@ export class Orchestrator {
     // Copies for other busy members now reply to this message too.
     for (const g of this.conversation.followups ?? []) if (g.id === f.id) g.posted = user.id;
     this.mentionNotices(parseMentions(f.text).agents.filter((a) => a !== reader), user.id);
+    for (const note of f.notes ?? []) this.notice(note, user.id);
     return user;
   }
 
   /**
    * A member who ran out of quota can't read its pending copies: the message goes back to the input whole
-   * (D7 b). Not one with a copy being written into another member's turn (P01S04C03), which can't be taken back: it
+   * (D7 b). Not one with a copy written into another member's turn (P01S04C03), which can't be taken back: it
    * stays in the chat for the others, and this member is named under it as sitting it out.
    */
   private unreadable(conv: Conversation, agent: AgentId, list: Followup[]): void {
-    const writing = new Set((conv.followups ?? []).filter((f) => f.steering || f.unconfirmed).map((f) => f.id));
+    const writing = new Set((conv.followups ?? []).filter((f) => f.sent || f.unconfirmed).map((f) => f.id));
     for (const f of list.filter((g) => writing.has(g.id))) this.notice(t().notices.sittingOut(agentName(agent)), this.post(f, agent).id);
     this.giveBack(conv, list.filter((g) => !writing.has(g.id)));
   }
@@ -1749,15 +1774,22 @@ export class Orchestrator {
 
   /**
    * Copies a run stopped on its own didn't read (P01S25 D4). For that member alone, the message goes back to the input.
-   * Also for others, or in the chat already, it stays theirs, so nobody gets it twice, and this member is named under it.
+   * Also for others, or in the chat already, it stays theirs, so nobody gets it twice, and this member is named under
+   * it. Not in the chat before someone has read it: taken back after all, it would still be shown to everyone there.
    */
   private takeBackFrom(conv: Conversation, agent: AgentId, list: Followup[]): void {
     if (!list.length) return;
     const others = conv.followups!.filter((f) => !list.includes(f));
     conv.followups = others;
-    const shared = list.filter((f) => f.posted || others.some((g) => g.id === f.id));
-    for (const f of shared) this.notice(t().notices.guideMissed(agentName(agent)), this.post(f, agent).id);
-    this.giveBack(conv, list.filter((f) => !shared.includes(f)));
+    const note = t().notices.guideMissed(agentName(agent));
+    const alone: Followup[] = [];
+    for (const f of list) {
+      const copies = others.filter((g) => g.id === f.id);
+      if (f.posted) this.notice(note, f.posted);
+      else if (copies.length) for (const g of copies) (g.notes ??= []).push(note);
+      else alone.push(f);
+    }
+    this.giveBack(conv, alone);
     tidy(conv);
   }
 
@@ -1859,6 +1891,9 @@ export class Orchestrator {
     switch (ev.kind) {
       case 'reconnecting':
         msg.reconnectNotice = ev.message;
+        break;
+      case 'stopping':
+        msg.stopNotice = ev.message;
         break;
       case 'text': {
         const last = msg.parts[msg.parts.length - 1];
@@ -2150,6 +2185,12 @@ function takeFollowups(conv: Conversation, work: string): Followup[] {
     tidy(conv);
   }
   return mine;
+}
+
+/** The run has ended: nothing waits for it to stop any more (P01S25C03). */
+function stopOver(msg: ChatMessage): void {
+  delete msg.stopping;
+  delete msg.stopNotice;
 }
 
 /** A plan whose lead was stopped while reading what was sent ahead (P01S04 D6): none of its tasks starts. */

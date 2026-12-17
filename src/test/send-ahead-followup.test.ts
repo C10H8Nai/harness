@@ -581,7 +581,7 @@ test('steer: missed this turn, it is read once right after it, before the queue;
   await send(a, '@gemini X');
   await send(a, '@claude skip the fixtures folder', true);
   const [f] = a.orch.conversation.followups!;
-  assert.equal(f.steering, true, 'read after this step');
+  assert.deepEqual([f.steering, f.sent], [true, true], 'read after this step');
   await a.run({ type: 'retract', id: f.id });
   assert.deepEqual(hanging(a), [['@claude skip the fixtures folder', 'claude']], 'the CLI may be reading it: it stays');
   assert.deepEqual(a.orch.returned, []);
@@ -594,6 +594,23 @@ test('steer: missed this turn, it is read once right after it, before the queue;
   assert.equal(read.sessionId, work.answeredIn, 'its own session, resumed');
   assert.ok(!a.orch.conversation.messages.some((m) => m.steered), 'not marked as taken in');
   assert.deepEqual(t.overlaps, []);
+});
+
+test('steer: waiting in the adapter for its turn to be written, it can still be taken back and is never read (P01S25C03)', async () => {
+  const t = team({ steer: { claude: 'waiting' } });
+  const a = t.chat();
+  const release = t.hold('claude');
+  void send(a, '@claude sort the test data');
+  await until(() => t.worked().includes('claude'), 'Claude at work');
+  await send(a, '@claude skip the fixtures folder', true);
+  const [f] = a.orch.conversation.followups!;
+  assert.deepEqual([f.steering, f.sent], [true, undefined]);
+  await a.run({ type: 'retract', id: f.id });
+  assert.deepEqual(a.orch.returned, [{ id: f.id, text: '@claude skip the fixtures folder' }]);
+  release();
+  await until(() => !a.orch.running, 'done');
+  assert.deepEqual(t.worked(), ['claude']);
+  assert.equal(a.orch.returned.length, 1);
 });
 
 test('steer: sent to everyone, busy Claude takes its copy mid-turn, busy Gemini reads its own after its turn', async () => {
@@ -670,17 +687,17 @@ test('guide fix: a steer stays after intervening side answers and each run conti
 
 test('pending rows: one entry per message until its last reader, with a shared lock and delivery warning', () => {
   const first: Followup = { id: '1', text: 'look here', createdAt: 1, agent: 'gemini', work: 'g' };
-  const writing: Followup = { ...first, agent: 'claude', work: 'c', steering: true };
+  const writing: Followup = { ...first, agent: 'claude', work: 'c', steering: true, sent: true };
   const unknown: Followup = { ...first, agent: 'codex', work: 'x', unconfirmed: true };
   const next: Followup = { ...first, id: '2', createdAt: 2 };
   const rows = pendingRows([first, writing, unknown, next, { ...first, id: '3', back: true }], []);
   assert.deepEqual(rows.map((row) => row.id), ['1', '2']);
-  assert.deepEqual(rows[0], { kind: 'guide', id: '1', text: first.text, copies: [first, writing, unknown], locked: true, unconfirmed: true });
+  assert.deepEqual(rows[0], { kind: 'guide', id: '1', text: first.text, copies: [first, writing, unknown], sentTo: ['claude'], unconfirmed: true });
 
   // The first reader has put the text in the chat. Others still need their own pending status.
   const remaining = [{ ...first, posted: 'user' }, { ...unknown, posted: 'user' }];
   assert.deepEqual(pendingRows(remaining, []), [
-    { kind: 'guide', id: '1', text: first.text, copies: remaining, locked: false, unconfirmed: true },
+    { kind: 'guide', id: '1', text: first.text, copies: remaining, sentTo: [], unconfirmed: true },
   ]);
   assert.deepEqual(pendingRows([{ ...first, back: true }], []), []);
 });
@@ -690,8 +707,8 @@ test('pending rows: routing and guides precede the queue, preserving order, iden
   const guide: Followup = { id: 'b', text: 'check', createdAt: 2, agent: 'codex', steering: true };
   const queue = [{ id: 'c', text: 'wait', recipients: ['claude' as const] }, { id: 'd', text: 'wait' }, { id: 'e', text: 'review', handoff: true }];
   assert.deepEqual(pendingRows([routing, guide], queue), [
-    { kind: 'guide', id: 'a', text: 'check', copies: [routing], locked: false, unconfirmed: false },
-    { kind: 'guide', id: 'b', text: 'check', copies: [guide], locked: true, unconfirmed: false },
+    { kind: 'guide', id: 'a', text: 'check', copies: [routing], sentTo: [], unconfirmed: false },
+    { kind: 'guide', id: 'b', text: 'check', copies: [guide], sentTo: [], unconfirmed: false },
     { ...queue[0], kind: 'queue' }, { ...queue[1], kind: 'queue' }, { ...queue[2], kind: 'handoff' },
   ]);
   assert.deepEqual(pendingRows(undefined, queue).map((row) => row.id), ['c', 'd', 'e']);

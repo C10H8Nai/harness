@@ -123,7 +123,8 @@ export function messageRows(messages: readonly ChatMessage[]) {
   });
 }
 
-type PendingGuide = { kind: 'guide'; id: string; text: string; copies: Followup[]; locked: boolean; unconfirmed: boolean };
+/** `sentTo`: who may be reading it already, so it can't be taken back (P01S25C03). */
+type PendingGuide = { kind: 'guide'; id: string; text: string; copies: Followup[]; sentTo: AgentId[]; unconfirmed: boolean };
 export type PendingRow = PendingGuide | (QueuedView & { kind: 'queue' | 'handoff' });
 
 /** The host keeps only unread copies, even when the first reader already put the message in the chat. */
@@ -133,11 +134,11 @@ export function pendingRows(followups: Followup[] | undefined, queue: QueuedView
     if (f.back) continue;
     let row = guides.get(f.id);
     if (!row) {
-      row = { kind: 'guide', id: f.id, text: f.text, copies: [], locked: false, unconfirmed: false };
+      row = { kind: 'guide', id: f.id, text: f.text, copies: [], sentTo: [], unconfirmed: false };
       guides.set(f.id, row);
     }
     row.copies.push(f);
-    row.locked ||= !!f.steering;
+    if (f.sent && f.agent) row.sentTo.push(f.agent);
     row.unconfirmed ||= !!f.unconfirmed;
   }
   const rows: PendingRow[] = [...guides.values()];

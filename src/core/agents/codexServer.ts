@@ -91,16 +91,20 @@ export class CodexServer {
   /**
    * A run's stop went unconfirmed. Its turn may still be working, and only ending the server ends it for sure, so
    * that waits until no other run needs the server; the run keeps waiting till then, so nothing shows it stopped early.
+   * True when it has to wait.
    */
-  stopUnconfirmed(): void {
+  stopUnconfirmed(): boolean {
     this.unconfirmed++;
-    this.endIfOnlyUnconfirmed();
+    if (this.endIfOnlyUnconfirmed()) return false;
+    this.log.info('codex app-server: a stop went unconfirmed; the server ends once no other run needs it');
+    return true;
   }
 
-  private endIfOnlyUnconfirmed(): void {
-    if (this.users === 0 || this.users > this.unconfirmed) return;
+  private endIfOnlyUnconfirmed(): boolean {
+    if (this.users === 0 || this.users > this.unconfirmed) return false;
     this.log.info('codex app-server: a stop went unconfirmed and no other run needs the server; ending it');
     this.shutdown(0);
+    return true;
   }
 
   /** Ends the server and whatever it still runs, whoever uses it (the extension is going away). */
@@ -279,6 +283,7 @@ const STEER_REFUSED = /^(?:no active turn to steer\b|expected active turn id\b|c
 interface Steer {
   text: string;
   taken?: (late: boolean) => void;
+  claim?: () => boolean;
   resolve: (result: SteerResult) => void;
 }
 
@@ -297,9 +302,9 @@ class CodexInbox {
     private readonly signal: AbortSignal,
     private readonly emit: (e: AgentEvent) => void,
   ) {
-    box.write = (text, taken) => new Promise<SteerResult>((resolve) => {
+    box.write = (text, taken, claim) => new Promise<SteerResult>((resolve) => {
       if (this.closed || signal.aborted) return resolve('missed');
-      this.queue.push({ text, taken, resolve });
+      this.queue.push({ text, taken, claim, resolve });
       this.pump();
     });
   }
@@ -313,6 +318,10 @@ class CodexInbox {
     if (!this.active || this.current || this.closed || this.signal.aborted) return;
     const next = this.queue.shift();
     if (!next) return;
+    if (next.claim?.() === false) {
+      next.resolve('missed');
+      return this.pump();
+    }
     const { threadId, turnId } = this.active;
     const clientId = randomUUID();
     this.current = { ...next, clientId };
@@ -430,7 +439,7 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
     setTimeout(() => {
       if (turn.over || unconfirmed) return;
       unconfirmed = true;
-      server.stopUnconfirmed();
+      if (server.stopUnconfirmed()) onEvent({ kind: 'stopping', message: t().cli.stopShared });
     }, STOP_GRACE_MS).unref();
   };
   signal.addEventListener('abort', onAbort, { once: true });

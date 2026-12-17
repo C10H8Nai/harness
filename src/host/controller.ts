@@ -1276,6 +1276,7 @@ export class Controller implements vscode.Disposable {
         commands: !!this.adapters[id]?.listCommands,
       })),
       running: session.orch.running,
+      ...(session.orch.stopping && { stopping: true }),
       queue: session.queue.filter((q) => desktop || !q.handoff).map((q) => ({
         id: q.id, text: q.text,
         ...(desktop && q.recipients && { recipients: q.recipients }),

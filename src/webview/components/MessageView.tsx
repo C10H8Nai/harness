@@ -251,7 +251,7 @@ function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props)
         {tail && awaitingBackground && (
           <div className="bg-waiting">{m.turnStopped ? s.turnStopped(backgroundRunning) : s.backgroundRunning(backgroundRunning)}</div>
         )}
-        {tail && !asking && !m.reconnectNotice && waiting && !awaitingBackground && (
+        {tail && !asking && !m.reconnectNotice && !m.stopping && waiting && !awaitingBackground && (
           <div className="thinking">
             {s.thinking}<span className="dots" />
           </div>
@@ -259,7 +259,7 @@ function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props)
         {tail && live && (
           <div className="live-foot">
             <Elapsed since={m.createdAt} />
-            <StopOne m={m} />
+            {m.stopping ? <Stopping m={m} /> : <StopOne m={m} />}
           </div>
         )}
 
@@ -598,6 +598,26 @@ function StopOne({ m }: { m: ChatMessage }) {
       <i className="codicon codicon-debug-stop" />
       {m.kind === 'task' ? s.stopTask : s.stopOne}
     </button>
+  );
+}
+
+/** A stop that takes longer than this says what it waits for. Codex alone in its server is ended after 5 s. */
+const STOP_SLOW_MS = 6000;
+
+/** From Stop until the run has ended (P01S25C03). */
+function Stopping({ m }: { m: ChatMessage }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), Math.max(0, m.stopping! + STOP_SLOW_MS - Date.now()));
+    return () => clearTimeout(timer);
+  }, [m.stopping]);
+  const s = t().message;
+  const why = m.stopNotice ?? (slow && m.agent ? s.stopSlow(agentName(m.agent)) : undefined);
+  return (
+    <span className="stopping" role="status">
+      <i className="codicon codicon-loading codicon-modifier-spin" />
+      <span>{[s.stopping, why].filter(Boolean).join(' ')}</span>
+    </span>
   );
 }
 

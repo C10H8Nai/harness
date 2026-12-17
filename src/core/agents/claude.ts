@@ -336,9 +336,9 @@ class Inbox {
 
   readonly open = (pipe: StdinPipe): void => {
     this.pipe = pipe;
-    this.box.write = (text, taken) =>
+    this.box.write = (text, taken, claim) =>
       new Promise((done) => {
-        if (this.over || !pipe.write(userLine(text))) return done('missed');
+        if (this.over || claim?.() === false || !pipe.write(userLine(text))) return done('missed');
         this.pending.push({ text: text.trim(), done, taken });
       });
     this.box.interrupt = () =>

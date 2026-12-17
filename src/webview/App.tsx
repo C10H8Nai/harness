@@ -306,6 +306,7 @@ export function App() {
             if (choosing && !only) setChoosing(null);
             else askStop(messages);
           }}
+          stopping={state.stopping}
           above={choosing && <StopChoice work={work} who={only && chosen[0]?.agent && agentName(chosen[0].agent)} chat={state.conversation.id} choosing={choosing} onChoosing={setChoosing} />}
         />
       ) : (

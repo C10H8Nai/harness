@@ -55,6 +55,8 @@ interface Props {
   chat: string;
   /** Stop (button or Esc): the view may ask first what to stop (P01S14C02). */
   onStop?: () => void;
+  /** Everything was asked to stop and hasn't ended yet. */
+  stopping?: boolean;
   /** Shown above the input, in the composer's bar. */
   above?: ReactNode;
 }
@@ -129,7 +131,7 @@ function attach(data: DataTransfer): boolean {
   return true;
 }
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ blocked, prefs, onPrefs, agents, running, pending, discussionAutonomy, sendMode, chatMissing, incomingDraft, suggestion, returned, commands, sessions, chat, onStop, above }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ blocked, prefs, onPrefs, agents, running, pending, discussionAutonomy, sendMode, chatMissing, incomingDraft, suggestion, returned, commands, sessions, chat, onStop, stopping, above }, ref) {
   const stop = onStop ?? (() => post({ type: 'stop' }));
   const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
   // The missing-chat note travels with the draft in the view's state (read before the first render, like the draft).
@@ -514,7 +516,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
       e.preventDefault();
       // Alt+Enter: the other mode, for this message only.
       send(e.altKey ? !ahead : ahead);
-    } else if (e.key === 'Escape' && running) {
+    } else if (e.key === 'Escape' && running && !stopping) {
       stop();
     }
   };
@@ -674,8 +676,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
             </kbd>
           )}
           {running && (
-            <button className="icon-button stop" title={c.stopAll} onClick={stop}>
-              <i className="codicon codicon-debug-stop" />
+            <button className="icon-button stop" title={stopping ? t().message.stopping : c.stopAll} disabled={stopping} onClick={stop}>
+              <i className={stopping ? 'codicon codicon-loading codicon-modifier-spin' : 'codicon codicon-debug-stop'} />
             </button>
           )}
           <div className={cx('send-split', sendMenu && 'open')} ref={sendWrap}>
