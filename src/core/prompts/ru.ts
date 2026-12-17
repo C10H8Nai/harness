@@ -279,8 +279,8 @@ export const ru: Prompts = {
     `- ${label} (agent: "${id}"): ${strengths} Модели по tier: ${models}. Лимит подписки израсходован на ${used}%.`,
   pinnedModel: (model) => `${model} для всех tier (закрепил ${ceo()})`,
 
-  readonlyClaude: (commands, browser) =>
-    `\n\n(Режим только чтения: файлы не меняй. Shell-команды запускай по одной, без cd, && и |. Разрешены: ${commands}.` +
+  readonlyClaude: (browser) =>
+    '\n\n(Режим только чтения: файлы не меняй. В shell работают только читающие команды, например git status, git diff, git log, ls, cat и rg. Остальные отклоняются, `git -C` тоже.' +
     (browser ? ' В браузере можно открывать и читать страницы, но не кликать и не вводить текст.' : '') +
     ')',
 

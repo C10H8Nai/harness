@@ -194,7 +194,7 @@ export const en = {
     } as Record<Profile, Labeled>,
     autonomy: {
       readonly: { label: 'Read only', title: 'Agents read the project but change nothing' },
-      auto: { label: 'Edits', title: 'Agents edit files in the project; risky commands go through their auto-check' },
+      auto: { label: 'Edits', title: 'Agents edit files in the project. Claude and Gemini may also write outside it' },
       full: { label: 'Full access', title: 'No sandbox and no confirmations. Only for trusted tasks' },
     } as Record<Autonomy, Labeled>,
     mentionAll: 'All',

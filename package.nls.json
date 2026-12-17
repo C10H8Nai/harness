@@ -48,7 +48,7 @@
   "config.team.maxHandoffs": "How many times in a row agents may hand the turn to each other by @mention (`@codex, check this`) before Harness stops and waits for you. `0`: mentioning an agent does not pass the turn.",
   "config.brainstorm.autonomy": "Permissions for brainstorms, discussion rounds and the moderator's summary. The panel's permission setting applies to other work only. Colleagues answer at the same time, so with editing allowed two of them may change the same file.",
   "config.brainstorm.autonomy.readonly": "Read the project, no changes (default).",
-  "config.brainstorm.autonomy.auto": "May change files in the project; risky commands go through the CLI's own checks.",
+  "config.brainstorm.autonomy.auto": "May change files in the project. Claude and Gemini may also write outside it.",
   "config.brainstorm.autonomy.full": "No sandbox and no confirmations.",
   "config.sendMode": "What Enter does in every chat while its team is busy. The menu beside the send button changes this setting; Alt+Enter uses the other way for one message.",
   "config.sendMode.queue": "Wait at the end of the chat's queue (default).",
