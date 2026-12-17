@@ -271,8 +271,8 @@ export const zhTW: Prompts = {
     `- ${label}（agent: "${id}"）：${strengths}。各難度使用的模型：${models}。訂閱額度已用 ${used}%。`,
   pinnedModel: (model) => `所有難度都用 ${model}（由${ceo('lr')}固定）`,
 
-  readonlyClaude: (commands, browser) =>
-    `\n\n（唯讀模式：不要修改檔案。shell 指令一次只跑一個，不要用 cd、&& 或 |。允許的指令：${commands}。` +
+  readonlyClaude: (browser) =>
+    '\n\n（唯讀模式：不要修改檔案。shell 只能執行唯讀的指令，例如 git status、git diff、git log、ls、cat、rg，其他的會被拒絕，`git -C` 也是。' +
     (browser ? '在瀏覽器裡可以開啟並閱讀頁面，但不能點擊或輸入。' : '') +
     '）',
 

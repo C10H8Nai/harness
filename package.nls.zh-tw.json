@@ -48,7 +48,7 @@
   "config.team.maxHandoffs": "agent 之間可以連續用 @ 提及交棒幾次（例如 `@codex, check this`），超過後 Harness 會停下來等你。`0`：提及 agent 不會交棒。",
   "config.brainstorm.autonomy": "腦力激盪、討論回合與主持人彙整時的權限。面板上的權限設定只管其他工作。同事們是同時作答的，允許修改時，兩個人可能改到同一個檔案。",
   "config.brainstorm.autonomy.readonly": "只讀專案，不做任何修改（預設）。",
-  "config.brainstorm.autonomy.auto": "可修改專案內的檔案；有風險的指令會先經過 CLI 自己的檢查。",
+  "config.brainstorm.autonomy.auto": "可修改專案內的檔案。Claude 與 Gemini 不保證擋下專案外的寫入。",
   "config.brainstorm.autonomy.full": "沒有沙箱、不需確認。",
   "config.sendMode": "團隊忙碌時，所有對話按 Enter 的送出方式。送出鍵旁的選單改的就是這項設定。Alt+Enter 用另一種方式，只作用在那一則。",
   "config.sendMode.queue": "排進序列：排到該對話的隊尾（預設）。",

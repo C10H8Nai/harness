@@ -287,9 +287,9 @@ export const en = {
     `- ${label} (agent: "${id}"): ${strengths} Models by tier: ${models}. Subscription limit used: ${used}%.`,
   pinnedModel: (model: string) => `${model} for every tier (pinned by ${ceo()})`,
 
-  /** Appended to Claude's prompt in read-only mode: its allowlist only matches plain commands. */
-  readonlyClaude: (commands: string, browser: boolean) =>
-    `\n\n(Read-only mode: don't change files. Run shell commands one at a time, without cd, && or |. Allowed: ${commands}.` +
+  /** Appended to Claude's prompt in read-only mode, so it doesn't spend calls on commands that will be denied. */
+  readonlyClaude: (browser: boolean) =>
+    "\n\n(Read-only mode: don't change files. The shell only runs commands that just read, such as git status, git diff, git log, ls, cat and rg. Anything else is denied, `git -C` too." +
     (browser ? ' In the browser you may open and read pages, but not click or type.' : '') +
     ')',
 

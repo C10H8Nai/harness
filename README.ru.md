@@ -66,13 +66,18 @@ code --install-extension harness.vsix
 
 | | Claude Code | Codex | Antigravity |
 |---|---|---|---|
-| Только чтение | `dontAsk` + allowlist (Read/Grep/Glob, git status/diff/log, ls, find…) | `sandbox_mode=read-only` + `approval_policy=never` | `--mode plan` (shell запрещён) |
+| Только чтение | `dontAsk` + инструменты чтения; в shell — только команды, которые Claude Code считает читающими | `sandbox_mode=read-only` + `approval_policy=never` | запрещающие правила для записи, shell и MCP |
 | Правки | `--permission-mode auto` | `workspace-write` + сеть | `--dangerously-skip-permissions --sandbox` |
 | Полный доступ | `bypassPermissions` | `danger-full-access` | `--dangerously-skip-permissions` |
 
 У Codex в режиме «только чтение» запросы на выход из песочницы отключены. Иначе при `approvals_reviewer = "auto_review"` в `~/.codex/config.toml` такой запрос одобряется автоматически, и команда пишет файлы.
 
-Брейншторм, раунды обсуждения, ревью и составление плана всегда работают в режиме «только чтение». Задачи плана выполняются с выбранным уровнем доступа.
+**«Правки» — песочница не для каждого агента.** Проверено в Windows в декабре 2026 года с Claude Code 2.1.345, Codex 0.177.3 и agy 1.5.32: каждого агента просили записать файл рядом с проектом.
+
+- Codex отказал. При этом он может писать в системную временную папку.
+- Claude и Antigravity записали. Claude решает в каждом случае отдельно и учитывает, о чём вы попросили; `--sandbox` у Antigravity не остановил ни файловый инструмент, ни shell.
+
+Ревью и составление плана всегда работают в режиме «только чтение». Брейншторм, раунды обсуждения и сводка модератора следуют настройке `harness.brainstorm.autonomy`, по умолчанию «только чтение». Задачи плана выполняются с выбранным уровнем доступа.
 
 В ограниченном режиме VS Code (Restricted Mode) чат открывается, но агенты не запускаются, пока папке не доверяют.
 

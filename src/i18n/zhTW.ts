@@ -199,7 +199,7 @@ export const zhTW: Strings = {
     },
     autonomy: {
       readonly: { label: '唯讀', title: 'agent 只讀專案，不做任何修改' },
-      auto: { label: '可編輯', title: 'agent 可修改專案內的檔案；有風險的指令會先經過它們的自動檢查' },
+      auto: { label: '可編輯', title: 'agent 可修改專案內的檔案。Claude 與 Gemini 不保證擋下專案外的寫入' },
       full: { label: '完全存取', title: '沒有沙箱、不需確認。只用在信得過的任務' },
     },
     mentionAll: '全部',

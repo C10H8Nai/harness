@@ -9,17 +9,11 @@ import { ClaudeQuestions } from './claudeQuestions';
 import { fastshLabel, type ToolLabel } from './commandLabel';
 import { localTime } from '../quota';
 
-const READONLY_COMMANDS = ['git status', 'git diff', 'git log', 'git show', 'git branch', 'ls', 'find', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'tree', 'pwd'];
 // Opening and reading pages only: clicks, typing and page scripts would act in the user's signed-in Chrome.
 const READONLY_BROWSER = ['tabs_context_mcp', 'tabs_create_mcp', 'navigate', 'get_page_text', 'read_page', 'find', 'read_console_messages', 'read_network_requests'];
-const READONLY_TOOLS = [
-  'Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch',
-  ...READONLY_COMMANDS.map((c) => `Bash(${c}:*)`),
-  ...READONLY_BROWSER.map((t) => `mcp__claude-in-chrome__${t}`),
-];
-
-// Allow rules match a whole command line, so `cd x && git diff` is denied even though `git diff` alone is allowed.
-const readonlyHint = (browser: boolean) => prompts().readonlyClaude(READONLY_COMMANDS.join(', '), browser);
+// No rules for the shell: `dontAsk` already runs the commands Claude Code knows to only read, options and pipes checked.
+// A rule like `Bash(git diff:*)` looks at the start of a command alone, so it also let `git diff --output=f` write a file.
+const READONLY_TOOLS = ['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch', ...READONLY_BROWSER.map((t) => `mcp__claude-in-chrome__${t}`)];
 
 /** Drives the official `claude` binary in print mode with stream-json output. */
 export class ClaudeAdapter implements AgentAdapter {
@@ -80,7 +74,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const prompt = req.native
       ? `/${req.native.name}${req.native.args ? ' ' + req.native.args : ''}`
       : req.autonomy === 'readonly' && !req.noTools
-        ? req.prompt + readonlyHint(chrome)
+        ? req.prompt + prompts().readonlyClaude(chrome)
         : req.prompt;
     const questions = req.askUser && this.unsupportedQuestions !== path && req.inbox && acceptsQuestions(req)
       ? new ClaudeQuestions(req.askUser, req.memberTool) : undefined;

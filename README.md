@@ -66,13 +66,18 @@ The bot works while VS Code is open: the extension long-polls Telegram, so no pu
 
 | | Claude Code | Codex | Antigravity |
 |---|---|---|---|
-| Read only | `dontAsk` + allowlist (Read/Grep/Glob, git status/diff/log, ls, find…) | `sandbox_mode=read-only` + `approval_policy=never` | `--mode plan` (no shell) |
+| Read only | `dontAsk` + reading tools; in the shell only commands Claude Code knows to just read | `sandbox_mode=read-only` + `approval_policy=never` | deny rules for writes, the shell and MCP |
 | Edits | `--permission-mode auto` | `workspace-write` + network | `--dangerously-skip-permissions --sandbox` |
 | Full access | `bypassPermissions` | `danger-full-access` | `--dangerously-skip-permissions` |
 
 In read-only mode, Codex's requests to leave the sandbox are disabled. Otherwise, with `approvals_reviewer = "auto_review"` in `~/.codex/config.toml`, such a request is approved automatically and the command writes files.
 
-Brainstorms, discussion rounds, reviews and planning always run read-only. Plan tasks run with the selected access level.
+**Edits is not a sandbox for every agent.** Checked on Windows in December 2026 with Claude Code 2.1.345, Codex 0.177.3 and agy 1.5.32, by asking each agent to write next to the project:
+
+- Codex refused. It can also write to the system's temporary folder.
+- Claude and Antigravity wrote there. Claude decides case by case and takes what you asked for into account; Antigravity's `--sandbox` did not stop its file tool or its shell.
+
+Reviews and planning always run read-only. Brainstorms, discussion rounds and the moderator's summary follow `harness.brainstorm.autonomy`, read-only by default. Plan tasks run with the selected access level.
 
 In VS Code's Restricted Mode the chat opens, but agents don't run until the folder is trusted.
 
