@@ -5,6 +5,7 @@ import { quotaError } from '../quota';
 import type { AgentEvent, AskUser, RunOutcome, Usage } from '../types';
 import { AcpConnection, AcpError } from './connection';
 import { AcpForms } from './forms';
+import type { Steer, Steered } from './inbox';
 import type { PermissionPolicy } from './permission';
 
 /** After a stop, how long the CLI gets to answer the cancelled prompt before its process tree is ended. */
@@ -35,8 +36,8 @@ export interface AcpTurnSpec {
    */
   turnUsage: boolean;
   log: Logger;
-  /** The turn can take more prompts from now on (P01S04C05); `send` is false once the turn is over. */
-  onReady?: (send: (text: string) => boolean) => void;
+  /** Called with `steer` whenever the turn can take more prompts from then on, without it once it can't (P01S04C05). */
+  onSteerable?: (steer?: Steer) => void;
 }
 
 export interface ConfigOption {
@@ -62,6 +63,7 @@ export async function runAcpTurn(spec: AcpTurnSpec, onEvent: (e: AgentEvent) => 
   let prompting = false;
   let killTimer: NodeJS.Timeout | undefined;
   const onAbort = () => {
+    spec.onSteerable?.();
     // A prompt in flight is cancelled the protocol's way, which ends its tools; otherwise there is nothing to wait for.
     s.closeForms();
     if (prompting && s.sessionId) conn.notify('session/cancel', { sessionId: s.sessionId });
@@ -102,31 +104,26 @@ export async function runAcpTurn(spec: AcpTurnSpec, onEvent: (e: AgentEvent) => 
     prompting = true;
     await new Promise<void>((done) => {
       let open = 0;
-      let over = false;
-      const send = (text: string): boolean => {
-        // A CLI that is gone rejects the prompt at once, which still ends the turn below.
-        if (over) return false;
+      const send = (text: string, settled?: (how: Steered) => void) => {
+        const prompt = s.sent(settled);
         open++;
-        conn
-          .request('session/prompt', { sessionId: s.sessionId, prompt: [{ type: 'text', text }] })
-          .then(
-            (reply) => s.replies.push(reply ?? {}),
-            (e) => (s.failure ??= e),
-          )
-          .finally(() => {
-            // Steering answers the earlier prompt with end_turn while the turn goes on (D6): only the last reply ends it.
-            if (--open === 0) {
-              over = true;
-              done();
-            }
-          });
-        return true;
+        const answered = (reply: any, error?: AcpError) => {
+          s.answered(prompt, reply, error, --open > 0);
+          // Steering answers the earlier prompt with end_turn while the turn goes on (D6): only the last reply ends it.
+          if (open) return;
+          spec.onSteerable?.();
+          done();
+        };
+        // A CLI that is gone rejects the prompt at once, which still ends the turn.
+        conn.call('session/prompt', { sessionId: s.sessionId, prompt: [{ type: 'text', text }] }, answered, (e) => answered(undefined, e));
       };
+      // Not yet: a prompt sent before the model began is read together with the first one, or not, and nothing tells
+      // which. While a form waits for its answer, agy refuses more prompts (1.5.32, seen live).
+      s.steerable = (on) => spec.onSteerable?.(on && open && !signal.aborted ? send : undefined);
       send(spec.prompt);
       // The session ID first, as before: whoever listens keeps it before anything else of the turn.
       s.begin();
       if (model) onEvent({ kind: 'model', model });
-      spec.onReady?.(send);
     });
     prompting = false;
     return s.outcome(signal.aborted);
@@ -147,11 +144,26 @@ function mayBeQuota(text: string): boolean {
   return QUOTA_NOTICE.startsWith(s) || s.startsWith(QUOTA_NOTICE);
 }
 
+/** A prompt of the turn. `settled` hears what became of one sent while the CLI worked; `read`: the CLI took it in. */
+interface Prompt {
+  settled?: (how: Steered) => void;
+  read?: boolean;
+}
+
 /** The turn's events and result, fed by the connection's requests and notifications. */
 class TurnState {
   sessionId?: string;
-  replies: any[] = [];
   failure?: unknown;
+  steerable: (on: boolean) => void = () => {};
+  private replies: any[] = [];
+  /** The prompts in the order sent, without those the CLI refused. */
+  private readonly prompts: Prompt[] = [];
+  private begun = false;
+  /**
+   * No model call is in progress: `usage_update` ended one and nothing came since. A call in progress when the CLI took
+   * a prompt in still talks to its end without knowing it (agy 1.5.32, seen live), so the run is cut only after it.
+   */
+  private callOver = false;
   private fresh = false;
   private text = '';
   /** Whether the agent itself said anything: Harness's own notices don't make an answer. */
@@ -182,6 +194,63 @@ class TurnState {
     this.emit({ kind: 'session', id: this.sessionId! });
   }
 
+  sent(settled?: (how: Steered) => void): Prompt {
+    const prompt: Prompt = { settled };
+    this.prompts.push(prompt);
+    return prompt;
+  }
+
+  /** A prompt has its reply. `more`: others are still open, so the turn goes on. */
+  answered(prompt: Prompt, reply: any, error: AcpError | undefined, more: boolean): void {
+    const at = this.prompts.indexOf(prompt);
+    if (error && more && prompt.settled && !prompt.read && error.code !== -32000) {
+      // Refused, not read: the work it was meant for goes on as if it had not been sent.
+      this.spec.log.info(`${this.spec.cli}: prompt refused mid-turn (${truncate(error.message, 120)})`);
+      this.prompts.splice(at, 1);
+      return prompt.settled('missed');
+    }
+    // The last prompt decides how the turn ended.
+    this.failure = error;
+    if (error) return;
+    this.replies.push(reply ?? {});
+    // After a stop the next one may be in the conversation without having been acted on.
+    if (reply?.stopReason === 'cancelled') return;
+    for (const p of this.prompts.slice(0, at + 2)) {
+      if (!p.read) p.settled?.('confirmed');
+      p.read = true;
+    }
+    // While a tool runs, the next call begins with the prompt too.
+    if (this.callOver || [...this.tools.values()].includes(false)) this.cut();
+  }
+
+  /** What the run writes from here on follows the prompts it has taken in. */
+  private cut(): void {
+    for (const p of this.prompts) if (p.read) this.settle(p, 'adopted');
+  }
+
+  /** The model says or thinks something. */
+  private speaks(): void {
+    if (this.callOver) this.cut();
+    this.callOver = false;
+  }
+
+  /** The model has begun to work on the prompt, which a quota notice is not: the turn can take more. */
+  private begins(): void {
+    if (this.begun) return;
+    this.begun = true;
+    this.offer();
+  }
+
+  private offer(): void {
+    this.steerable(this.begun && !this.forms?.waiting);
+  }
+
+  private settle(prompt: Prompt, how: Steered): void {
+    const { settled } = prompt;
+    delete prompt.settled;
+    settled?.(how);
+  }
+
   forms?: AcpForms;
 
   closeForms(): void {
@@ -195,7 +264,9 @@ class TurnState {
         throw new AcpError(method, -32602, 'No matching live form request.');
       }
       try {
-        return this.forms.open(id, params);
+        const answer = this.forms.open(id, params);
+        this.offer();
+        return answer;
       } catch (e) {
         this.notice(t().question.geminiForm);
         throw e;
@@ -220,16 +291,20 @@ class TurnState {
     const u = params.update ?? {};
     switch (u.sessionUpdate) {
       case 'agent_message_chunk':
+        this.speaks();
         if (u.content?.type === 'text' && typeof u.content.text === 'string') this.addText(u.content.text, u.messageId);
         return;
       case 'tool_call':
       case 'tool_call_update':
         return this.tool(u);
       case 'usage_update':
+        this.callOver = true;
         if (typeof u.used === 'number' && typeof u.size === 'number') this.window = { used: u.used, size: u.size };
         return;
-      // Not shown, as in print mode: thoughts, the echo of our prompt, commands, modes, config, plans, titles.
       case 'agent_thought_chunk':
+        this.speaks();
+        return this.begins();
+      // Not shown, as in print mode: thoughts, the echo of our prompt, commands, modes, config, plans, titles.
       case 'user_message_chunk':
       case 'available_commands_update':
       case 'current_mode_update':
@@ -246,6 +321,7 @@ class TurnState {
     const held = this.held?.trimStart();
     const quota = held?.startsWith(QUOTA_NOTICE) && quotaError(held) ? held.slice(1).trim() : undefined;
     if (!quota) this.flush();
+    for (const p of this.prompts) this.settle(p, p.read ? 'adopted' : 'unconfirmed');
     const text = this.text.trim();
     // Once the session is open, a failure is about this turn (a model, a limit), never a reason to drop the session.
     const base = { text, sessionId: this.sessionId ?? this.spec.sessionId, usage: this.usage(), window: this.window, sessionLost: this.sessionId ? false : undefined };
@@ -284,6 +360,7 @@ class TurnState {
     this.said = true;
     if (messageId) this.lastMessage = messageId;
     this.emit({ kind: 'text', delta, newBlock });
+    this.begins();
   }
 
   /** Harness's own line in the answer, as a paragraph of its own. */
@@ -304,10 +381,15 @@ class TurnState {
       this.tools.set(id, false);
       this.toolsSinceText = true;
       this.emit({ kind: 'tool', id, name: String(u.kind ?? 'tool'), detail: this.describe(u) });
+      // The call that asked for this tool is over, and the next one begins with the prompts taken in.
+      this.cut();
+      this.callOver = false;
+      this.begins();
     }
     if ((u.status === 'completed' || u.status === 'failed') && !this.tools.get(id)) {
       this.tools.set(id, true);
       const delivered = this.forms?.end(id, u.status);
+      if (delivered !== undefined) this.offer();
       this.emit({ kind: 'tool_done', id, ok: u.status === 'completed' || !!delivered });
     }
   }

@@ -8,6 +8,7 @@ import { prompts } from '../prompts';
 import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, Autonomy, ContextUsage, LimitWindow, ModelChoice, ModelRequest, RunOutcome, RunRequest, Usage } from '../types';
 import { acceptsQuestions } from '../questions';
 import { type JsonlRun, type Logger, nullLogger, resolveBinary, runJsonl, runText, truncate, tryParseJson } from '../proc';
+import { AcpInbox } from '../acp/inbox';
 import { insideWorkspace, refuseAll } from '../acp/permission';
 import { type ConfigOption, runAcpTurn } from '../acp/run';
 import { shortPath } from './claude';
@@ -83,11 +84,15 @@ export class GeminiAdapter implements AgentAdapter {
   }
 
   async run(req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
-    const path = (await resolveBinary(this.binary())) ?? this.binary();
+    // First of all, so what is sent from here on keeps its order. Print mode reads no more input once it runs: what is
+    // sent meanwhile waits for the end of the turn.
+    const inbox = overAcp(req) && req.inbox ? new AcpInbox(req.inbox, signal) : undefined;
     const images = new SessionImages(req.sessionId, onEvent);
     try {
-      return await (overAcp(req) ? this.runAcp(path, req, images, signal) : this.runPrint(path, req, images.on, signal));
+      const path = (await resolveBinary(this.binary())) ?? this.binary();
+      return await (overAcp(req) ? this.runAcp(path, req, images, inbox, signal) : this.runPrint(path, req, images.on, signal));
     } finally {
+      inbox?.close();
       images.flush();
     }
   }
@@ -144,7 +149,7 @@ export class GeminiAdapter implements AgentAdapter {
    * Full access, and editable once it passes the gate, over `agy acp` (P01S17): one process per turn that resumes
    * the tab's conversation, the same one print mode resumes for reviews and side questions.
    */
-  private async runAcp(path: string, req: RunRequest, images: SessionImages, signal: AbortSignal): Promise<RunOutcome> {
+  private async runAcp(path: string, req: RunRequest, images: SessionImages, inbox: AcpInbox | undefined, signal: AbortSignal): Promise<RunOutcome> {
     const editable = req.autonomy === 'auto';
     const brief = !req.sessionId && req.systemPrompt ? `${req.systemPrompt}\n\n---\n\n` : '';
     const dirs = outermost([...((req.sessionId && this.extraDirs.get(req.sessionId)) || []), ...outsideDirs(req.prompt, req.cwd)]);
@@ -170,6 +175,7 @@ export class GeminiAdapter implements AgentAdapter {
             return ask(questions, send);
           }),
           log: this.log,
+          onSteerable: inbox?.use,
         },
         emit,
         signal,
