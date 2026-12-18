@@ -7,14 +7,15 @@ import { messageRows } from './messageOrder';
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
 import { isBuiltIn, manualMembers } from './roster';
 import { prompts } from './prompts';
-import { standingRules, teammateIds, turnText } from './prompts/assemble';
+import { rosterNotice, rulesVersion, standingRules, teamKey, turnText, type StandingInput } from './prompts/assemble';
+import type { Teammate } from './prompts/en';
 import { runLocalQuestion } from './localQuestions';
 import { MemberQuestions } from './memberQuestions';
 import type { Logger } from './proc';
 import { truncate } from './proc';
 import { exhaustedUntil, quotaError, spentUntil } from './quota';
 import { ROLE_OF_MODE, pickedFor, roleBlocked } from './roles';
-import { finishSuggestion, withoutSuggestions } from './suggestion';
+import { finishSuggestion, PREDICT_TRIGGER, withoutSuggestions } from './suggestion';
 import { type Router, bumpTier, effectiveUsage, heuristicAssessment, quotaPenalty, shiftTier, type RouteContext } from './router';
 import {
   AGENT_IDS,
@@ -135,6 +136,15 @@ interface DispatchOpts {
   /** A CLI command sent as typed, without chat context (P01S16C01). */
   native?: { name: string; args: string };
   answering?: boolean;
+  /**
+   * Nothing known follows this turn, so it asks for a suggested next message (P01S27 D4). Said by the caller: the same
+   * kind of turn can be the last or have more to come (a follow-up during a plan or after a summary).
+   */
+  predict?: boolean;
+  /** The user sent the message to several members: they reply in parallel. */
+  parallel?: boolean;
+  /** Messages the user sent while the member was still on its previous run (P01S04 D6). */
+  followup?: boolean;
 }
 
 /** Kinds of work that change the project: whoever takes over checks what the first agent already did. */
@@ -229,21 +239,19 @@ export class Orchestrator {
     return !!this.deps.adapters[agent]?.memberQuestions;
   }
 
-  /**
-   * The teammates `agent` can ask. The tool's own text only names built-in agents: any member the user added needs the
-   * list, and so does a session that has heard of one who `left`.
-   */
-  private teammates(agent: AgentId, left = false): string {
-    const ids = this.canAskMembers(agent) ? this.deps.available().filter((id) => this.canAskMembers(id)) : [];
-    const others = ids.filter((id) => id !== agent);
-    return left || (others.length && ids.some((id) => !isBuiltIn(id))) ? teammateIds(others.map((id) => ({ id, name: agentName(id) }))) : '';
+  /** The other members in this chat, built-in or added, marked when `agent` can ask them (P01S27 D2 A02). */
+  private team(agent: AgentId): Teammate[] {
+    const ask = this.canAskMembers(agent);
+    return this.deps.available().filter((id) => id !== agent).map((id) => ({ id, name: agentName(id), askable: ask && this.canAskMembers(id) }));
   }
 
-  /** What `agent` has to know in every turn: who it is, how the team works, its tools and who it can ask. */
-  private standing(agent: AgentId): string {
-    return standingRules(agent, this.deps.cwd(), {
-      tools: this.deps.adapters[agent].standing?.tools, members: this.canAskMembers(agent), teammates: this.teammates(agent),
-    });
+  /** What `agent`'s standing rules are made of: who it is, the others, its tools, and the folder if its CLI doesn't say. */
+  private standingInput(agent: AgentId): StandingInput {
+    const adapter = this.deps.adapters[agent];
+    return {
+      self: agentName(agent), user: userName(), team: this.team(agent), cwd: adapter.tellsCwd ? undefined : this.deps.cwd(),
+      tools: adapter.standing?.tools, ruleInTurn: !adapter.standing,
+    };
   }
 
   readonly members = new MemberQuestions({
@@ -479,7 +487,9 @@ export class Orchestrator {
             this.dispatch({
               ...base,
               route: this.deps.router.forAgent(agent, text, ctx, undefined, this.lastTier(agent, userIdx)),
-              task: ceoTask(text, named.length > 1),
+              task: ceoTask(text),
+              parallel: named.length > 1,
+              predict: true,
               kind: 'answer',
               ...(owner && { picked: true }),
             }),
@@ -504,7 +514,7 @@ export class Orchestrator {
         }
         if (placeholder.status === 'stopped') return;
         if (team) await this.teamwork(text, user, this.healthy(this.deps.available()), prefs, { placeholder, route });
-        else await this.relay([await this.dispatch({ ...base, route, task: ceoTask(text, false), kind: 'answer', message: placeholder, failover: { prefs } })], prefs);
+        else await this.relay([await this.dispatch({ ...base, route, task: ceoTask(text), kind: 'answer', predict: true, message: placeholder, failover: { prefs } })], prefs);
       }
     } finally {
       this.settle();
@@ -566,8 +576,9 @@ export class Orchestrator {
           route.reason = t().reasons.side;
           // The owner answering aside is still the owner (P01S08): a retry stays with them.
           const picked = this.ownerOf(mentions, prefs, [agent]) === agent;
-          const task = ceoTask(text, agents.length + copies.length > 1);
-          return this.side(agent, this.dispatch({ route, task, kind: 'answer', replyTo: user.id, contextUntil: userIdx - 1, seenAfter: userIdx, side: true, ...(picked && { picked: true }) }));
+          const task = ceoTask(text);
+          const parallel = agents.length + copies.length > 1;
+          return this.side(agent, this.dispatch({ route, task, kind: 'answer', replyTo: user.id, contextUntil: userIdx - 1, seenAfter: userIdx, side: true, parallel, predict: true, ...(picked && { picked: true }) }));
         }),
       );
     } finally {
@@ -657,10 +668,13 @@ export class Orchestrator {
     const session = conv.sessions[agent]!;
     const ac = this.track(msg.id);
     try {
-      const out = await this.deps.adapters[agent].compact!({ sessionId: session.id, cwd: this.deps.cwd(), model, instructions: instructions || undefined, systemPrompt: this.standing(agent) }, ac.signal);
+      const standing = this.standingInput(agent);
+      const out = await this.deps.adapters[agent].compact!({ sessionId: session.id, cwd: this.deps.cwd(), model, instructions: instructions || undefined, systemPrompt: standingRules(standing) }, ac.signal);
       if (ac.signal.aborted) msg.status = 'stopped';
       else if (out.ok) {
         msg.status = 'done';
+        // A compacted session goes on with the standing rules it was given: no need to tell it them again (P01S27 D3).
+        Object.assign(session, { rules: rulesVersion(standing), teammates: teamKey(standing.team) });
         // The member card shows the size the CLI reports after compacting, against the window it already knew (P01S12).
         if (out.after !== undefined) session.context = { used: out.after, ...(session.context?.limit && { limit: session.context.limit }) };
         const c = t().commands;
@@ -689,7 +703,8 @@ export class Orchestrator {
     const unread = this.unread(conv, msg, msg.status === 'stopped');
     if (!unread.length) return;
     const line = msg.command!;
-    await this.readFollowups({ route: choose(), task: line, kind: 'answer', contextUntil: -1, seenAfter: -1 }, msg, unread);
+    // Nothing follows a command: whoever reads them answers the user (P01S27 D4).
+    await this.readFollowups({ route: choose(), task: line, kind: 'answer', contextUntil: -1, seenAfter: -1, predict: true }, msg, unread);
   }
 
   /** A run is over, however it ended: an answer, a compaction or a command that never started. */
@@ -800,7 +815,8 @@ export class Orchestrator {
       this.deps.onChange();
       return true;
     };
-    const how = await write(ceoTask(f.text, false) + prompts().steerNote, take, claim);
+    // What Harness says about it comes first, the user's words last (P01S27 D1).
+    const how = await write(`${prompts().steerNote.trim()}\n${ceoTask(f.text)}`, take, claim);
     if (how === 'adopted' || how === 'late') take(how === 'late');
     else if (conv.followups?.includes(f)) {
       delete f.steering;
@@ -857,6 +873,7 @@ export class Orchestrator {
       const msg = await this.dispatch({
         route,
         kind: 'review',
+        predict: true,
         replyTo: target.id,
         contextUntil: last,
         seenAfter: last,
@@ -888,6 +905,7 @@ export class Orchestrator {
       const msg = await this.dispatch({
         route,
         kind: 'fix',
+        predict: true,
         replyTo: review.id,
         contextUntil: last,
         seenAfter: last,
@@ -985,6 +1003,7 @@ export class Orchestrator {
       const run = this.dispatch({
         route,
         kind: target.kind ?? 'answer',
+        predict: true,
         replyTo: target.replyTo,
         round: target.round,
         subtitle: target.subtitle,
@@ -1096,6 +1115,7 @@ export class Orchestrator {
     await this.dispatch({
       route: this.deps.router.finish(moderator, { ...heuristicAssessment(''), tier, reason: t().reasons.synthesis }, { ...ctx, autonomy: this.discussionAutonomy() }, 'system', true),
       kind: 'synthesis',
+      predict: true,
       round,
       replyTo: question.id,
       contextUntil: last,
@@ -1284,6 +1304,7 @@ export class Orchestrator {
             true,
           ),
           kind: 'report',
+          predict: true,
           replyTo: planMsg.id,
           goal: goal.id,
           iteration,
@@ -1514,6 +1535,7 @@ export class Orchestrator {
       kind: 'answer',
       replyTo: from[0].id,
       subtitle: route.reason,
+      predict: true,
       contextUntil: last,
       seenAfter: last,
       excludeIds: from.map((m) => m.id),
@@ -1543,6 +1565,7 @@ export class Orchestrator {
       side: o.side,
       readAhead: o.readAhead,
       answering: o.answering,
+      predict: o.predict,
       status: 'streaming' as const,
       createdAt: Date.now(),
     });
@@ -1571,15 +1594,26 @@ export class Orchestrator {
         const seenSteers = [...ahead].filter((i) => i > through);
         const cursor = { seen: through, ...(seenSteers.length ? { seenSteers } : {}) };
         // The brief only reaches new sessions: one that began under other names hears the new ones once.
+        const standing = this.standingInput(route.agent);
         const tag = prompts().userTag;
         const names = rosterKey(undefined, tag);
-        const renamed = session && (session.names ?? rosterKey({})) !== names ? prompts().namesChanged(rosterLine(tag)) : '';
-        const teammates = this.teammates(route.agent);
-        // A CLI that keeps the standing rules itself hears what changed in them, and one line about the suggestion.
-        const news = !session || !adapter.standing || o.side || adapter.standing.live || session.teammates === teammates ? ''
-          : session.teammates === undefined ? this.standing(route.agent) : teammates || this.teammates(route.agent, true);
-        const nudge = !adapter.standing ? (session ? prompts().suggestionHint : '') : o.answering || o.ephemeral ? '' : prompts().suggestionNudge;
-        const turn: TurnParts = { renamed, context, news, nudge, task: o.task, side: o.side };
+        // Who to reach by which name: only those in this chat, as the standing rules have it.
+        const renamed = session && (session.names ?? rosterKey({})) !== names
+          ? prompts().namesChanged(rosterLine(tag, [route.agent, ...standing.team.map((m) => m.id)])) : '';
+        const rules = rulesVersion(standing);
+        const teammates = teamKey(standing.team);
+        // A session keeps the standing rules it began with (P01S22 §2): it hears once what changed since. All of them
+        // when their version changed, else who the others are now (P01S27 D3). OpenCode reads them anew on every run.
+        const news = !session || o.side || adapter.standing?.live ? ''
+          : session.rules !== rules ? [standingRules(standing), session.teammates && !standing.team.length && prompts().noTeammates].filter(Boolean).join('\n\n')
+          : session.teammates !== teammates ? rosterNotice(standing.team) : '';
+        // Only a turn with nothing known to follow it asks for a suggestion (P01S27 D4). A CLI with no place for standing
+        // rules hears how to write one only along with the turn that asks.
+        const predict = !o.predict ? '' : standing.ruleInTurn ? `${PREDICT_TRIGGER}\n${prompts().predictRule}` : PREDICT_TRIGGER;
+        // Worded now, so a run that waits for its CLI says them in the language of the moment it was sent.
+        const notes = [o.side && prompts().sideNote, o.parallel && prompts().parallelNote, o.followup && prompts().followupNote]
+          .filter((n): n is string => !!n);
+        const turn: TurnParts = { renamed, news, context, notes, predict, task: o.task };
         const req: RunRequest = {
           prompt: turnText(turn),
           turn,
@@ -1590,7 +1624,8 @@ export class Orchestrator {
           shared: () => this.deps.available().some((id) => id !== route.agent),
           sessionTitle: conv.title,
           sessionId: session?.id,
-          systemPrompt: o.ephemeral ? prompts().suggestionHint : this.standing(route.agent),
+          // A one-shot run has only the rule for suggestions, which a CLI without standing rules hears with the trigger.
+          systemPrompt: o.ephemeral ? (standing.ruleInTurn ? undefined : prompts().predictRule) : standingRules(standing),
           ephemeral: o.ephemeral,
           inbox,
           askUser: asks === 'interactive' || local ? this.questions.forRun(msg, ac.signal) : undefined,
@@ -1599,7 +1634,7 @@ export class Orchestrator {
           native: o.native,
         };
         // A command goes to the CLI as typed, without anything told along with it.
-        const told = o.native && session ? { names: session.names, teammates: session.teammates } : { names, teammates };
+        const told = o.native && session ? { names: session.names, teammates: session.teammates, rules: session.rules } : { names, teammates, rules };
         // Whether the CLI took the prompt in. One that failed before that told its session nothing: the session stays as
         // it was, so the next turn brings the same messages again.
         let reached = false;
@@ -1720,20 +1755,24 @@ export class Orchestrator {
     }
     // The hand-picked owner out of quota by now (P01S08): the CEO is told to pick again, nobody else reads it.
     if (o.picked && o.kind === 'answer' && !this.roleReady(agent, 'owner', anchor.id)) return undefined;
-    const asked = ceoTask(list.map((f) => f.text).join('\n\n'), false) + prompts().followupNote;
+    const asked = ceoTask(list.map((f) => f.text).join('\n\n'));
     const base = {
       route: { ...o.route, reason: t().reasons.followup },
       kind: 'answer' as const,
       replyTo: anchor.id,
       excludeIds: users.map((u) => u.id),
       readAhead: true,
+      followup: true,
+      // After a summary they end the round; during a plan or a brainstorm something still follows (P01S27 D4). After a
+      // command they are the user's own turn.
+      predict: o.predict || !!o.native,
       // Still the owner's (P01S08): a retry stays with them.
       ...(o.picked && { picked: true }),
     };
     if (o.ephemeral) {
       // A summary keeps no session to go on with. The follow-up is read the same way, without tools or a session, and
       // given the summary's brief and the summary itself in place of a session.
-      const task = `${o.task}\n\n---\n\n[${agentName(agent)}]: ${messageText(work)}\n\n${asked}`;
+      const task = `${o.task}\n\n---\n\n${prompts().said(agentName(agent), messageText(work))}\n\n${asked}`;
       return this.dispatch({ ...base, task, prompt: task, ephemeral: true, contextUntil: -1, seenAfter: -1 });
     }
     if (o.side) {
@@ -1848,7 +1887,7 @@ export class Orchestrator {
     const msgs = this.conversation.messages;
     const steered = msgs.slice(msgs.indexOf(failed) + 1).filter((m) => m.role === 'user' && m.steered?.includes(from));
     const brief = WORK_KINDS.has(o.kind) ? `${prompts().takeover(agentName(from))}\n\n${o.task}` : o.task;
-    const task = steered.length ? `${brief}\n\n${ceoTask(steered.map(messageText).join('\n\n'), false)}` : brief;
+    const task = steered.length ? `${brief}\n\n${ceoTask(steered.map(messageText).join('\n\n'))}` : brief;
     return this.dispatch({ ...o, route, task, message: undefined, failover: { ...o.failover!, exclude } });
   }
 
@@ -2014,7 +2053,7 @@ export class Orchestrator {
     const recent = this.conversation.messages
       .slice(Math.max(0, beforeIdx - 4), beforeIdx)
       .filter((m) => m.status === 'done' && m.role !== 'system')
-      .map((m) => `[${m.role === 'user' ? prompts().userTag : agentName(m.agent!)}]: ${truncate(messageText(m).replace(/\s+/g, ' '), 300)}`)
+      .map((m) => prompts().said(m.role === 'user' ? prompts().userTag : agentName(m.agent!), truncate(messageText(m).replace(/\s+/g, ' '), 300)))
       .join('\n');
     const available = this.deps.available();
     return {
@@ -2206,8 +2245,8 @@ function tidy(conv: Conversation): void {
   if (!conv.followups?.length) delete conv.followups;
 }
 
-function ceoTask(text: string, parallel: boolean): string {
-  return `[${prompts().userTag}]: ${text}${parallel ? prompts().parallelNote : ''}`;
+function ceoTask(text: string): string {
+  return prompts().said(prompts().userTag, text);
 }
 
 function handoffTask(from: ChatMessage[]): string {
@@ -2362,7 +2401,7 @@ function formatForContext(m: ChatMessage, live: boolean, stretches = [stretchOf(
     const drawn = images.slice(0, PER_MESSAGE_FILES - pictures);
     pictures += drawn.length;
     const actions = (listed.length ? c.edited(listed.join(', ')) : '') + (drawn.length ? c.drew(drawn.join(', ')) : '');
-    return body || actions ? `[${who}${live ? c.live : ''}]: ${body}${actions}\n` : '';
+    return body || actions ? `${prompts().said(who + (live ? c.live : ''), body + actions)}\n` : '';
   });
 }
 

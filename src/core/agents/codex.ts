@@ -21,6 +21,8 @@ export class CodexAdapter implements AgentAdapter {
 
   readonly memberQuestions = true;
   readonly standing = { tools: askUserInstructions };
+  // The CLI tells the model its working directory (P01S27 §5, checked in its session records).
+  readonly tellsCwd = true;
   userQuestions() { return 'interactive' as const; }
 
   async detect(): Promise<AgentStatus> {

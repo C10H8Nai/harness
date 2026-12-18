@@ -47,6 +47,8 @@ interface Rule {
 export class OpenCodeAdapter implements AgentAdapter {
   /** OpenCode reads `instructions` files for every request and tells the model itself when one changed. */
   readonly standing = { live: true, tools: 'When the question tool is offered, use it for user input. Never ask for secrets or permissions.' };
+  // The CLI tells the model its working directory (P01S27 §5, checked in its session records).
+  readonly tellsCwd = true;
 
   // The setting can change between two runs, so both are read each time.
   userQuestions() { return this.member().textQuestions === true ? 'text' as const : 'interactive' as const; }

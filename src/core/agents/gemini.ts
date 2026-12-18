@@ -50,6 +50,8 @@ const LEVEL_IN_SLUG = /-(low|medium|high|xhigh|max)$/;
  */
 export class GeminiAdapter implements AgentAdapter {
   readonly id = 'gemini' as const;
+  // The CLI tells the model its working directory (P01S27 §5, checked in its session records).
+  readonly tellsCwd = true;
   private models: string[] = [];
   /** Folders outside the workspace that a conversation's prompts named: later turns may go back to them. */
   private readonly extraDirs = new Map<string, string[]>();

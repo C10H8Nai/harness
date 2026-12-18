@@ -1515,7 +1515,7 @@ process.stdin.on('end', () => {
     const [greet, skill] = calls().slice(quiet);
     assert.match(greet, /--permission-mode dontAsk --allowedTools Read/);
     assert.doesNotMatch(greet, /Bash\(/, 'a shell rule would let options that write through (P01S26)');
-    assert.match(greet, /--resume \S+ --append-system-prompt You are Claude.*<!-- next: … -->/, 'a resumed session is given the rules as well (P01S22)');
+    assert.match(greet, /--resume \S+ --append-system-prompt Your name in this chat is Claude.*<!-- next: … -->/, 'a resumed session is given the rules as well (P01S22)');
     assert.match(greet, /\t\/greet world$/, 'no read-only hint appended to the arguments');
     assert.match(skill, /sandbox_mode="?read-only"?/);
     assert.match(skill, /\t\$agents-echo$/);

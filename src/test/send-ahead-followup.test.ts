@@ -392,9 +392,13 @@ test('followup: read in the order sent, also when the router took longer to plac
   ]);
   release();
   await until(() => !a.orch.running, 'done');
-  const read = task(t.runs.filter((r) => r.agent === 'claude' && !r.classifier)[1].prompt);
+  const full = t.runs.filter((r) => r.agent === 'claude' && !r.classifier)[1].prompt;
+  const read = task(full);
   const [i, j] = [read.indexOf('polish the essay wording'), read.indexOf('and keep the tone')];
   assert.ok(i >= 0 && j > i, 'both, in the order sent');
+  // What Harness says about them comes before the user's words, which end the message (P01S27 D1).
+  const note = prompts().followupNote.trim();
+  assert.ok(full.includes(note) && !read.includes(note), full);
 });
 
 test('followup: a team task waits while its member answers aside and reads what was sent ahead after that', async () => {
@@ -467,7 +471,7 @@ test('steer: a busy member whose CLI takes it mid-turn reads it after the curren
   await send(a, '@claude skip the fixtures folder', true);
   await until(() => !a.orch.conversation.followups, 'taken into the turn');
   const work = t.runs.find((r) => r.agent === 'claude')!;
-  assert.deepEqual(work.steered.map(task), ['[CEO]: @claude skip the fixtures folder' + prompts().steerNote], 'written into its turn');
+  assert.deepEqual(work.steered.map(task), [`${prompts().steerNote.trim()}\n[CEO] : @claude skip the fixtures folder`], 'written into its turn, the note first (P01S27 D1)');
   const asked = a.orch.conversation.messages.at(-1)!;
   assert.deepEqual([asked.role, messageText(asked), asked.steered], ['user', '@claude skip the fixtures folder', ['claude']], 'in the chat, marked as taken in');
   assert.deepEqual(texts(a), ['@gemini X'], 'not in the queue');
@@ -525,7 +529,7 @@ test('steer: written in the order sent, also when the router took longer to plac
   router();
   await Promise.all([first, second]);
   await until(() => work.steered.length === 2, 'both written');
-  assert.deepEqual(work.steered.map((s) => s.split('\n')[0]), ['[CEO]: polish the essay wording', '[CEO]: @claude and keep the tone']);
+  assert.deepEqual(work.steered.map((s) => s.split('\n')[1]), ['[CEO] : polish the essay wording', '[CEO] : @claude and keep the tone']);
   release();
   await until(() => !a.orch.running, 'done');
   assert.deepEqual(t.worked(), ['claude'], 'neither read again');

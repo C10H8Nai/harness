@@ -1,33 +1,70 @@
+import { createHash } from 'node:crypto';
 import { memberInstructions } from '../agents/memberTools';
-import { agentTitle, userName } from '../appearance';
-import { AGENT_IDS, type AgentId, type RunRequest, type TurnParts } from '../types';
+import type { RunRequest, TurnParts } from '../types';
+import type { Teammate } from './en';
 import { prompts } from '.';
 
 /*
  * Where the text Harness sends a CLI is put together (P01S27C02): the standing rules, and the message of each turn
  * with what an adapter adds to it for its CLI. The orchestrator decides which parts a turn has and adapters say what
- * their CLI needs on top; what goes where, and in what order, is decided here only.
+ * their CLI needs on top; what goes where, and in what order, is decided here only (P01S27 D1).
  */
 
-/** Who the member is and how the team works: the start of its standing rules. */
-export function teamBrief(agent: AgentId, cwd: string): string {
-  const others = AGENT_IDS.filter((a) => a !== agent).map(agentTitle).join(', ');
-  return prompts().teamBrief(agentTitle(agent), others, cwd, userName());
+/** What the standing rules of one member are made of. */
+export interface StandingInput {
+  /** The member's name in this chat. */
+  self: string;
+  /** The user's own name, said next to their title. */
+  user?: string;
+  /** The other members in this chat; `askable` already means this member can ask them. */
+  team: Teammate[];
+  /** The working folder, only for a CLI that doesn't tell the model its own. */
+  cwd?: string;
+  /** The adapter's own tool rules (A12). */
+  tools?: string;
+  /**
+   * How to write a suggestion (A11) comes with the turn that asks for one, not with these rules: for a CLI that hears
+   * them in its messages, where a turn in the middle would read it too (P01S27 D4).
+   */
+  ruleInTurn?: boolean;
 }
 
-/** The standing rules: the team brief, the adapter's own tool rules, how to ask a teammate and whom. */
-export function standingRules(agent: AgentId, cwd: string, o: { tools?: string; members: boolean; teammates: string }): string {
+/**
+ * The standing rules (P01S27 D2): who the member is and the team's rules in the user's language, then the tool rules.
+ * How to ask a teammate comes only when there is one to ask (A13).
+ */
+export function standingRules(o: StandingInput): string {
   return [
-    teamBrief(agent, cwd),
+    prompts().standing(o.self, o.team, o.cwd, o.user, !o.ruleInTurn),
     o.tools && '[Harness] ' + o.tools,
-    o.members && '[Harness] When ask_member is offered: ' + memberInstructions,
-    o.teammates,
+    o.team.some((m) => m.askable) && '[Harness] When ask_member is offered: ' + memberInstructions,
   ].filter(Boolean).join('\n\n');
 }
 
-/** The teammates ask_member reaches, by ID and name. */
-export function teammateIds(others: { id: string; name: string }[]): string {
-  return '[Harness] Teammate IDs for ask_member: ' + (others.map((m) => m.id + ' (' + m.name + ')').join(', ') || 'none');
+/**
+ * The version of the standing rules a session hears (P01S27 D3): their text, with the names, the working folder and the
+ * teammates left out. Those reach a session as their own notices; the rest changes with Harness, the language, the
+ * user's title, or a team section that comes or goes.
+ */
+export function rulesVersion(o: StandingInput): string {
+  const shape: StandingInput = {
+    ...o,
+    self: '',
+    user: undefined,
+    cwd: o.cwd === undefined ? undefined : '',
+    team: o.team.length ? [{ id: '', name: '', askable: o.team.some((m) => m.askable) }] : [],
+  };
+  return createHash('sha256').update(standingRules(shape)).digest('hex').slice(0, 12);
+}
+
+/** The other members as a session last heard of them: who, and whom it can ask. Names go by `rosterKey` in appearance. */
+export function teamKey(team: Teammate[]): string {
+  return team.map((m) => m.id + (m.askable ? '*' : '')).join(',');
+}
+
+/** The other members changed: who they are now, or that there are none (P01S27 D3). */
+export function rosterNotice(team: Teammate[]): string {
+  return team.length ? prompts().rosterChanged(team) : prompts().noTeammates;
 }
 
 /** What an adapter adds to a turn for its CLI. */
@@ -39,18 +76,15 @@ export interface TurnExtras {
 }
 
 /**
- * The message of one turn: its parts in order, then what the adapter adds. A prompt written whole (a classifier call,
- * a command, a local question's reply) is taken as it is.
+ * The message of one turn, in the order of P01S27 D1: what changed, the team's messages, this turn's short lines (side
+ * answer, parallel, read-only, the suggestion trigger), the tools, then the task itself, so the last thing a model reads
+ * is what it is asked to do. A prompt written whole (a command, a retry) is the task.
  */
 export function turnText(source: TurnParts | string, extras: TurnExtras = {}): string {
-  const base = typeof source === 'string' ? source : composed(source);
-  return base + (extras.readonly ?? '') + (extras.tools?.length ? `\n\n[Harness] Tools on offer: ${extras.tools.join(', ')}.` : '');
-}
-
-function composed(t: TurnParts): string {
-  const hint = [t.news, t.nudge].filter(Boolean).join('\n\n');
-  const head = [[t.renamed, t.context].filter(Boolean).join('\n\n'), hint].filter(Boolean).join('\n\n---\n\n');
-  return (head ? `${head}\n\n---\n\n${t.task}` : t.task) + (t.side ? prompts().sideNote : '');
+  const t: TurnParts = typeof source === 'string' ? { task: source } : source;
+  const tools = extras.tools?.length ? `[Harness] Tools on offer: ${extras.tools.join(', ')}.` : '';
+  const now = [...(t.notes ?? []), extras.readonly, t.predict, tools].map((line) => line?.trim()).filter(Boolean).join('\n');
+  return [[t.renamed, t.news].filter(Boolean).join('\n\n'), t.context, now, t.task].filter(Boolean).join('\n\n---\n\n');
 }
 
 /** A CLI with no place for standing rules hears them ahead of a new session's first message. */

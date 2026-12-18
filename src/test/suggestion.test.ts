@@ -5,7 +5,7 @@ import { nullLogger } from '../core/proc';
 import { en } from '../core/prompts/en';
 import { ru } from '../core/prompts/ru';
 import { Router } from '../core/router';
-import { hidePartialSuggestion, MAX_SUGGESTION_LENGTH, splitSuggestion, SUGGESTION_EXAMPLE } from '../core/suggestion';
+import { hidePartialSuggestion, MAX_SUGGESTION_LENGTH, PREDICT_TRIGGER, splitSuggestion, SUGGESTION_EXAMPLE } from '../core/suggestion';
 import { AGENT_IDS, messageText, type AgentAdapter, type AgentId, type Prefs, type RunRequest, type ViewState } from '../core/types';
 import { TelegramBridge, type Bot } from '../host/telegram/bridge';
 import { pageSuggestion } from '../webview/suggestion';
@@ -97,28 +97,32 @@ test('a suggested mention remains metadata across handoffs, context replay and p
   assert.equal(orch.conversation.messages.at(-1)?.suggestion, answer.suggestion);
   await orch.send('@codex review', prefs);
   assert.match(calls[1].req.prompt, /Summary\./);
-  assert.doesNotMatch(calls[1].req.prompt, /<!-- next:|verify the draft/);
+  assert.doesNotMatch(calls[1].req.prompt, /<!-- next: @gemini|verify the draft/);
   await orch.send('@claude continue', prefs);
   assert.equal(calls[2].req.sessionId, 'existing-thread');
   assert.ok(calls[2].req.prompt.includes(SUGGESTION_EXAMPLE));
 });
 
-test('members and the moderator receive the suggestion instruction', async () => {
+test('members learn the rule; only the turn that ends the round is asked, and keeps its suggestion (P01S27 D4)', async () => {
   const { orch, calls } = team(async (_agent, req) => ({
-    ok: true, text: req.ephemeral ? 'Agreed.\n<!-- next: Show the plan. -->' : 'My answer.',
+    ok: true, text: req.ephemeral ? 'Agreed.\n<!-- next: Show the plan. -->' : 'My answer.\n<!-- next: Not the user\'s turn. -->',
   }));
   await orch.send('Discuss the options', { ...prefs, mode: 'brainstorm' });
-  const moderator = calls.find((c) => c.req.ephemeral);
-  assert.ok(moderator?.req.systemPrompt?.includes(SUGGESTION_EXAMPLE));
-  assert.ok(calls[0].req.systemPrompt?.includes(SUGGESTION_EXAMPLE));
+  // The summary follows the answers: they aren't asked, and what they write anyway is dropped, not kept. These CLIs have
+  // no place for standing rules, so the rule comes only with the turn that asks, once.
+  assert.deepEqual(calls.map((c) => c.req.prompt.includes(PREDICT_TRIGGER)), [false, false, false, true]);
+  const rule = (c: (typeof calls)[number]) => [c.req.prompt.split(SUGGESTION_EXAMPLE).length - 1, !!c.req.systemPrompt?.includes(SUGGESTION_EXAMPLE)];
+  assert.deepEqual(calls.map(rule), [[0, false], [0, false], [0, false], [1, false]]);
+  const answers = orch.conversation.messages.filter((m) => m.kind === 'brainstorm');
+  assert.deepEqual(answers.map((m) => [messageText(m), m.suggestion]), Array(3).fill(['My answer.', undefined]));
   assert.equal(orch.conversation.messages.at(-1)?.suggestion, 'Show the plan.');
   for (const locale of [en, ru]) {
-    assert.ok(locale.suggestionHint.includes(SUGGESTION_EXAMPLE));
-    assert.match(locale.suggestionHint, /80/);
+    assert.ok(locale.predictRule.includes(SUGGESTION_EXAMPLE) && locale.predictRule.includes(PREDICT_TRIGGER));
+    assert.match(locale.predictRule, /80/);
   }
 });
 
-test('team plans and reports keep their suggestions outside the visible prose and still act on their blocks', async () => {
+test('team plans and reports keep their markers outside the visible prose and still act on their blocks', async () => {
   const planBlock = '```team-plan\n{"tasks":[{"id":"check","agent":"codex","task":"Check the version."}]}\n```';
   const statusBlock = '```team-status\n{"status":"done","reason":"Version checked."}\n```';
   const responses = [
@@ -131,7 +135,9 @@ test('team plans and reports keep their suggestions outside the visible prose an
 
   const plan = orch.conversation.messages.find((m) => m.kind === 'plan')!;
   const report = orch.conversation.messages.find((m) => m.kind === 'report')!;
-  assert.deepEqual([messageText(plan), plan.suggestion], ['One check.', 'Show the plan.']);
+  // The plan has its tasks to follow: only the report is asked, and only it keeps what it suggests (P01S27 D4).
+  assert.deepEqual(calls.map((c) => c.req.prompt.includes(PREDICT_TRIGGER)), [false, false, true]);
+  assert.deepEqual([messageText(plan), plan.suggestion], ['One check.', undefined]);
   assert.deepEqual([messageText(report), report.suggestion], ['Check complete.', 'Show the result.']);
   assert.equal(plan.plan?.find((task) => task.id === 'check')?.status, 'done');
   assert.equal(report.teamStatus?.status, 'done');
@@ -149,7 +155,9 @@ test('a real handoff quotes the visible request, even if tool events split the s
   await orch.send('@claude inspect', prefs);
   assert.deepEqual(calls.map((c) => c.agent), ['claude', 'codex']);
   assert.match(calls[1].req.prompt, /check the table/);
-  assert.doesNotMatch(calls[1].req.prompt, /next:|@gemini later/);
+  // The reply to a handoff goes back to the user: it is asked for a suggestion too (P01S27 D4).
+  assert.ok(calls.every((c) => c.req.prompt.includes(PREDICT_TRIGGER)));
+  assert.doesNotMatch(calls[1].req.prompt, /next: Ask|@gemini later/);
   assert.equal(orch.conversation.messages.find((m) => m.agent === 'claude')?.suggestion, 'Ask @gemini later.');
 });
 
