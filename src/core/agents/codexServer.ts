@@ -411,6 +411,19 @@ export function withOwnInstructions(read: any, systemPrompt: string | undefined)
 }
 
 /**
+ * Leaves FastSH out of a thread that can't use it (`read`: what `config/read` returned). It runs outside Codex's sandbox,
+ * so short of full access Codex refuses its calls, yet goes on listing it: a small model told to prefer it gives up there
+ * instead of using Codex's own shell. It stays when the user approved it, or one of its tools, beforehand. Codex rejects
+ * an override for a server its config doesn't have.
+ */
+export function withoutRefusedShell(read: any, autonomy: Autonomy): Record<string, unknown> | undefined {
+  const fastsh = read?.config?.mcp_servers?.fastsh;
+  if (autonomy === 'full' || !fastsh) return undefined;
+  const modes = [fastsh.default_tools_approval_mode, ...Object.values<any>(fastsh.tools ?? {}).map((tool) => tool?.approval_mode)];
+  return modes.includes('approve') ? undefined : { 'mcp_servers.fastsh.enabled': false };
+}
+
+/**
  * One turn on the app server: resumes the request's thread (or starts one), starts a turn with this request's model,
  * effort, folder, sandbox and schema, and turns the thread's notifications into Harness events until the turn ends.
  * Approval is always "never", as with `codex exec`: tools cannot escalate their permissions. Only the private question tool accepts input.
@@ -456,7 +469,7 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
   }
   try {
     const sandbox = sandboxFor(autonomy);
-    let config;
+    let config: Record<string, unknown> | undefined;
     if (ask) {
       const cards = server.questions();
       try {
@@ -471,7 +484,9 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
     ready?.(!!turn.cards);
     if (ready && turn.cards && req.inbox) delete req.inbox.memberReady;
     ready = undefined;
-    const own = req.systemPrompt && await server.request('config/read', { cwd: req.cwd }).catch((e) => server.log.error(`${OWN_UNREAD}: ${e}`));
+    const own = (req.systemPrompt || autonomy !== 'full') && await server.request('config/read', { cwd: req.cwd }).catch((e) => server.log.error(`${OWN_UNREAD}: ${e}`));
+    const hidden = withoutRefusedShell(own, autonomy);
+    if (hidden) config = { ...config, ...hidden };
     const thread = { model: req.model ?? null, cwd: req.cwd, approvalPolicy: 'never', sandbox: sandbox.mode, config, ...withOwnInstructions(own, req.systemPrompt) };
     if (threadId) {
       // Listen first: a resumed thread reports its running token count, which this turn's usage counts from.
