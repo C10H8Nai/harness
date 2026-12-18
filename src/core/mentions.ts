@@ -1,5 +1,6 @@
 import MarkdownIt from 'markdown-it';
 import { mentionMatch, userTagAt } from './appearance';
+import { withoutSuggestions } from './suggestion';
 import { AGENT_IDS, type AgentId } from './types';
 
 /** Whom a message went to when it was sent (P01S25C02). It waits with the message: names changed and members joining since don't count. */
@@ -47,7 +48,9 @@ export function handoffMentions(text: string, phone = false): { agents: AgentId[
     .split('\n')
     .filter((line) => !/^\s*>/.test(line))
     .join('\n');
-  return scanMentions(mentionProse(unquoted, phone));
+  // A suggestion marker left mid-reply isn't taken off it as the reply ends. Dropped from the prose, after the code is,
+  // so a marker shown in code can't unpair the backticks around it.
+  return scanMentions(withoutSuggestions(mentionProse(unquoted, phone)));
 }
 
 /** Only filter the routing copy. The original request, including code and paths, still goes to the agent. */

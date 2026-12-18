@@ -530,6 +530,15 @@ test('handoff mentions: an agent addresses colleagues in prose, not in code or q
     assert.deepEqual(handoffMentions(`Use the \` key.${nl}${nl}@codex, merge it. \`x\``), { agents: ['codex'], all: false });
   }
   assert.deepEqual(handoffMentions('пакет @nuxt/ui и admin@example.local'), { agents: [], all: false });
+  // A suggestion marker names no one, wherever it ended up (P01S27C01).
+  assert.deepEqual(handoffMentions('Done.\n<!-- next: ask @gemini -->\n@codex, review it.'), { agents: ['codex'], all: false });
+  assert.deepEqual(handoffMentions('@codex, review it.\n<!-- NEXT: @claude next -->\nP.S. tests pass.'), { agents: ['codex'], all: false });
+  assert.deepEqual(handoffMentions('All set.\n<!-- next: @all, wrap up\nP.S. done.'), { agents: [], all: false });
+  assert.deepEqual(handoffMentions('<!-- next: @gemini\n@codex go <!-- note -->'), { agents: ['codex'], all: false });
+  assert.deepEqual(handoffMentions('Write `<!-- next: @gemini -->` last, then @codex checks.'), { agents: ['codex'], all: false });
+  // A quoted prefix keeps its code: the backticks stay paired, and the rest of its line still counts.
+  assert.deepEqual(handoffMentions('The prefix is `<!-- next:`.\nThe example is `@gemini`.'), { agents: [], all: false });
+  assert.deepEqual(handoffMentions('The prefix is `<!-- next:`, @codex please check.'), { agents: ['codex'], all: false });
 });
 
 test('card menu: opens under the card, else lined up with its right edge, never past the view (P01S10C03)', () => {

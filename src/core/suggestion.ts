@@ -15,6 +15,22 @@ const fieldPrefix = new RegExp('^[ \\t]*' + FIELD + '[ \\t]*:', 'i');
  */
 export const SUGGESTION_EXAMPLE = OPEN + ' ' + FIELD + ': … ' + CLOSE;
 
+/**
+ * A marker anywhere in a reply, through its own close; one that never closes counts only from the start of a line, to
+ * the end of it, so a prefix quoted in prose (`<!-- next:`) keeps the rest of its line. A close found past another
+ * comment's start isn't its own.
+ */
+const MARKER_START = `${OPEN}[ \\t]*${FIELD}[ \\t]*:`;
+const ANY_MARKER = new RegExp(`${MARKER_START}(?:(?!${OPEN})[\\s\\S])*?${CLOSE}|^[ \\t]*${MARKER_START}[^\\n]*`, 'gim');
+
+/**
+ * The text without any suggestion marker, wherever the agent put it. A marker is a guess at the user's next words,
+ * so the names in it call no one and its words don't make the work it asks for any harder (P01S27 D5).
+ */
+export function withoutSuggestions(text: string): string {
+  return text.replace(ANY_MARKER, ' ');
+}
+
 /** Only a comment starting on its own line can be reply metadata. */
 function commentStart(text: string): number {
   const start = text.lastIndexOf(OPEN);
