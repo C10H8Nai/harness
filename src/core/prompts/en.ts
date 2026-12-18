@@ -67,7 +67,7 @@ export const en = {
       `Your name in this chat is ${self}. ${
         addressed().kind === 'none' ? 'The user sets tasks and makes decisions.' : `The user is ${ceo()}${user && user !== ceo() ? `, ${user}` : ''}: they set tasks and make decisions.`
       }`,
-      ...(team.length ? ['The other members of this chat:', ...team.map(teammate), 'Message format: [Name] : text'] : []),
+      ...(team.length ? ['The other members of this chat:', ...team.map(teammate), 'In the messages you receive, `[Name] :` marks who is speaking. Reply directly, without a tag of your own name at the start.'] : []),
       'Rules:',
       '- When referring to files, write the path from the project root in backticks, e.g. `src/app.ts:42`.',
       ...(team.length

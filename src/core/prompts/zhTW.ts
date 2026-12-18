@@ -36,7 +36,7 @@ export const zhTW: Prompts = {
       `你在這個對話裡的名字是 ${self}${
         addressed().kind === 'none' ? '。使用者交辦任務、做決定。' : `，使用者是${ceo('l')}${user && user !== ceo() ? `（${user}）` : ''}，由他交辦任務、做決定。`
       }`,
-      ...(team.length ? ['這個對話的其他成員：', ...team.map(teammate), '訊息格式：[名字]：內容'] : []),
+      ...(team.length ? ['這個對話的其他成員：', ...team.map(teammate), '收到的訊息以 `[名字]：` 標示發言者。直接回覆，不要在開頭加上自己的名字標記。'] : []),
       '規則：',
       '- 提到檔案時，用反引號寫出從專案根目錄算起的路徑，例如 `src/app.ts:42`。',
       ...(team.length

@@ -3066,7 +3066,7 @@ test('native commands: run in the chat they were typed in, keep its session, and
   await compacting;
   assert.equal(runs.at(-1), 'claude h prompt');
   // Nothing follows a compaction: the reply to what was sent meanwhile is the user's to go on from (P01S27 D4).
-  assert.ok(sent.at(-1)!.includes(PREDICT_TRIGGER) && orch.conversation.messages.at(-1)!.predict);
+  assert.ok(sent.at(-1)!.split('\n').includes(PREDICT_TRIGGER) && orch.conversation.messages.at(-1)!.predict);
   assert.deepEqual(orch.conversation.followups ?? [], []);
   assert.deepEqual(orch.conversation.sessions.claude!.context, { used: 40, limit: 1000 });
   // The same after a command that ran as a turn.
@@ -3079,7 +3079,7 @@ test('native commands: run in the chat they were typed in, keep its session, and
   go();
   await greeting;
   assert.equal(runs.at(-1), 'claude n prompt');
-  assert.ok(sent.at(-1)!.includes(PREDICT_TRIGGER) && orch.conversation.messages.at(-1)!.predict);
+  assert.ok(sent.at(-1)!.split('\n').includes(PREDICT_TRIGGER) && orch.conversation.messages.at(-1)!.predict);
 
   // Stopped on its own while the CLI lists its commands, or while it compacts (P01S25C01): what was sent before goes back
   // to the input, what is sent after is read in the same session. Stop for everything starts nothing, as before.
@@ -5082,7 +5082,7 @@ test('P01S22C01, P01S27C03: standing rules stay out of the chat; a session under
 
   const first = await turn('@claude one');
   assert.deepEqual(told(first.systemPrompt), [1, 1, 1]);
-  assert.match(first.systemPrompt!, /\n- Codex \(codex, can be asked\)\n- Gemini \(gemini\)\n/, 'every member, marked when it can be asked');
+  assert.match(first.systemPrompt!, /\n- Codex \(codex, can be asked\)\n- Gemini \(gemini\)\n- Maid \(maid, can be asked\)\nIn the messages you receive, .* without a tag of your own name at the start\.\n/, 'every member, marked when it can be asked');
   assert.deepEqual(told(first.prompt), [0, 0, 0]);
   const again = await turn('@claude two');
   assert.equal(again.systemPrompt, first.systemPrompt, 'given again, for the next compaction');
@@ -5143,7 +5143,7 @@ test('P01S22C01, P01S27C03: standing rules stay out of the chat; a session under
   for (const id of ['codex', 'gemini', 'maid'] as const) s.off.add(id);
   const alone = await turn('@claude eight');
   assert.ok(alone.prompt.includes(prompts().noTeammates) && told(alone.prompt)[0] === 1, alone.prompt);
-  assert.ok(!alone.systemPrompt!.includes('Message format') && !alone.systemPrompt!.includes('ask_member'));
+  assert.ok(!alone.systemPrompt!.includes('marks who is speaking') && !alone.systemPrompt!.includes('ask_member'));
   assert.ok(!(await turn('@claude nine')).prompt.includes(prompts().noTeammates));
   // Names changed: only those in this chat are named (P01S27 D2).
   setLooks({ user: { title: 'Boss' } });
