@@ -100,7 +100,7 @@ test('a suggested mention remains metadata across handoffs, context replay and p
   assert.doesNotMatch(calls[1].req.prompt, /<!-- next: @gemini|verify the draft/);
   await orch.send('@claude continue', prefs);
   assert.equal(calls[2].req.sessionId, 'existing-thread');
-  assert.ok(calls[2].req.prompt.includes(SUGGESTION_EXAMPLE));
+  assert.ok(calls[2].req.prompt.includes(en.predictRule));
 });
 
 test('members learn the rule; only the turn that ends the round is asked, and keeps its suggestion (P01S27 D4)', async () => {
@@ -111,7 +111,7 @@ test('members learn the rule; only the turn that ends the round is asked, and ke
   // The summary follows the answers: they aren't asked, and what they write anyway is dropped, not kept. These CLIs have
   // no place for standing rules, so the rule comes only with the turn that asks, once.
   assert.deepEqual(calls.map((c) => c.req.prompt.includes(PREDICT_TRIGGER)), [false, false, false, true]);
-  const rule = (c: (typeof calls)[number]) => [c.req.prompt.split(SUGGESTION_EXAMPLE).length - 1, !!c.req.systemPrompt?.includes(SUGGESTION_EXAMPLE)];
+  const rule = (c: (typeof calls)[number]) => [c.req.prompt.split(en.predictRule).length - 1, !!c.req.systemPrompt?.includes(en.predictRule)];
   assert.deepEqual(calls.map(rule), [[0, false], [0, false], [0, false], [1, false]]);
   const answers = orch.conversation.messages.filter((m) => m.kind === 'brainstorm');
   assert.deepEqual(answers.map((m) => [messageText(m), m.suggestion]), Array(3).fill(['My answer.', undefined]));
