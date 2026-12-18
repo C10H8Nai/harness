@@ -14,7 +14,7 @@ import type { Logger } from './proc';
 import { truncate } from './proc';
 import { exhaustedUntil, quotaError, spentUntil } from './quota';
 import { ROLE_OF_MODE, pickedFor, roleBlocked } from './roles';
-import { finishSuggestion } from './suggestion';
+import { finishSuggestion, withoutSuggestions } from './suggestion';
 import { type Router, bumpTier, effectiveUsage, heuristicAssessment, quotaPenalty, shiftTier, type RouteContext } from './router';
 import {
   AGENT_IDS,
@@ -2230,7 +2230,10 @@ function senders(from: ChatMessage[]): string {
   return [...new Set(from.map((m) => agentName(m.agent!)))].join(', ');
 }
 
-/** The paragraphs of a reply that address `agent`: what is asked of it, to judge the request's size. */
+/**
+ * The paragraphs of a reply that address `agent`: what is asked of it, to judge the request's size. A suggestion
+ * marker in them is the user's next words, not part of the request (P01S27 D5).
+ */
 function addressedTo(text: string, agent: AgentId, phone = false): string {
   return text
     .split(/\n\s*\n/)
@@ -2238,6 +2241,7 @@ function addressedTo(text: string, agent: AgentId, phone = false): string {
       const m = handoffMentions(p, phone);
       return m.all || m.agents.includes(agent);
     })
+    .map(withoutSuggestions)
     .join('\n\n');
 }
 

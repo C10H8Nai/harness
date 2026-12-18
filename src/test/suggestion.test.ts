@@ -153,6 +153,29 @@ test('a real handoff quotes the visible request, even if tool events split the s
   assert.equal(orch.conversation.messages.find((m) => m.agent === 'claude')?.suggestion, 'Ask @gemini later.');
 });
 
+test('a misplaced suggestion calls no one: only the prose hands off (P01S27C01)', async () => {
+  const cases: [string, AgentId[]][] = [
+    ['<!-- next: Ask @gemini later. -->\n@codex check the table.', ['claude', 'codex']],
+    ['@codex check the table.\n<!-- next: Ask @gemini later. -->\nP.S. tests pass.', ['claude', 'codex']],
+    ['All done.\n<!-- next: Ask @gemini later. -->\nP.S. tests pass.', ['claude']],
+  ];
+  for (const [text, called] of cases) {
+    const { orch, calls } = team(async (agent) => ({ ok: true, text: agent === 'claude' ? text : 'Reviewed.' }));
+    await orch.send('@claude inspect', prefs);
+    assert.deepEqual(calls.map((c) => c.agent), called, text);
+    // Not at the end, so it isn't a suggestion either.
+    assert.equal(orch.conversation.messages.find((m) => m.agent === 'claude')?.suggestion, undefined, text);
+  }
+  // Nor do its words make the handoff look harder than the request is.
+  const tiers: unknown[] = [];
+  for (const guess of ['', '\n<!-- next: Refactor this too, it has critical issues. -->']) {
+    const { orch } = team(async (agent) => ({ ok: true, text: agent === 'claude' ? `@codex check the table.${guess}\nP.S.` : 'Reviewed.' }));
+    await orch.send('@claude inspect', prefs);
+    tiers.push(orch.conversation.messages.find((m) => m.agent === 'codex')?.route?.tier);
+  }
+  assert.equal(tiers[1], tiers[0]);
+});
+
 test('failed and stopped runs keep their prose without publishing their trailer', async () => {
   for (const stop of [false, true]) {
     const { orch } = team(async (_agent, _req, emit) => {
