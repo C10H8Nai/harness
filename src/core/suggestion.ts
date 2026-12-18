@@ -18,8 +18,9 @@ export const SUGGESTION_EXAMPLE = OPEN + ' ' + FIELD + ': … ' + CLOSE;
 /**
  * Sent in a turn that should end in a suggestion (P01S27 D4). Worded unlike the reminder it replaces, so a model doesn't
  * take an old reminder left in its history for one. The same in every language: the standing rules quote it.
+ * It says what to do, since smaller models often ignore a bare cue whose meaning is only in the standing rules.
  */
-export const PREDICT_TRIGGER = '[Harness] Predict next.';
+export const PREDICT_TRIGGER = `[Harness] Predict next: end your reply with ${SUGGESTION_EXAMPLE}`;
 
 /**
  * A marker anywhere in a reply, through its own close; one that never closes counts only from the start of a line, to
