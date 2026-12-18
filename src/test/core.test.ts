@@ -15,6 +15,7 @@ import { DETECTORS, findCliFiles, isWorkspaceFile, listCliEntries, probeCli } fr
 import { WS, fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
 import { ClaudeAdapter, parseClaudeCommands, parseClaudeLimits, parseClaudeUsage, readCompaction } from '../core/agents/claude';
 import { CodexAdapter, parseCodexModels, parseCodexRateLimits, parseCodexSkills, readCodexCompaction, readCodexContext } from '../core/agents/codex';
+import { withoutRefusedShell } from '../core/agents/codexServer';
 import { GeminiAdapter, acpConfig, agyError, outsideDirs, parseAgyModels } from '../core/agents/gemini';
 import { insideWorkspace, realPath, refuseAll } from '../core/acp/permission';
 import { runAcpTurn } from '../core/acp/run';
@@ -950,6 +951,7 @@ function fakeCodex(o: {
   threads?: Record<string, [number, number, number]>;
   /** The user's own `developer_instructions`. */
   own?: string;
+  servers?: Record<string, object>;
   refuse?: Record<string, string>;
   delay?: Record<string, number>;
   steer?: 'late' | 'wrongTurn' | 'wrongId' | 'silent' | 'drop' | 'noEcho' | 'echoFirst' | 'waitStop' | { error: string };
@@ -1125,7 +1127,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     });
     return;
   }
-  if (m.method === 'config/read' && o.own) return out({ id: m.id, result: { config: { developer_instructions: o.own } } });
+  if (m.method === 'config/read' && o.own) return out({ id: m.id, result: { config: { developer_instructions: o.own, mcp_servers: o.servers } } });
   if (m.method === 'turn/interrupt') { interrupted.add(p.turnId); wake(); return out({ id: m.id, result: {} }); }
   if (m.id !== undefined) out({ id: m.id, error: { code: -32601, message: 'unknown' } });
 }).on('close', () => process.exit(0));
@@ -1435,6 +1437,7 @@ test('codex app server: a turn streams text and tools; each turn sets its permis
     // A thread an older Harness made with `codex exec`; resuming reports its running totals first.
     threads: { 'EXEC-OLD': [1000, 1000, 5] },
     own: 'OWN',
+    servers: { fastsh: { enabled: true } },
   });
   const codex = new CodexAdapter(() => fake.bin);
   const cwd = mkdtempSync(join(tmpdir(), 'harness-ws-'));
@@ -1469,11 +1472,20 @@ test('codex app server: a turn streams text and tools; each turn sets its permis
   assert.deepEqual(turn.sandboxPolicy, { type: 'readOnly', networkAccess: false });
   assert.equal(turn.input[0].text, 'again');
   assert.equal(find('thread/resume', mark).developerInstructions, 'OWN\n\nBRIEF', 'for the next compaction');
+  // Short of full access Codex refuses FastSH but would still list it.
+  const hidden = { 'mcp_servers.fastsh.enabled': false };
+  assert.deepEqual([find('thread/start').config, find('thread/resume', mark).config], [hidden, hidden]);
+  const readonly = (mcp_servers?: object) => withoutRefusedShell({ config: { mcp_servers } }, 'readonly');
+  const approved = [{ default_tools_approval_mode: 'approve' }, { tools: { run: { approval_mode: 'approve' } } }];
+  for (const servers of [undefined, { other: {} }, ...approved.map((fastsh) => ({ fastsh }))]) assert.equal(readonly(servers), undefined);
+  // Settings that approve nothing leave it refused.
+  for (const fastsh of [{ tools: {} }, { tools: { run: { output_token_limit: 30000 } } }, { default_tools_approval_mode: 'prompt' }]) assert.deepEqual(readonly({ fastsh }), hidden);
 
-  const json = await codex.run({ prompt: 'json', cwd, autonomy: 'full', sessionId: 'EXEC-OLD', jsonSchema: { type: 'object' } }, () => {}, signal);
+  const json = await codex.run({ prompt: 'json', cwd, autonomy: 'full', sessionId: 'EXEC-OLD', systemPrompt: 'BRIEF', jsonSchema: { type: 'object' } }, () => {}, signal);
   assert.deepEqual(json.structured, { ok: true });
   turn = fake.log().filter((m) => m.method === 'turn/start').at(-1).params;
   assert.deepEqual([turn.sandboxPolicy, turn.outputSchema], [{ type: 'dangerFullAccess' }, { type: 'object' }]);
+  assert.equal(fake.log().filter((m) => m.method === 'thread/resume').at(-1).params.config, undefined, 'FastSH stays with full access');
   const pids = fake.log().flatMap((m) => (m.pid ? [m.pid] : []));
   assert.equal(pids.length, 3, 'one server per run when runs take turns');
   await eventually(() => !pids.some(running), 'no app server is left running');
