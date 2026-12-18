@@ -5,6 +5,7 @@ import { geminiChoice, geminiEffortFlag, geminiVariant } from '../geminiModels';
 import { t } from '../../i18n';
 import { IMAGE_FILE } from '../paths';
 import { prompts } from '../prompts';
+import { briefed, turnText } from '../prompts/assemble';
 import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, Autonomy, ContextUsage, LimitWindow, ModelChoice, ModelRequest, RunOutcome, RunRequest, Usage } from '../types';
 import { acceptsQuestions } from '../questions';
 import { type JsonlRun, type Logger, nullLogger, resolveBinary, runJsonl, runText, truncate, tryParseJson } from '../proc';
@@ -99,9 +100,8 @@ export class GeminiAdapter implements AgentAdapter {
 
   private async runPrint(path: string, req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
     const autonomy = req.noTools ? 'readonly' : req.autonomy;
-    const brief = !req.sessionId && req.systemPrompt ? `${req.systemPrompt}\n\n---\n\n` : '';
     // Read-only = deny rules for writes, shell and MCP (--sandbox does not stop `echo > file` in the workspace).
-    const hint = autonomy === 'readonly' ? prompts().readonlyGemini : '';
+    const hint = autonomy === 'readonly' ? prompts().readonlyGemini : undefined;
     const flags = ['--output-format', 'stream-json'];
     if (req.model) flags.push('--model', req.model);
     // Antigravity model slugs carry the effort ("gemini-4-argon-high", "gemini-4-neon-xhigh"); only pass --effort for bare slugs.
@@ -126,11 +126,11 @@ export class GeminiAdapter implements AgentAdapter {
       const args = ['-p', fitPrompt(prompt), ...flags, ...(conversation ? ['--conversation', conversation] : [])];
       return runJsonl(path, args, { cwd: req.cwd, signal, log: this.log }, (line) => s.handle(tryParseJson(line)));
     };
-    let res = await once(brief + req.prompt + hint, req.sessionId);
+    let res = await once(briefed(req, turnText(req.turn ?? req.prompt, { readonly: hint })), req.sessionId);
     // Text, tools and tokens of every attempt add up to one reply.
     for (let retry = 1; retry <= GLITCH_RETRIES && !res.aborted && s.conversationId && glitched(s, res); retry++) {
       this.log.info(`agy: the run ended without an answer (${truncate(failure(s, res), 120)}), resuming ${s.conversationId} (${retry}/${GLITCH_RETRIES})`);
-      res = await once(prompts().glitchGemini + hint, s.conversationId);
+      res = await once(turnText(prompts().glitchGemini, { readonly: hint }), s.conversationId);
     }
     const sessionId = s.conversationId ?? req.sessionId;
     if (sessionId && dirs.length) this.extraDirs.set(sessionId, dirs);
@@ -151,7 +151,6 @@ export class GeminiAdapter implements AgentAdapter {
    */
   private async runAcp(path: string, req: RunRequest, images: SessionImages, inbox: AcpInbox | undefined, signal: AbortSignal): Promise<RunOutcome> {
     const editable = req.autonomy === 'auto';
-    const brief = !req.sessionId && req.systemPrompt ? `${req.systemPrompt}\n\n---\n\n` : '';
     const dirs = outermost([...((req.sessionId && this.extraDirs.get(req.sessionId)) || []), ...outsideDirs(req.prompt, req.cwd)]);
     let asked = false;
     const ask = this.userQuestions(req.autonomy) && acceptsQuestions(req) ? req.askUser : undefined;
@@ -180,7 +179,7 @@ export class GeminiAdapter implements AgentAdapter {
         emit,
         signal,
       );
-    const { window, ...first } = await turn(brief + req.prompt, req.sessionId, images.on);
+    const { window, ...first } = await turn(briefed(req, turnText(req.turn ?? req.prompt)), req.sessionId, images.on);
     let out: RunOutcome = first;
     // The member card's context (P01S12): agy's own figure for the session, not an estimate from the tokens.
     let last = window;

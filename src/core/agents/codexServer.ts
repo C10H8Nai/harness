@@ -4,7 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { t } from '../../i18n';
-import type { AgentEvent, Autonomy, RunInbox, RunOutcome, RunRequest, SteerResult, Usage } from '../types';
+import type { AgentEvent, Autonomy, RunInbox, RunOutcome, RunRequest, SteerResult, TurnParts, Usage } from '../types';
+import { turnText } from '../prompts/assemble';
 import { type Logger, launcher, nullLogger, truncate, tryParseJson } from '../proc';
 import { shortPath } from './claude';
 import { acceptsQuestions } from '../questions';
@@ -414,7 +415,7 @@ export function withOwnInstructions(read: any, systemPrompt: string | undefined)
  * effort, folder, sandbox and schema, and turns the thread's notifications into Harness events until the turn ends.
  * Approval is always "never", as with `codex exec`: tools cannot escalate their permissions. Only the private question tool accepts input.
  */
-export async function runCodexTurn(server: CodexServer, req: RunRequest, autonomy: Autonomy, prompt: string, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
+export async function runCodexTurn(server: CodexServer, req: RunRequest, autonomy: Autonomy, message: TurnParts | string, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
   if (signal.aborted) return { ok: false, text: '', sessionId: req.sessionId, error: t().cli.stopped, sessionLost: false };
   const inbox = req.inbox && !req.ephemeral ? new CodexInbox(server, req.inbox, signal, onEvent) : undefined;
   const ask = acceptsQuestions(req) ? req.askUser : undefined;
@@ -491,10 +492,10 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
     if (signal.aborted) return turn.outcome(threadId);
     // Codex isn't shown its MCP tools and has to look them up: without their names in the message, a small model
     // answers as if it had none. How to use them is in the standing rules.
-    const tools = turn.cards ? `\n\n[Harness] Tools on offer: ask_user${req.memberTool ? ', ask_member, reply_member' : ''}.` : '';
+    const tools = turn.cards ? ['ask_user', ...(req.memberTool ? ['ask_member', 'reply_member'] : [])] : undefined;
     const reply = await server.request('turn/start', {
       threadId,
-      input: [{ type: 'text', text: prompt + tools, text_elements: [] }],
+      input: [{ type: 'text', text: turnText(message, { tools }), text_elements: [] }],
       cwd: req.cwd,
       approvalPolicy: 'never',
       sandboxPolicy: sandbox.policy,

@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import { t } from '../../i18n';
 import { launcher } from '../proc';
 import type { RunRequest, SteerResult } from '../types';
+import { turnText } from '../prompts/assemble';
 import { OpenCodeMembers, openCodeForm, type OpenCodeTimers } from './opencodeQuestions';
 
 type Options = {
@@ -165,7 +166,7 @@ export async function runInteractive(o: Options): Promise<boolean> {
     let cancelled = false;
     if (req.textTurn && !req.textTurn()) throw Error(t().question.localUnavailable);
     // How to use them is in the standing rules. Named here too, or a local model at times answers as if it had none.
-    let first = await prompt(req.textTurn ? o.prompt : `${o.prompt}\n\n[Harness] Tools on offer: ${['question', ...(mcp?.names ?? [])].join(', ')}.`);
+    let first = await prompt(req.textTurn ? o.prompt : turnText(req.turn ?? o.prompt, { tools: ['question', ...(mcp?.names ?? [])] }));
     handle({ sessionID: session.id });
     if (req.inbox && mcp) {
       writable = true;

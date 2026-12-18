@@ -141,6 +141,22 @@ export type MemberTool = (name: 'ask_member' | 'reply_member', args: unknown, se
   (accepted: boolean) => void;
 export type AskUser = (questions: Question[], send: (reply: QuestionReply) => boolean) => (accepted: boolean) => void;
 
+/** What one turn's message is made of, before the adapter adds anything (P01S27C02, `prompts/assemble.ts`). */
+export interface TurnParts {
+  /** The names in the chat changed since the session last heard them. */
+  renamed?: string;
+  /** What the team said since the member last read. */
+  context?: string;
+  /** What changed in the standing rules, for a CLI that keeps them itself. */
+  news?: string;
+  /** The reminder to write a suggestion. */
+  nudge?: string;
+  /** The work itself: the user's words, a handoff, a review. */
+  task: string;
+  /** A read-only side answer. */
+  side?: boolean;
+}
+
 /** A single call into an agent CLI. */
 export interface RunRequest {
   /** Text-only question turn. Check the live owner immediately before sending. Never fall back to a new session. */
@@ -152,6 +168,11 @@ export interface RunRequest {
   answering?: boolean;
   askUser?: AskUser;
   prompt: string;
+  /**
+   * The parts `prompt` was put together from (P01S27C02). An adapter that adds to the message builds it from these with
+   * `turnText`, so the order is decided in one place. Absent when the prompt was written whole.
+   */
+  turn?: TurnParts;
   cwd: string;
   model?: string;
   effort?: Effort;
