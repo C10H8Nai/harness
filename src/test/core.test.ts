@@ -3066,7 +3066,7 @@ test('native commands: run in the chat they were typed in, keep its session, and
   await compacting;
   assert.equal(runs.at(-1), 'claude h prompt');
   // Nothing follows a compaction: the reply to what was sent meanwhile is the user's to go on from (P01S27 D4).
-  assert.ok(sent.at(-1)!.includes(PREDICT_TRIGGER) && orch.conversation.messages.at(-1)!.predict);
+  assert.ok(sent.at(-1)!.split('\n').includes(PREDICT_TRIGGER) && orch.conversation.messages.at(-1)!.predict);
   assert.deepEqual(orch.conversation.followups ?? [], []);
   assert.deepEqual(orch.conversation.sessions.claude!.context, { used: 40, limit: 1000 });
   // The same after a command that ran as a turn.
@@ -3079,7 +3079,7 @@ test('native commands: run in the chat they were typed in, keep its session, and
   go();
   await greeting;
   assert.equal(runs.at(-1), 'claude n prompt');
-  assert.ok(sent.at(-1)!.includes(PREDICT_TRIGGER) && orch.conversation.messages.at(-1)!.predict);
+  assert.ok(sent.at(-1)!.split('\n').includes(PREDICT_TRIGGER) && orch.conversation.messages.at(-1)!.predict);
 
   // Stopped on its own while the CLI lists its commands, or while it compacts (P01S25C01): what was sent before goes back
   // to the input, what is sent after is read in the same session. Stop for everything starts nothing, as before.
