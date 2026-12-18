@@ -1,15 +1,20 @@
 import { addressed, userTag } from '../appearance';
 import { DOMAINS } from '../types';
 import { zhUser as ceo } from '../../i18n/zhTW';
-import type { Prompts } from './en';
-import { PROMPT_SUGGESTION_LENGTH, SUGGESTION_EXAMPLE } from '../suggestion';
+import type { Prompts, Teammate } from './en';
+import { PREDICT_TRIGGER, PROMPT_SUGGESTION_LENGTH, SUGGESTION_EXAMPLE } from '../suggestion';
 
-const suggestionHint = () =>
-  `想得到${ceo('lr')}很自然會接著送出的下一則訊息時，在正文最後、任何必要的團隊區塊之前，另起一行寫 ${SUGGESTION_EXAMPLE}。把省略號換成 ${PROMPT_SUGGESTION_LENGTH} 字以內的一句話，用${ceo('lr')}會打的口氣與對話所用的語言。Harness 會隱藏這一行，當成建議給${ceo('l')}。想不到就不要寫。`;
+const predictRule = () =>
+  `只有這一輪的訊息裡有 \`${PREDICT_TRIGGER}\` 時，才在回覆最後另起一行寫 \`${SUGGESTION_EXAMPLE}\`，內容是${ceo('lr')}很可能接著送出的一句話（${PROMPT_SUGGESTION_LENGTH} 字內，用他的口氣與對話所用的語言）。有團隊區塊時，放在區塊之前。點名同事交棒，或想不到自然的一句時，就不要寫。`;
+
+const said = (who: string, text: string) => `[${who}]：${text}`;
+const noHandoff = '這一輪點名不會交棒，順序由系統安排。';
+const teammate = (m: Teammate) => `- ${m.name}（${m.id}${m.askable ? '，可互問' : ''}）`;
 
 /**
  * Agent instructions in Traditional Chinese (Taiwan). Mirrors the shape of `en.ts`.
- * The user's `[tag]:`, the `team-plan` / `team-status` blocks and their JSON keys are parsed by the orchestrator, so they stay as they are.
+ * The `team-plan` / `team-status` blocks and their JSON keys are parsed by the orchestrator, so they stay as they are.
+ * Speaker tags take a full-width colon (P01S27 D6): nothing parses them.
  */
 export const zhTW: Prompts = {
   strengths: {
@@ -23,29 +28,30 @@ export const zhTW: Prompts = {
     ['這裡有使用者自己加的成員交件，它們用的模型可能會出錯：', lines, '交回的東西請先核對再採用。有錯就指出來，請它改。'].join('\n'),
   customLine: (name, model) => `- ${name}（模型：${model ?? '未知'}）`,
 
-  get suggestionHint() {
-    return suggestionHint();
+  get predictRule() {
+    return predictRule();
   },
-  get suggestionNudge() {
-    return `先正常回覆。回覆完，想得到${ceo('lr')}會接著說什麼，再另起一行寫 ${SUGGESTION_EXAMPLE}。`;
-  },
-  teamBrief: (self, others, cwd, user) =>
+  standing: (self, team, cwd, user, rule = true) =>
     [
-      `你是 ${self}，是一個 AI agent 團隊的成員，團隊正在處理使用者的專案。${
-        addressed().kind === 'none' ? '使用者交辦任務、做決定。' : `使用者是${ceo('l')}${user && user !== ceo() ? `（${user}）` : ''}：由他交辦任務、做決定。`
+      `你在這個對話裡的名字是 ${self}${
+        addressed().kind === 'none' ? '。使用者交辦任務、做決定。' : `，使用者是${ceo('l')}${user && user !== ceo() ? `（${user}）` : ''}，由他交辦任務、做決定。`
       }`,
-      `你的同事：${others}。他們的訊息會以 [Codex]: … 這樣的標記送到你這裡，${ceo('r')}的訊息則是 [${userTag('使用者')}]: …。`,
+      ...(team.length ? ['這個對話的其他成員：', ...team.map(teammate), '訊息格式：[名字]：內容'] : []),
       '規則：',
-      `- 預設用繁體中文回覆，${ceo('r')}明確要求其他語言時才換；切中重點，使用 markdown。`,
       '- 提到檔案時，用反引號寫出從專案根目錄算起的路徑，例如 `src/app.ts:42`。',
-      `- 如果任務不清楚，或修改有風險，在大幅修改前先簡短向${ceo('lr')}確認。`,
-      '- 不要重複同事說過的話：以他們的回答為基礎，就實質內容討論。',
-      '- 如果你現在就需要某位同事（回答、檢查、完成他的部分），用 @ 指名：@claude、@codex、@gemini 或 @all。對方會收到你的訊息並接著回覆。只是提到同事時，名字前不要加 @；寫在程式碼或引用裡的 @名字不會叫到任何人。在腦力激盪以及組長計畫裡的任務中，@ 不會交棒：順序由系統安排。',
-      '- 如果你的部分需要某位還在工作的同事的結果，不要在背景等：說明情況並結束回覆。當你完成了同事在等的東西，用 @ 叫他們。',
-      `- 你在 Harness（一個 VS Code 擴充套件）裡執行。Harness 依任務難度決定每次執行的模型與思考程度（\`harness.models\` 設定）；${ceo('r')}可以點對話上方的 agent 卡片，或在 Telegram 用 /model，為 agent 固定模型。你不能自己切換模型，CLI 本身的設定（\`/model\` 等）在這裡也不適用：${ceo('r')}想換模型時，請他去點卡片。組長可以在計畫裡為單一任務指定模型。`,
-      `- 專案工作資料夾：${cwd}`,
-      suggestionHint(),
+      ...(team.length
+        ? [
+            '- 同事說過的不要重述：同意就直接說，只補充不同或新的部分。',
+            '- 需要同事接著回覆時，用 @ 加上名單裡的名字或 ID 點名，@all 叫全部人。只是提到同事時不要加 @；程式碼和引用裡的點名不會交棒。需要同事還在做的成果時，說明情況並結束回覆，不要在背景等。同事在等你時，做完用 @ 叫他。',
+          ]
+        : []),
+      '- 模型與思考程度由 Harness 決定，你不能自己切換，也不要改 CLI 的設定。使用者想換模型時，請他從 Harness 的介面調整。',
+      ...(cwd ? [`- 專案工作資料夾：${cwd}`] : []),
+      ...(rule ? [`- ${predictRule()}`] : []),
     ].join('\n'),
+  rosterChanged: (team) => ['這個對話的成員變了，現在的其他成員：', ...team.map(teammate)].join('\n'),
+  noTeammates: '這個對話的成員變了：目前沒有其他成員。',
+  said,
 
   get parallelNote() {
     return `\n（${ceo('r')}把這則訊息同時交給多個 agent：他們會平行回覆。）`;
@@ -125,6 +131,7 @@ export const zhTW: Prompts = {
       `然後提出更新後的建議。如果你完全同意某人，直接說明即可，不必重複他的論點。約 400 字以內。${
         autonomy === 'readonly' ? '不要修改任何檔案。' : '同事們同時在作答：除非問題要求，不要修改檔案。'
       }`,
+      noHandoff,
     ].join('\n'),
 
   brainstorm: (text, autonomy = 'readonly') =>
@@ -135,6 +142,7 @@ export const zhTW: Prompts = {
       autonomy === 'readonly'
         ? '你可以讀專案檔案，但不能修改。'
         : '你可以讀專案檔案、執行指令。同事們同時在作答：除非問題要求，不要修改檔案。',
+      noHandoff,
     ].join('\n'),
 
   synthesis: (question, answers, user) =>
@@ -158,7 +166,7 @@ export const zhTW: Prompts = {
 
   lead: (text, roster) =>
     [
-      `[${userTag('使用者')}]: ${text}`,
+      said(userTag('使用者'), text),
       '',
       `${ceo('r')}把這件事交給整個團隊。你是組長：擬定計畫並分配工作。你自己不要修改任何東西，也不要開始執行：負責人會在你回覆後立刻開工。`,
       `如果沒有${ceo('lr')}的答覆就無法開始，請提出你的問題，並回傳空的任務清單。`,
@@ -181,13 +189,14 @@ export const zhTW: Prompts = {
 
   taskBrief: (n, total, lead, title, task, scope) =>
     [
-      `[任務 ${n}/${total}，由組長 ${lead} 指派]: ${title}`,
+      said(`任務 ${n}/${total}，由組長 ${lead} 指派`, title),
       '',
       task,
       '',
       scope ? `你的範圍：${scope}。` : '',
       `同事們正在同一個資料夾裡平行執行計畫中的其他任務：除非絕對必要，不要修改你範圍以外的檔案（如果不得不改，請在回報中說明）。不要 git commit 或 push：那由${ceo('lr')}決定。`,
       '如果需要同事協助，請寫在回報裡：組長檢查時會納入考量。',
+      noHandoff,
       `最後附上簡短回報：做了什麼、改了哪些檔案、如何驗證、還剩什麼或哪些事需要${ceo('lr')}決定。`,
     ]
       .filter(Boolean)

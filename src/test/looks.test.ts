@@ -14,11 +14,12 @@ import {
   rosterLine,
   setLooks,
   titleProblem,
+  userName,
   type AgentLook,
 } from '../core/appearance';
 import { handoffMentions, parseMentions } from '../core/mentions';
 import { Orchestrator } from '../core/orchestrator';
-import { teamBrief } from '../core/prompts/assemble';
+import { standingRules } from '../core/prompts/assemble';
 import { prompts } from '../core/prompts';
 import { Router } from '../core/router';
 import type { AgentAdapter, AgentId, RunRequest } from '../core/types';
@@ -26,6 +27,9 @@ import { setLocale, t, teamStatusLabel } from '../i18n';
 
 setLocale('en');
 
+
+/** Claude's standing rules next to one colleague, with the user's name as the looks give it. */
+const brief = () => standingRules({ self: 'Claude', user: userName(), team: [{ id: 'codex', name: 'Codex', askable: false }] });
 test('looks: an address is not a call, even right after Chinese text', () => {
   assert.deepEqual(parseMentions('寄到客服@team.example 就好'), { agents: [], all: false });
   assert.deepEqual(parseMentions('客服@codex.dev'), { agents: [], all: false });
@@ -52,12 +56,12 @@ test('looks: the user gets a name too; agents learn it and can’t take it', () 
   assert.deepEqual(cleanLook('user', { name: 'ceo', title: 'Editor' }, looks), { name: 'ceo', title: 'Editor' });
   setLooks(looks);
   try {
-    assert.match(teamBrief('claude', '/tmp/p'), /The user is the CEO, A:/);
+    assert.match(brief(), /The user is the CEO, A:/);
     assert.deepEqual(parseMentions('@A'), { agents: [], all: false });
   } finally {
     setLooks({});
   }
-  assert.match(teamBrief('claude', '/tmp/p'), /The user is the CEO:/);
+  assert.match(brief(), /The user is the CEO:/);
   // The moderator's questions go to the user by name.
   assert.match(prompts().synthesis('q', 'a', 'A'), /Questions for A/);
   assert.match(prompts().synthesis('q', 'a'), /Questions for the CEO/);
@@ -68,7 +72,7 @@ test('looks: the user picks a title; cleared, their name stands in, then a plain
   assert.deepEqual(addressed({}), { kind: 'default' });
   assert.equal(prompts().parallelNote, '\n(The CEO addressed this message to several agents: they reply in parallel.)');
   assert.equal(t().notices.stopQueued, 'the CEO has a new message, it goes first.');
-  assert.match(prompts().lead('x', 'r'), /^\[CEO\]: x\n\nThe CEO gave this/);
+  assert.match(prompts().lead('x', 'r'), /^\[CEO\] : x\n\nThe CEO gave this/);
   const cases: [AgentLook, string, RegExp][] = [
     [{ name: 'A', title: '老闆' }, '老闆', /The user is 老闆, A:/],
     [{ name: 'A', title: '' }, 'A', /The user is A:/],
@@ -77,11 +81,11 @@ test('looks: the user picks a title; cleared, their name stands in, then a plain
   for (const [user, tag, identity] of cases) {
     setLooks({ user });
     try {
-      const brief = teamBrief('claude', '/tmp/p');
+      const rules = brief();
       assert.equal(prompts().userTag, tag);
-      assert.match(brief, identity);
-      assert.ok(brief.includes(`messages as [${tag}]: …`), brief);
-      assert.doesNotMatch(brief + prompts().lead('x', 'r') + prompts().synthesis('q', 'a', user.name) + prompts().stronger + t().notices.stopQueued, /CEO/);
+      assert.match(rules, identity);
+      assert.ok(prompts().lead('x', 'r').startsWith(`[${tag}] : x`));
+      assert.doesNotMatch(rules + prompts().lead('x', 'r') + prompts().synthesis('q', 'a', user.name) + prompts().stronger + t().notices.stopQueued, /CEO/);
     } finally {
       setLooks({});
     }
@@ -96,7 +100,7 @@ test('looks: the user picks a title; cleared, their name stands in, then a plain
     assert.equal(teamStatusLabel({ status: 'blocked', reason: '', who: 'Boss' }), 'Boss’s decision needed');
     assert.equal(teamStatusLabel({ status: 'blocked', reason: '' }), 'CEO decision needed');
     setLocale('ru');
-    assert.match(prompts().lead('x', 'r'), /^\[老闆\]: x\n\n老闆 поручил/);
+    assert.match(prompts().lead('x', 'r'), /^\[老闆\] : x\n\n老闆 поручил/);
     // Outside the nominative a custom title follows a declined noun, as written.
     assert.match(prompts().synthesis('q', 'a'), /Вопросы к пользователю «老闆»/);
     assert.match(t().notices.stopQueued, /^у пользователя «老闆» новое сообщение/);
@@ -113,12 +117,12 @@ test('looks: the user picks a title; cleared, their name stands in, then a plain
     assert.equal(prompts().userTag, '使用者');
     assert.match(prompts().synthesis('q', 'a'), /\*\*給使用者的問題\*\*/);
     setLooks({ user: { name: 'A', title: '老闆' } });
-    assert.match(teamBrief('claude', '/tmp/p'), /使用者是老闆（A）：.*\n.*老闆的訊息則是 \[老闆\]: …。/);
-    assert.match(teamBrief('claude', '/tmp/p'), /先簡短向老闆確認/);
+    assert.match(brief(), /使用者是老闆（A），由他交辦任務/);
+    assert.match(brief(), /內容是老闆很可能接著送出/);
     assert.equal(t().notices.stopQueued, '老闆有新訊息，優先處理。');
     assert.equal(teamStatusLabel({ status: 'blocked', reason: '', who: 'Project Lead' }), '需要 Project Lead 決定');
     setLooks({ user: { title: 'Project Lead' } });
-    assert.match(teamBrief('claude', '/tmp/p'), /先簡短向 Project Lead 確認/);
+    assert.match(brief(), /內容是 Project Lead 很可能接著送出/);
   } finally {
     setLocale('en');
     setLooks({});
@@ -235,12 +239,12 @@ test('looks: a conversation that began under the old names hears the new ones on
     await orch.send('@codex 謝謝', prefs);
     const [titled, after] = prompts.codex!.slice(-2);
     assert.match(titled, /Names in this chat have changed.*老闆 = A/);
-    assert.match(titled, /\[老闆\]: @codex 請搜尋 CEO\.md/);
+    assert.match(titled, /\[老闆\] : @codex 請搜尋 CEO\.md/);
     assert.doesNotMatch(titled.replace('CEO.md', ''), /CEO/);
     assert.doesNotMatch(after, /Names in this chat have changed/);
     // A colleague reading the chat for the first time sees the same tag on every message of the user's.
     await orch.send('@claude 你也看看', prefs);
-    assert.match(prompts.claude!.at(-1)!, /\[老闆\]: @codex 請搜尋 CEO\.md/);
+    assert.match(prompts.claude!.at(-1)!, /\[老闆\] : @codex 請搜尋 CEO\.md/);
     assert.doesNotMatch(prompts.claude!.at(-1)!, /\[CEO\]/);
   } finally {
     setLooks({});
@@ -312,9 +316,10 @@ test('looks: the chat and the prompts use the new name, and say who is behind it
     assert.equal(initials('codex', 'Cx'), '助');
     assert.equal(initials('gemini', 'Gm'), 'No');
     assert.equal(initials('claude', 'Cl'), 'Cl');
-    const brief = teamBrief('codex', '/tmp/p');
-    assert.match(brief, /You are 助手 \(Codex\)/);
-    assert.match(brief, /Your colleagues: Claude, Nova \(Gemini\)/);
+    // The roster gives each name with the ID behind it (P01S27 D2 A02).
+    const rules = standingRules({ self: agentName('codex'), team: (['claude', 'gemini'] as const).map((id) => ({ id, name: agentName(id), askable: false })) });
+    assert.match(rules, /^Your name in this chat is 助手\./);
+    assert.match(rules, /\n- Claude \(claude\)\n- Nova \(gemini\)\n/);
   } finally {
     setLooks({});
   }

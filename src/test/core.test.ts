@@ -24,7 +24,9 @@ import { CodexQuestions } from '../core/agents/codexQuestions';
 import { resolveLocale, setLocale, t } from '../i18n';
 import { handoffMentions, parseMentions } from '../core/mentions';
 import { Orchestrator, discussionTier, mentionTaken, mergeBackground, newConversation, sessionContext } from '../core/orchestrator';
-import { teamBrief } from '../core/prompts/assemble';
+import { setLooks } from '../core/appearance';
+import { standingRules, turnText } from '../core/prompts/assemble';
+import { PREDICT_TRIGGER } from '../core/suggestion';
 import { nullLogger, resolveBinary, runJsonl } from '../core/proc';
 import { supportsHistoryLock, Writer } from '../host/historyLock';
 import { SharedHistory } from '../host/sharedHistory';
@@ -466,7 +468,7 @@ test('custom members: a lost session brings back their own replies; checks name 
   const [lost, fresh] = runs.slice(1);
   assert.equal(lost.req.sessionId, 'ses_lost');
   assert.equal(fresh.req.sessionId, undefined, 'started afresh');
-  assert.match(fresh.req.prompt, /\[Qwen\]: I picked heron\.txt/, 'with its own earlier reply in the context');
+  assert.match(fresh.req.prompt, /\[Qwen\] : I picked heron\.txt/, 'with its own earlier reply in the context');
   assert.equal(orch.conversation.sessions.qwen?.id, 'ses_new');
 
   plugin = true;
@@ -588,7 +590,8 @@ test('i18n: the locale follows the setting or VS Code; prompts, strengths and la
   assert.equal(resolveLocale('ru', 'en'), 'ru');
   assert.equal(resolveLocale(undefined, 'en'), 'en');
 
-  assert.match(teamBrief('codex', '/p'), /^You are Codex, a member/);
+  const brief = () => standingRules({ self: 'Codex', team: [] });
+  assert.match(brief(), /^Your name in this chat is Codex\./);
   assert.match(router.roster(ctx()), /- Claude \(agent: "claude"\): architecture and complex .* Subscription limit used: 0%\./);
   const custom = new Router(() => ({ ...config, strengths: { codex: 'only tests' } }), {} as never, () => tmpdir());
   assert.match(custom.roster(ctx()), /"codex"\): only tests /);
@@ -596,7 +599,7 @@ test('i18n: the locale follows the setting or VS Code; prompts, strengths and la
 
   setLocale('ru');
   try {
-    assert.match(teamBrief('codex', '/p'), /^Ты — Codex, участник/);
+    assert.match(brief(), /^Твоё имя в этом чате — Codex\./);
     assert.match(router.roster(ctx()), /архитектура и сложные .* Лимит подписки израсходован на 0%\./);
     assert.equal(heuristicAssessment('').reason, 'эвристика по тексту');
   } finally {
@@ -612,18 +615,20 @@ test('i18n: Traditional Chinese follows the setting or VS Code, and keeps the ma
   assert.equal(resolveLocale('zh-tw', 'en'), 'zh-tw');
   assert.equal(resolveLocale('en', 'zh-tw'), 'en');
 
-  const marker = (text: string) => text.split('\n').filter((l) => /^(\[CEO\]: |```|\{")/.test(l)).map((l) => l.replace(/"(title|task|reason)": "[^"]*"/g, '"$1": ""'));
+  // The speaker tag's colon follows the language (P01S27 D6): only who speaks has to match.
+  const marker = (text: string) => text.split('\n').filter((l) => /^(\[CEO\](?: : |：)|```|\{")/.test(l)).map((l) => l.replace(/"(title|task|reason)": "[^"]*"/g, '"$1": ""').replace(/^\[CEO\](?: : |：).*/, '[CEO]'));
   const english = [prompts().lead('goal', 'roster'), prompts().report('goal', 2, 'tasks', 'roster')].map(marker);
 
   setLocale('zh-tw');
   try {
-    assert.match(teamBrief('codex', '/p'), /^你是 Codex，是一個 AI agent 團隊的成員/);
+    assert.match(standingRules({ self: 'Codex', team: [] }), /^你在這個對話裡的名字是 Codex，使用者是 CEO，由他交辦任務、做決定。/);
     assert.match(router.roster(ctx()), /- Claude（agent: "claude"）：架構與程式庫中複雜的.*訂閱額度已用 0%。/);
     assert.equal(heuristicAssessment('').reason, '依文字判斷');
     assert.equal(t().composer.autonomy.full.label, '完全存取');
     const chinese = [prompts().lead('goal', 'roster'), prompts().report('goal', 2, 'tasks', 'roster')].map(marker);
     assert.deepEqual(chinese, english, 'the [CEO] label and the team-plan / team-status blocks are the same in every language');
-    assert.equal(english[0][0], '[CEO]: goal');
+    assert.equal(english[0][0], '[CEO]');
+    assert.match(prompts().lead('goal', 'roster'), /^\[CEO\]：goal\n/, 'a full-width colon in Chinese');
     assert.ok(english[1].includes('```team-status'));
   } finally {
     setLocale('en');
@@ -1075,7 +1080,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     const turnId = 'U' + counter('turns');
     const text = p.input[0].text;
     log({ turn: turnId, threadId: p.threadId, text });
-    const steps = o.scripts[Object.keys(o.scripts).find((key) => text.split('[Harness]')[0].includes(key))];
+    // The task is the message's last block, after what Harness says about the turn (P01S27 D1).
+    const steps = o.scripts[Object.keys(o.scripts).find((key) => text.split('\\n\\n---\\n\\n').at(-1).includes(key))];
     if (steps?.[0]?.collide) {
       for (const method of ['item/tool/requestUserInput', 'item/fileChange/requestApproval', 'item/commandExecution/requestApproval', 'item/tool/call']) {
         out({ id: m.id, method, params: { threadId: p.threadId, turnId, questions: [{ id: 'wrong' }] } });
@@ -2870,7 +2876,7 @@ test('P01S15C04: an OpenCode teammate can be woken or reached on its existing wo
     }
     const request = ask(0, 'maid');
     assert.deepEqual(calls.map((call) => call.agent), ['claude', 'maid']);
-    assert.match(calls[0].req.systemPrompt!, /maid \(Maid\)/);
+    assert.match(calls[0].req.systemPrompt!, /\n- Maid \(maid, can be asked\)\n/);
     const maid = calls[1];
     assert.equal(maid.req.sessionId, 'maid-old');
     assert.equal(maid.req.autonomy, 'readonly');
@@ -2964,13 +2970,17 @@ test('native commands: what counts as a command, and what each CLI lists (P01S16
 
 test('native commands: run in the chat they were typed in, keep its session, and wait while a message is routed (P01S16C01)', async () => {
   const runs: string[] = [];
+  const sent: string[] = [];
   const compacts: string[] = [];
   let hold = Promise.resolve();
+  let commandHold = Promise.resolve();
   const fake = (id: AgentId): AgentAdapter => ({
     id,
     detect: async () => ({ id, installed: true }),
     run: async (req) => {
       runs.push(`${id} ${req.sessionId ?? 'new'} ${req.native ? '/' + req.native.name : 'prompt'}`);
+      sent.push(req.prompt);
+      if (req.native) await commandHold;
       if (req.native && req.sessionId === 'lost') return { ok: false, text: '', error: 'No conversation found with session ID: lost' };
       return { ok: true, text: 'ok', sessionId: req.sessionId ?? `${id}-new` };
     },
@@ -3055,8 +3065,21 @@ test('native commands: run in the chat they were typed in, keep its session, and
   free();
   await compacting;
   assert.equal(runs.at(-1), 'claude h prompt');
+  // Nothing follows a compaction: the reply to what was sent meanwhile is the user's to go on from (P01S27 D4).
+  assert.ok(sent.at(-1)!.includes(PREDICT_TRIGGER) && orch.conversation.messages.at(-1)!.predict);
   assert.deepEqual(orch.conversation.followups ?? [], []);
   assert.deepEqual(orch.conversation.sessions.claude!.context, { used: 40, limit: 1000 });
+  // The same after a command that ran as a turn.
+  let go!: () => void;
+  commandHold = new Promise<void>((r) => (go = r));
+  orch.load(chat('n'));
+  const greeting = orch.nativeCommand('@claude /greet', 'claude', 'greet', '', async () => greet, prefs);
+  for (let i = 0; i < 200 && runs.at(-1) !== 'claude n /greet'; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(orch.hang('g1', 'and then the docs', 'claude', Date.now()), 'hangs under the command');
+  go();
+  await greeting;
+  assert.equal(runs.at(-1), 'claude n prompt');
+  assert.ok(sent.at(-1)!.includes(PREDICT_TRIGGER) && orch.conversation.messages.at(-1)!.predict);
 
   // Stopped on its own while the CLI lists its commands, or while it compacts (P01S25C01): what was sent before goes back
   // to the input, what is sent after is read in the same session. Stop for everything starts nothing, as before.
@@ -4199,7 +4222,7 @@ test('P01S15C02: answer B before A on the same server, with matching MCP ids and
   }
   const notices = log.filter((m) => m.advertised).map((m) => m.advertised);
   assert.equal(notices.length, 2);
-  assert.deepEqual(turns.map((m) => m.params.input[0].text).sort(), ['A', 'B'].map((x) => x + '\n\n[Harness] Tools on offer: ask_user.'), 'their names only: Codex has to look its tools up (P01S22)');
+  assert.deepEqual(turns.map((m) => m.params.input[0].text).sort(), ['A', 'B'].map((x) => '[Harness] Tools on offer: ask_user.\n\n---\n\n' + x), 'their names only: Codex has to look its tools up (P01S22)');
   for (const hint of [...notices, codex.standing.tools]) {
     assert.match(hint, /ask_user.*not request_user_input_async/);
     assert.match(hint, /wait on the same cell until/);
@@ -4298,7 +4321,7 @@ test('P01S15C02: reject secret and misdirected requests, keep plain text and one
   assert.ok(calls[0].params.config);
   assert.deepEqual(calls.slice(1).map((r) => r.params.config), [undefined, undefined, undefined]);
   const inputs = fake.log().filter((r) => r.method === 'turn/start').map((m) => m.params.input[0].text);
-  assert.deepEqual(inputs, ['simple\n\n[Harness] Tools on offer: ask_user.', 'simple', 'simple', 'simple']);
+  assert.deepEqual(inputs, ['[Harness] Tools on offer: ask_user.\n\n---\n\nsimple', 'simple', 'simple', 'simple']);
   for (const bad of ['thread', 'turn', 'call']) assert.equal((await run(bad)).ok, true);
   for (const prompt of ['invalid', 'gone']) {
     assert.equal((await run(prompt)).ok, prompt === 'invalid');
@@ -4812,7 +4835,7 @@ test('P01S20C02: what a member can ask comes from its adapter and the work, neve
   bare.adapters.codex = { id: 'codex', detect: bare.adapters.codex.detect, run: bare.adapters.codex.run };
   declare(bare, 'maid', 'claude');
   const run = bare.send('@claude work');
-  assert.match(bare.calls[0].req.systemPrompt!, /Teammate IDs for ask_member: maid \(Maid\)$/, 'only those who can answer are listed');
+  assert.match(bare.calls[0].req.systemPrompt!, /\n- Codex \(codex\)\n- Gemini \(gemini\)\n- Maid \(maid, can be asked\)\n/, 'only those who can answer are marked');
   assert.equal(bare.ask(0, 'codex').log[0].reason, 'unsupported');
   assert.equal(bare.calls.length, 1);
   bare.ask(0, 'maid');
@@ -4821,14 +4844,15 @@ test('P01S20C02: what a member can ask comes from its adapter and the work, neve
   const alone = bare.send('@codex work');
   assert.equal(tools(bare.calls[2]), '');
   await done(bare, alone, 2);
-  // The list is only for members the user added, in this chat, who can answer.
-  for (const [listed, change] of [[true, () => {}], [false, (s) => s.off.add('maid')], [false, (s) => declare(s, 'maid', 'maid in text')]] as [boolean, (s: ReturnType<typeof memberSession>) => void][]) {
+  // Every member in this chat is listed, built-in or added; only those who can answer are marked (P01S27 D2 A02).
+  for (const [maid, change] of [['- Maid (maid, can be asked)\n', () => {}], ['', (s) => s.off.add('maid')], ['- Maid (maid)\n', (s) => declare(s, 'maid', 'maid in text')]] as [string, (s: ReturnType<typeof memberSession>) => void][]) {
     const s = memberSession('readonly', true);
     change(s);
     const work = s.send('@claude work');
     const { systemPrompt } = s.calls[0].req;
-    assert.equal(systemPrompt!.includes('Teammate IDs for ask_member: codex (' + AGENT_LABELS.codex + '), maid (Maid)'), listed);
-    assert.equal(systemPrompt!.includes('Teammate IDs'), listed);
+    assert.ok(systemPrompt!.includes(`- ${AGENT_LABELS.codex} (codex, can be asked)\n`), systemPrompt);
+    assert.equal(systemPrompt!.includes('- Maid (maid'), !!maid);
+    assert.ok(systemPrompt!.includes(maid), systemPrompt);
     await done(s, work);
   }
   // One member on two pages: the setting counts from the next run, and running work keeps what it started with.
@@ -5025,7 +5049,7 @@ test('P01S15C03: Codex checks the MCP method, arguments and receipt on the resum
   assert.deepEqual(invoked, ['ask_member', 'reply_member']);
   assert.deepEqual(received, [true, false]);
   assert.deepEqual(log.filter((m) => m.allowed).map((m) => m.allowed), [['ask_user', 'ask_member', 'reply_member'], ['ask_user']]);
-  assert.deepEqual(log.filter((m) => m.turn).map((m) => m.text), ['pair\n\n[Harness] Tools on offer: ask_user, ask_member, reply_member.', 'solo\n\n[Harness] Tools on offer: ask_user.']);
+  assert.deepEqual(log.filter((m) => m.turn).map((m) => m.text), ['[Harness] Tools on offer: ask_user, ask_member, reply_member.\n\n---\n\npair', '[Harness] Tools on offer: ask_user.\n\n---\n\nsolo']);
   assert.deepEqual(log.filter((m) => m.received).map((m) => !!m.reply.result.isError), [false, false, true, true]);
   ctx.mock.method(CodexQuestions.prototype, 'config', async () => { throw new Error('unavailable'); });
   const inbox: RunInbox = {};
@@ -5037,7 +5061,7 @@ test('P01S15C03: Codex checks the MCP method, arguments and receipt on the resum
 
 });
 
-test('P01S22C01: standing rules stay out of the chat; a session under way only hears what changed', async (ctx) => {
+test('P01S22C01, P01S27C03: standing rules stay out of the chat; a session under way only hears what changed', async (ctx) => {
   registerMembers([{ id: 'maid', label: 'Maid' }], mentionTaken);
   ctx.after(() => registerMembers([]));
   const s = memberSession('readonly', true);
@@ -5050,29 +5074,32 @@ test('P01S22C01: standing rules stay out of the chat; a session under way only h
     await run;
     return req;
   };
-  const hint = prompts().suggestionHint;
-  const rules = [hint, 'Use ask_member only for facts', 'Teammate IDs for ask_member: codex'];
+  const rule = prompts().predictRule;
+  const rules = [rule, 'Use ask_member only for facts', '- Maid (maid, can be asked)'];
   const told = (text = '') => rules.map((r) => text.split(r).length - 1);
+  const triggered = (req: RunRequest) => req.prompt.split(PREDICT_TRIGGER).length - 1;
+  const changed = 'The members of this chat changed';
 
   const first = await turn('@claude one');
   assert.deepEqual(told(first.systemPrompt), [1, 1, 1]);
+  assert.match(first.systemPrompt!, /\n- Codex \(codex, can be asked\)\n- Gemini \(gemini\)\n/, 'every member, marked when it can be asked');
   assert.deepEqual(told(first.prompt), [0, 0, 0]);
   const again = await turn('@claude two');
   assert.equal(again.systemPrompt, first.systemPrompt, 'given again, for the next compaction');
   assert.deepEqual(told(again.prompt), [0, 0, 0]);
-  const nudged = (req: RunRequest) => req.prompt.split(prompts().suggestionNudge).length - 1;
-  assert.deepEqual([first, again].map(nudged), [1, 1], 'one line, every turn');
-  // This session keeps the list it started with: a member who joins is told once.
+  assert.deepEqual([first, again].map(triggered), [1, 1], 'one line, every turn that ends with the user');
+  // This session keeps the list it started with: a member who leaves or joins is announced once.
   s.off.add('maid');
-  assert.match((await turn('@claude three')).prompt, /Teammate IDs for ask_member: codex \([^,\n]+\)\n/, 'nor can it ask one who left');
-  assert.deepEqual(told((await turn('@claude three again')).prompt), [0, 0, 0]);
+  const three = await turn('@claude three');
+  assert.match(three.prompt, new RegExp(`^${changed}\\. The other members now:\\n- Codex \\(codex, can be asked\\)\\n- Gemini \\(gemini\\)\\n`));
+  assert.ok(!(await turn('@claude three again')).prompt.includes(changed));
   s.off.delete('maid');
   assert.deepEqual(told((await turn('@claude four')).prompt), [0, 0, 1]);
   assert.deepEqual(told((await turn('@claude five')).prompt), [0, 0, 0]);
 
-  // A session from an older version may have lost the rules in a compaction. A command in between doesn't count as
-  // telling, nor does a run that failed before its turn.
-  delete s.conv.sessions.claude!.teammates;
+  // A session from before this version hears the rules once. A command in between doesn't count as telling, nor does a
+  // run that failed before its turn.
+  delete s.conv.sessions.claude!.rules;
   s.conv.sessions.claude!.names = 'before a rename';
   const calls = s.calls.length;
   const command = s.session.orch.nativeCommand('/x', 'claude', 'x', '', async () => ({ command: { name: 'x', kind: 'prompt' } as NativeCommand }), s.session.prefs);
@@ -5083,6 +5110,8 @@ test('P01S22C01: standing rules stay out of the chat; a session under way only h
   for (const error of ['database is locked', undefined]) {
     const six = await turn('@claude six', error);
     assert.deepEqual([...told(six.prompt), six.prompt.includes(renamed)], [1, 1, 1, true]);
+    // What changed comes first and the user's words last (P01S27 D1).
+    assert.ok(six.prompt.startsWith(renamed) && six.prompt.endsWith(`\n\n${PREDICT_TRIGGER}\n\n---\n\n[CEO] : @claude six`), six.prompt);
   }
   const seven = await turn('@claude seven');
   assert.deepEqual([...told(seven.prompt), seven.prompt.includes(renamed)], [0, 0, 0, false]);
@@ -5091,11 +5120,39 @@ test('P01S22C01: standing rules stay out of the chat; a session under way only h
   await turn('@maid one');
   s.off.add('codex');
   const maid = await turn('@maid two');
-  assert.ok(maid.sessionId && !maid.systemPrompt!.includes('codex ('));
-  assert.ok(!maid.prompt.includes('Teammate IDs') && !maid.prompt.includes(hint) && nudged(maid) === 1);
-  // A CLI with nowhere to keep them is reminded every turn, as before.
-  await turn('@gemini one');
-  assert.ok((await turn('@gemini two')).prompt.includes(hint));
+  assert.ok(maid.sessionId && !maid.systemPrompt!.includes('- Codex (codex'));
+  assert.ok(!maid.prompt.includes(changed) && !maid.prompt.includes(rule) && triggered(maid) === 1);
+  s.off.delete('codex');
+  // A CLI that hears the standing rules in its messages hears the rule for suggestions only with a turn that asks, once.
+  const once = (req: RunRequest) => [req.prompt.split(rule).length - 1, req.systemPrompt!.includes(rule)];
+  const gemini = [await turn('@gemini one'), await turn('@gemini two')];
+  assert.deepEqual(gemini.map(once), [[1, false], [1, false]]);
+  delete s.conv.sessions.gemini!.rules;
+  const upgraded = await turn('@gemini three');
+  assert.ok(upgraded.prompt.includes('Your name in this chat is Gemini'), 'told all the rules again');
+  assert.deepEqual(once(upgraded), [1, false]);
+  // The working folder only for a CLI that doesn't tell the model its own (P01S27 D2 A10).
+  Object.assign(s.adapters.codex, { tellsCwd: true });
+  assert.ok(first.systemPrompt!.includes(`Project working folder: ${tmpdir()}`));
+  assert.ok(!(await turn('@codex one')).systemPrompt!.includes('Project working folder'));
+  // Every part in its place (P01S27 D1); a prompt written whole is the task.
+  assert.equal(turnText({ renamed: 'R', news: 'N', context: 'C', notes: ['\n\nS', '\nP'], predict: 'T', task: 'K' }, { readonly: '\n\n(RO)', tools: ['x', 'y'] }),
+    'R\n\nN\n\n---\n\nC\n\n---\n\nS\nP\n(RO)\nT\n[Harness] Tools on offer: x, y.\n\n---\n\nK');
+  assert.equal(turnText('K', { readonly: '\n\n(RO)' }), '(RO)\n\n---\n\nK');
+  // Alone in the chat, the team's rules go and the session is told that nobody else is here.
+  for (const id of ['codex', 'gemini', 'maid'] as const) s.off.add(id);
+  const alone = await turn('@claude eight');
+  assert.ok(alone.prompt.includes(prompts().noTeammates) && told(alone.prompt)[0] === 1, alone.prompt);
+  assert.ok(!alone.systemPrompt!.includes('Message format') && !alone.systemPrompt!.includes('ask_member'));
+  assert.ok(!(await turn('@claude nine')).prompt.includes(prompts().noTeammates));
+  // Names changed: only those in this chat are named (P01S27 D2).
+  setLooks({ user: { title: 'Boss' } });
+  try {
+    const ten = await turn('@claude ten');
+    assert.match(ten.prompt, /^\(Names in this chat have changed\. Now: Boss; Claude: @Claude\. /);
+  } finally {
+    setLooks({});
+  }
 });
 
 test('P01S22C02: what a failed run never delivered is brought again', async () => {
@@ -5806,7 +5863,7 @@ async function toldOf(messages: object[], seen?: number) {
 
 const say = (text: string) => ({ type: 'text', text });
 const edited = (id: string) => ({ type: 'tool', id, name: 'Edit', detail: id + '.ts', status: 'ok' });
-const told = (who: string, text: string, files = '') => `[${who}]: ${text}${files && `\n(edited files: ${files})`}\n`;
+const told = (who: string, text: string, files = '') => `[${who}] : ${text}${files && `\n(edited files: ${files})`}\n`;
 
 test('P01S21C02: the next member reads a run in the order of the chat, split only where another message comes between', async () => {
   const run = { id: 'run', role: 'agent', agent: 'claude', status: 'done', createdAt: 0 };
@@ -5948,12 +6005,12 @@ test('P01S23C02: a reply keeps its pictures where they were made, and colleagues
 
   const run = { id: 'run', role: 'agent', agent: 'claude', status: 'done', createdAt: 0 };
   const image = (path: string) => ({ type: 'image', path });
-  assert.equal(await toldOf([{ ...run, parts: [edited('a'), image('x.png')] }]), '[Claude]: \n(edited files: a.ts)\n(generated images: x.png)\n');
-  assert.equal(await toldOf([{ ...run, parts: [image('x.png')] }]), '[Claude]: \n(generated images: x.png)\n', 'a reply without a word still tells where the picture is');
+  assert.equal(await toldOf([{ ...run, parts: [edited('a'), image('x.png')] }]), '[Claude] : \n(edited files: a.ts)\n(generated images: x.png)\n');
+  assert.equal(await toldOf([{ ...run, parts: [image('x.png')] }]), '[Claude] : \n(generated images: x.png)\n', 'a reply without a word still tells where the picture is');
   // A picture drawn before steering stays above the guide, one drawn after it goes below.
   const guide = { id: 'guide', role: 'user', parts: [say('STEER')], status: 'done', createdAt: 0 };
   assert.equal(await toldOf([{ ...run, parts: [image('x.png'), image('y.png')], splits: [{ at: 1, message: 'guide' }] }, guide]),
-    ['[Claude]: \n(generated images: x.png)\n', '[CEO]: STEER\n', '[Claude]: \n(generated images: y.png)\n'].join('\n'));
+    ['[Claude] : \n(generated images: x.png)\n', '[CEO] : STEER\n', '[Claude] : \n(generated images: y.png)\n'].join('\n'));
 });
 
 test('P01S20C01: core never imports or re-exports host code, including types', () => {

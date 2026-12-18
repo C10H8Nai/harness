@@ -37,7 +37,7 @@ export const NAME_MAX = 20;
 const NAME = /^[\p{L}\p{N}_-]+$/u;
 /** The chat tags the user's messages `[CEO]` until they pick a title: an agent with that name would speak for them. */
 export const USER_TAG = 'CEO';
-/** A title may hold spaces, but nothing that breaks the `[title]:` tag or reads as an @mention. */
+/** A title may hold spaces, but nothing that breaks the `[title]` tag or reads as an @mention. */
 const TITLE_BAD = /[[\]@\r\n]/;
 /**
  * What the prompts and Harness's own words call a user with neither a title nor a name, one word per locale.
@@ -173,7 +173,7 @@ export type NameProblem =
   | { kind: 'long' }
   /** An agent named like the user's tag (CEO, or their title) would speak for them. */
   | { kind: 'reserved'; title: string }
-  /** A title can't break the `[title]:` tag or read as an @mention. */
+  /** A title can't break the `[title]` tag or read as an @mention. */
   | { kind: 'titleChars' }
   /** The user's own name. */
   | { kind: 'yours' }
@@ -248,18 +248,21 @@ export function rosterKey(from: Looks = looks, tag?: string): string {
   return JSON.stringify([from.user?.name ?? '', ...(title === undefined ? [] : [{ title, tag }]), ...AGENT_IDS.map((a) => [from[a]?.name ?? defaultName(a), ...(from[a]?.aliases ?? [])])]);
 }
 
-/** "CEO = A; GPT (Codex): @GPT @助手 @codex; Claude: @claude; …"; the user goes by `tag` (the chat's tag for them). */
-export function rosterLine(tag = userTag(USER_FALLBACKS[0])): string {
+/**
+ * "CEO = A; GPT (Codex): @GPT @助手 @codex; Claude: @claude; …"; the user goes by `tag` (the chat's tag for them).
+ * `agents`: the members a session can reach, so a rename notice names no one outside the chat (P01S27 D2).
+ */
+export function rosterLine(tag = userTag(USER_FALLBACKS[0]), agents: readonly AgentId[] = AGENT_IDS): string {
   const name = userName();
   const user = [name && name !== tag ? `${tag} = ${name}` : tag];
-  const agents = AGENT_IDS.map((a) => {
+  const listed = AGENT_IDS.filter((a) => agents.includes(a)).map((a) => {
     const name = agentName(a);
     const aliases = (looks[a]?.aliases ?? []).filter((alias) => alias.toLowerCase() !== name.toLowerCase() && alias.toLowerCase() !== a);
     const names = [name, ...aliases];
     if (name.toLowerCase() !== a) names.push(a);
     return `${agentTitle(a)}: ${names.map((n) => `@${n}`).join(' ')}`;
   });
-  return [...user, ...agents].join('; ');
+  return [...user, ...listed].join('; ');
 }
 
 /** The valid part of a look the webview sent: usable names, a hex color, at most 8 aliases (agents only). The picture is the host's business. */

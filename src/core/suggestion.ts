@@ -16,6 +16,12 @@ const fieldPrefix = new RegExp('^[ \\t]*' + FIELD + '[ \\t]*:', 'i');
 export const SUGGESTION_EXAMPLE = OPEN + ' ' + FIELD + ': … ' + CLOSE;
 
 /**
+ * Sent in a turn that should end in a suggestion (P01S27 D4). Worded unlike the reminder it replaces, so a model doesn't
+ * take an old reminder left in its history for one. The same in every language: the standing rules quote it.
+ */
+export const PREDICT_TRIGGER = '[Harness] Predict next.';
+
+/**
  * A marker anywhere in a reply, through its own close; one that never closes counts only from the start of a line, to
  * the end of it, so a prefix quoted in prose (`<!-- next:`) keeps the rest of its line. A close found past another
  * comment's start isn't its own.
@@ -73,7 +79,8 @@ export function finishSuggestion(msg: ChatMessage, proseBeforeBlocks?: (text: st
   // A second pass on a completed lead reply is only needed if removing a block exposed a new ending.
   if (proseBeforeBlocks && prose === raw && msg.status === 'done') return;
   const result = splitSuggestion(prose);
-  if (msg.status === 'done' && result.suggestion) msg.suggestion ??= result.suggestion;
+  // Only a turn asked for one keeps it: what follows a middle turn isn't the user's (P01S27 D4).
+  if (msg.status === 'done' && msg.predict && result.suggestion) msg.suggestion ??= result.suggestion;
   const visible = msg.status === 'done' ? result.text : hidePartialSuggestion(prose);
   // Without a trailer, leave the original interrupted output available for diagnosis.
   if (msg.status !== 'done' && visible === prose) return;

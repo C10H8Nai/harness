@@ -141,20 +141,23 @@ export type MemberTool = (name: 'ask_member' | 'reply_member', args: unknown, se
   (accepted: boolean) => void;
 export type AskUser = (questions: Question[], send: (reply: QuestionReply) => boolean) => (accepted: boolean) => void;
 
-/** What one turn's message is made of, before the adapter adds anything (P01S27C02, `prompts/assemble.ts`). */
+/**
+ * What one turn's message is made of, before the adapter adds anything (P01S27C02, `prompts/assemble.ts`). The order
+ * the parts are sent in is P01S27 D1: notices, the team's messages, this turn's short lines, tools, then the task.
+ */
 export interface TurnParts {
   /** The names in the chat changed since the session last heard them. */
   renamed?: string;
+  /** What changed in the standing rules or the roster since the session last heard them. */
+  news?: string;
   /** What the team said since the member last read. */
   context?: string;
-  /** What changed in the standing rules, for a CLI that keeps them itself. */
-  news?: string;
-  /** The reminder to write a suggestion. */
-  nudge?: string;
+  /** Short lines about this turn, worded at dispatch: a side answer, replies in parallel. */
+  notes?: string[];
+  /** Asks for a suggested next message: only a turn with nothing known to follow it gets this (P01S27 D4). */
+  predict?: string;
   /** The work itself: the user's words, a handoff, a review. */
   task: string;
-  /** A read-only side answer. */
-  side?: boolean;
 }
 
 /** A single call into an agent CLI. */
@@ -371,6 +374,8 @@ export interface AgentAdapter {
    * `tools`: what the member needs to know about its own tools.
    */
   readonly standing?: { live?: boolean; tools?: string };
+  /** The CLI tells the model its working directory itself, so the standing rules leave it out (P01S27 D2 A10). */
+  readonly tellsCwd?: boolean;
   /** Can ask teammates and answer them during a run. Apart from `userQuestions`: a CLI may only reach the user. */
   readonly memberQuestions?: boolean;
   /** Picks the model and effort together, for a CLI whose models need more than the usual order (`usualModel`). */
@@ -494,6 +499,8 @@ export interface ChatMessage {
   parts: Part[];
   /** The next message the CEO may choose to send; it stays separate from the agent's visible reply. */
   suggestion?: string;
+  /** The run was asked for a suggestion (P01S27 D4): a turn that wasn't keeps none it writes anyway. */
+  predict?: boolean;
   status: MessageStatus;
   route?: RouteInfo;
   /** Short line under the header, e.g. a plan task title. */
@@ -600,8 +607,13 @@ export interface AgentSession {
   seenSteers?: number[];
   /** The agents' names this session last heard of (`rosterKey`); a rename is announced on its next turn. */
   names?: string;
-  /** The teammates this session can ask, as last told. Absent in sessions from before P01S22: they hear all the rules once. */
+  /** The other members, as last told (`rosterKey` in `prompts/assemble.ts`). */
   teammates?: string;
+  /**
+   * The version of the standing rules this session heard (`rulesVersion`). Absent in sessions from before P01S27C03:
+   * they hear all the rules once.
+   */
+  rules?: string;
   /** After this session's latest run; a new session starts without one. */
   context?: ContextUsage;
 }

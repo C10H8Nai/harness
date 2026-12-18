@@ -252,7 +252,7 @@ test('members: a member that waits to be named works when a chat picks it, as it
   from = runs.length;
   await session.run({ type: 'send', text: '@claude what did the others say?', prefs: PREFS });
   const prompt = runs.slice(from).find((r) => r.agent === 'claude')!.prompt;
-  assert.match(prompt, /\[localqwen\]: localqwen: done/);
+  assert.match(prompt, /\[localqwen\] : localqwen: done/);
   assert.ok(!prompt.includes('undefined'));
 });
 

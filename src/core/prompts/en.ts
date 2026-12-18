@@ -1,9 +1,25 @@
 import { addressed, userTag } from '../appearance';
 import { DOMAINS, type AgentId, type Autonomy, type TaskStatus } from '../types';
-import { PROMPT_SUGGESTION_LENGTH, SUGGESTION_EXAMPLE } from '../suggestion';
+import { PREDICT_TRIGGER, PROMPT_SUGGESTION_LENGTH, SUGGESTION_EXAMPLE } from '../suggestion';
 
-const suggestionHint = () =>
-  `If there is a natural next message ${ceo()} might send, end your prose with ${SUGGESTION_EXAMPLE} on its own line, before any required team blocks. Replace the ellipsis with up to ${PROMPT_SUGGESTION_LENGTH} characters in ${ceos()} voice and the conversation's language. Harness hides this line and offers it to ${ceo()}. Omit it if nothing comes to mind.`;
+/** Another member of the chat, for the standing rules' roster (P01S27 D2 A02). */
+export interface Teammate {
+  id: string;
+  name: string;
+  /** Takes `ask_member` from this member: marked only when this member can ask too. */
+  askable: boolean;
+}
+
+/** A11: suggestions are written only when a turn asks for one (P01S27 D4). */
+const predictRule = () =>
+  `Only when this turn's message contains \`${PREDICT_TRIGGER}\`, end your reply with \`${SUGGESTION_EXAMPLE}\` on its own line: a sentence ${ceo()} is likely to send next (up to ${PROMPT_SUGGESTION_LENGTH} characters, in ${ceos()} voice and the conversation's language). If there are team blocks, put it before them. Leave it out when you hand off to a colleague with @, or when no natural sentence comes to mind.`;
+
+/** A speaker's tag before what they said. Spaced so the line can't read as a Markdown link definition (P01S27 D6). */
+const said = (who: string, text: string) => `[${who}] : ${text}`;
+/** Said where the system sets the order: brainstorms, discussions and the lead's tasks (P01S27 D6). */
+const noHandoff = "Mentions in this round don't pass the turn: the system sets the order.";
+
+const teammate = (m: Teammate) => `- ${m.name} (${m.id}${m.askable ? ', can be asked' : ''})`;
 
 /**
  * The user in these prompts: "the CEO" until they pick a title, then the title (or their name) as a name. Read at
@@ -37,30 +53,37 @@ export const en = {
     ].join('\n'),
   customLine: (name: string, model?: string) => `- ${name} (model: ${model ?? 'unknown'})`,
 
-  get suggestionHint() {
-    return suggestionHint();
+  /** A11 on its own: for a one-shot run, and in the message of a CLI with no place for standing rules. */
+  get predictRule() {
+    return predictRule();
   },
-  /** The hint in one line, for a message: models other than the largest forget it when only the standing rules say so. */
-  get suggestionNudge() {
-    return `Answer in full first. Then, if you can guess ${ceos()} next message, add a last line ${SUGGESTION_EXAMPLE}.`;
-  },
-  teamBrief: (self: string, others: string, cwd: string, user?: string) =>
+  /**
+   * The standing rules in this language (P01S27 D2, A01–A11); the tool rules (A12, A13) follow in English. `team`: the
+   * other members, whose rules come only with them. `cwd`: only for a CLI that doesn't tell the model its own. `rule`:
+   * A11, unless it comes with the turn that asks for a suggestion.
+   */
+  standing: (self: string, team: Teammate[], cwd?: string, user?: string, rule = true) =>
     [
-      `You are ${self}, a member of a team of AI agents working on the user's project. ${
+      `Your name in this chat is ${self}. ${
         addressed().kind === 'none' ? 'The user sets tasks and makes decisions.' : `The user is ${ceo()}${user && user !== ceo() ? `, ${user}` : ''}: they set tasks and make decisions.`
       }`,
-      `Your colleagues: ${others}. Their messages reach you tagged like [Codex]: …, ${ceos()} messages as [${userTag('User')}]: ….`,
+      ...(team.length ? ['The other members of this chat:', ...team.map(teammate), 'Message format: [Name] : text'] : []),
       'Rules:',
-      `- Reply in ${ceos()} language, to the point, in markdown.`,
       '- When referring to files, write the path from the project root in backticks, e.g. `src/app.ts:42`.',
-      `- If the task is unclear or a change is risky, briefly check with ${ceo()} before making large edits.`,
-      "- Don't repeat what colleagues said: build on their answers and argue on substance.",
-      '- If you need a colleague right now (to answer, to check, to do their part), address them with @: @claude, @codex, @gemini or @all. They get your message and reply next. When you merely refer to a colleague, write the name without @; an @name in code or a quote calls no one. In brainstorms and in tasks from the lead\'s plan, @ doesn\'t pass the turn: the system sets the order there.',
-      "- If your part needs the result of a colleague who is still working, don't wait for it in the background: say so and end your reply. Once you finish what colleagues are waiting for, call them with @.",
-      `- You run inside Harness (a VS Code extension). Harness picks each run's model and effort by the task's complexity (the \`harness.models\` setting); ${ceo()} can pin a model to an agent by clicking the agent's card at the top of the chat, or with /model in Telegram. You can't switch models yourself, and the CLIs' own settings (\`/model\` etc.) don't apply here: if ${ceo()} asks for another model, point them to the card. The lead can set a model for one task in the plan.`,
-      `- Project working folder: ${cwd}`,
-      suggestionHint(),
+      ...(team.length
+        ? [
+            "- Don't restate what colleagues said: if you agree, just say so, and add only what differs or is new.",
+            "- When you need a colleague to reply next, address them with @ and their name or ID from the list; @all calls everyone. When you merely refer to a colleague, write the name without @; a mention in code or a quote passes no turn. If you need the result of a colleague who is still working, say so and end your reply; don't wait in the background. When a colleague is waiting for you, call them with @ once you're done.",
+          ]
+        : []),
+      "- Harness picks the model and effort; you can't switch them yourself, and don't change the CLI's settings. If the user wants another model, ask them to change it in Harness's interface.",
+      ...(cwd ? [`- Project working folder: ${cwd}`] : []),
+      ...(rule ? [`- ${predictRule()}`] : []),
     ].join('\n'),
+  /** The other members changed since the session last heard them (P01S27 D3). */
+  rosterChanged: (team: Teammate[]) => ['The members of this chat changed. The other members now:', ...team.map(teammate)].join('\n'),
+  noTeammates: 'The members of this chat changed: there are no other members now.',
+  said,
 
   get parallelNote() {
     return `\n(${ceo(true)} addressed this message to several agents: they reply in parallel.)`;
@@ -140,6 +163,7 @@ export const en = {
       `Then give an updated recommendation. If you fully agree with someone, say so without repeating their arguments. Up to ~250 words. ${
         autonomy === 'readonly' ? "Don't change any files." : "Colleagues answer at the same time: don't change files unless the question asks for it."
       }`,
+      noHandoff,
     ].join('\n'),
 
   brainstorm: (text: string, autonomy: Autonomy = 'readonly') =>
@@ -150,6 +174,7 @@ export const en = {
       autonomy === 'readonly'
         ? 'You may read the project files but not change them.'
         : "You may read the project files and run commands. Colleagues answer at the same time: don't change files unless the question asks for it.",
+      noHandoff,
     ].join('\n'),
 
   synthesis: (question: string, answers: string, user?: string) =>
@@ -173,7 +198,7 @@ export const en = {
 
   lead: (text: string, roster: string) =>
     [
-      `[${userTag('User')}]: ${text}`,
+      said(userTag('User'), text),
       '',
       `${ceo(true)} gave this to the whole team. You are the lead: make a plan and split the work. Don't change anything yourself and don't start executing: the assignees start right after your reply.`,
       `If work can't start without ${ceos()} answer, ask your questions and return an empty task list.`,
@@ -196,13 +221,14 @@ export const en = {
 
   taskBrief: (n: number, total: number, lead: string, title: string, task: string, scope?: string) =>
     [
-      `[Task ${n}/${total} from the lead ${lead}]: ${title}`,
+      said(`Task ${n}/${total} from the lead ${lead}`, title),
       '',
       task,
       '',
       scope ? `Your scope: ${scope}.` : '',
       `Colleagues are doing other tasks of the plan in parallel in the same folder: don't change files outside your scope unless absolutely necessary (if you had to, say so in your report). Don't git commit or push: that's ${ceos()} call.`,
       'If you need a colleague\'s help, say so in your report: the lead will take it into account during the check.',
+      noHandoff,
       `At the end, a short report: what was done, which files changed, how to verify, what remains or needs ${ceos()} decision.`,
     ]
       .filter(Boolean)
