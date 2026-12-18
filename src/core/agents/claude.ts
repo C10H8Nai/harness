@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { relative, isAbsolute } from 'node:path';
 import { t } from '../../i18n';
 import { prompts } from '../prompts';
+import { turnText } from '../prompts/assemble';
 import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, BackgroundTask, CompactOutcome, ContextUsage, LimitWindow, NativeCommand, RunInbox, RunOutcome, RunRequest, TurnStop, Usage } from '../types';
 import { type Logger, nullLogger, resolveBinary, runJsonl, runText, type StdinPipe, truncate, tryParseJson } from '../proc';
 import { acceptsQuestions } from '../questions';
@@ -73,9 +74,7 @@ export class ClaudeAdapter implements AgentAdapter {
     // A command goes as typed: the read-only hint would end up in its arguments. The permission flags still apply.
     const prompt = req.native
       ? `/${req.native.name}${req.native.args ? ' ' + req.native.args : ''}`
-      : req.autonomy === 'readonly' && !req.noTools
-        ? req.prompt + prompts().readonlyClaude(chrome)
-        : req.prompt;
+      : turnText(req.turn ?? req.prompt, { readonly: req.autonomy === 'readonly' && !req.noTools ? prompts().readonlyClaude(chrome) : undefined });
     const questions = req.askUser && this.unsupportedQuestions !== path && req.inbox && acceptsQuestions(req)
       ? new ClaudeQuestions(req.askUser, req.memberTool) : undefined;
     if (!questions && req.memberTool && req.inbox) {

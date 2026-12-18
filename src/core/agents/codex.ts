@@ -37,8 +37,8 @@ export class CodexAdapter implements AgentAdapter {
   async run(req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
     const autonomy = req.noTools ? 'readonly' : req.autonomy;
     // A skill is called by its `$name`, which Codex picks up anywhere in the prompt; a "/command" would be plain text to it.
-    const prompt = req.native ? `$${req.native.name}${req.native.args ? ' ' + req.native.args : ''}` : req.prompt;
-    const out = await runCodexTurn(this.server, req, autonomy, prompt, onEvent, signal);
+    const message = req.native ? `$${req.native.name}${req.native.args ? ' ' + req.native.args : ''}` : req.turn ?? req.prompt;
+    const out = await runCodexTurn(this.server, req, autonomy, message, onEvent, signal);
     if (out.sessionId && !req.ephemeral) {
       const limits = await readCodexLimits(out.sessionId).catch(() => undefined);
       if (limits) onEvent({ kind: 'limits', limits });

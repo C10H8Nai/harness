@@ -8,6 +8,7 @@ import { type JsonlRun, type Logger, nullLogger, resolveBinaries, resolveBinary,
 import { acceptsQuestions } from '../questions';
 import { memberToolNames, OpenCodeTimers } from './opencodeQuestions';
 import { runInteractive } from './opencodeServer';
+import { withToolNames } from '../prompts/assemble';
 import { shortPath } from './claude';
 
 /** A member that runs OpenCode, as its `harness.extraAgents` entry describes it. */
@@ -152,8 +153,8 @@ export class OpenCodeAdapter implements AgentAdapter {
       if (req.ephemeral) args.push('--archived');
       if (autonomy === 'full') args.push('--auto');
       // OpenCode prefixes the names of the teammate tools: a local model needs to be told which ones they are.
-      const named = this.memberQuestions && !req.ephemeral ? `\n\n[Harness] Here these tools are called ${memberToolNames(req.cwd).tools.join(' and ')}.` : '';
-      const rules = req.systemPrompt && await this.writeRules(req.systemPrompt + named);
+      const named = this.memberQuestions && !req.ephemeral ? memberToolNames(req.cwd).tools : undefined;
+      const rules = req.systemPrompt && await this.writeRules(withToolNames(req.systemPrompt, named));
       // Read from the settings as they are: an entry may be of the wrong type.
       const hidden = req.shared?.() && Array.isArray(m.privateFiles) ? m.privateFiles.filter((f) => typeof f === 'string' && f.trim()) : [];
       const config = (tools?: string[]) => opencodeConfig(autonomy, req.cwd, home, agents, tools, hidden, rules);

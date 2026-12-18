@@ -1,13 +1,13 @@
 import { acceptsQuestions, interruptQuestions, questionCuts, Questions } from './questions';
 import { randomUUID } from 'node:crypto';
 import { formatReset, t } from '../i18n';
-import { addressed, agentName, agentTitle, mentionTarget, nameProblem, rosterKey, rosterLine, userName } from './appearance';
+import { addressed, agentName, mentionTarget, nameProblem, rosterKey, rosterLine, userName } from './appearance';
 import { handoffMentions, parseMentions, type Addressees } from './mentions';
 import { messageRows } from './messageOrder';
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
 import { isBuiltIn, manualMembers } from './roster';
 import { prompts } from './prompts';
-import { memberInstructions } from './agents/memberTools';
+import { standingRules, teammateIds, turnText } from './prompts/assemble';
 import { runLocalQuestion } from './localQuestions';
 import { MemberQuestions } from './memberQuestions';
 import type { Logger } from './proc';
@@ -44,6 +44,7 @@ import {
   type RunInbox,
   type RunOutcome,
   type RunRequest,
+  type TurnParts,
   type Tier,
   type ToolPart,
   type StopWork,
@@ -235,15 +236,14 @@ export class Orchestrator {
   private teammates(agent: AgentId, left = false): string {
     const ids = this.canAskMembers(agent) ? this.deps.available().filter((id) => this.canAskMembers(id)) : [];
     const others = ids.filter((id) => id !== agent);
-    return left || (others.length && ids.some((id) => !isBuiltIn(id)))
-      ? '[Harness] Teammate IDs for ask_member: ' + (others.map((id) => id + ' (' + agentName(id) + ')').join(', ') || 'none') : '';
+    return left || (others.length && ids.some((id) => !isBuiltIn(id))) ? teammateIds(others.map((id) => ({ id, name: agentName(id) }))) : '';
   }
 
   /** What `agent` has to know in every turn: who it is, how the team works, its tools and who it can ask. */
   private standing(agent: AgentId): string {
-    const tools = this.deps.adapters[agent].standing?.tools;
-    return [teamBrief(agent, this.deps.cwd()), tools && '[Harness] ' + tools,
-      this.canAskMembers(agent) && '[Harness] When ask_member is offered: ' + memberInstructions, this.teammates(agent)].filter(Boolean).join('\n\n');
+    return standingRules(agent, this.deps.cwd(), {
+      tools: this.deps.adapters[agent].standing?.tools, members: this.canAskMembers(agent), teammates: this.teammates(agent),
+    });
   }
 
   readonly members = new MemberQuestions({
@@ -1579,11 +1579,10 @@ export class Orchestrator {
         const news = !session || !adapter.standing || o.side || adapter.standing.live || session.teammates === teammates ? ''
           : session.teammates === undefined ? this.standing(route.agent) : teammates || this.teammates(route.agent, true);
         const nudge = !adapter.standing ? (session ? prompts().suggestionHint : '') : o.answering || o.ephemeral ? '' : prompts().suggestionNudge;
-        const hint = [news, nudge].filter(Boolean).join('\n\n');
-        const head = [[renamed, context].filter(Boolean).join('\n\n'), hint].filter(Boolean).join('\n\n---\n\n');
-        const prompt = (head ? `${head}\n\n---\n\n${o.task}` : o.task) + (o.side ? prompts().sideNote : '');
+        const turn: TurnParts = { renamed, context, news, nudge, task: o.task, side: o.side };
         const req: RunRequest = {
-          prompt,
+          prompt: turnText(turn),
+          turn,
           cwd: this.deps.cwd(),
           model: route.model,
           effort: route.effort,
@@ -2180,11 +2179,6 @@ function finishRunSuggestion(msg: ChatMessage): void {
 }
 
 // ---------- Prompts ----------
-
-export function teamBrief(agent: AgentId, cwd: string): string {
-  const others = AGENT_IDS.filter((a) => a !== agent).map(agentTitle).join(', ');
-  return prompts().teamBrief(agentTitle(agent), others, cwd, userName());
-}
 
 /** Removes the follow-ups for this run from the chat and returns them, in the order sent. */
 function takeFollowups(conv: Conversation, work: string): Followup[] {

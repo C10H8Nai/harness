@@ -17,7 +17,8 @@ import {
   type AgentLook,
 } from '../core/appearance';
 import { handoffMentions, parseMentions } from '../core/mentions';
-import { Orchestrator, teamBrief } from '../core/orchestrator';
+import { Orchestrator } from '../core/orchestrator';
+import { teamBrief } from '../core/prompts/assemble';
 import { prompts } from '../core/prompts';
 import { Router } from '../core/router';
 import type { AgentAdapter, AgentId, RunRequest } from '../core/types';
