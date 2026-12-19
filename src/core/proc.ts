@@ -1,5 +1,5 @@
 import { trackChild } from './processTracking';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { access, constants } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -278,4 +278,19 @@ export function tryParseJson(line: string): any {
 
 export function truncate(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
+/**
+ * Opens a file in the program Windows has for its type, and says whether that worked. VS Code's `openExternal` hands
+ * over an address instead of a path, in which Windows garbles every letter outside ASCII and then finds no such file.
+ */
+export function openOnWindows(file: string): Promise<boolean> {
+  // With its full path: Windows would look in the current folder first.
+  const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  // The path travels outside the command, so nothing in a file name is read as PowerShell.
+  const env = { ...process.env, HARNESS_OPEN: file };
+  return new Promise((resolve) => {
+    execFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', '[void][Diagnostics.Process]::Start($env:HARNESS_OPEN)'],
+      { env, windowsHide: true, timeout: 15_000 }, (error) => resolve(!error));
+  });
 }
