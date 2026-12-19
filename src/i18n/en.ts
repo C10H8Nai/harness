@@ -427,6 +427,7 @@ export const en = {
     shared: { busy: 'In use in another window', conflict: 'Read-only conflict copy', broken: 'Some history could not be read.', removed: 'This conversation was deleted.', occupied: 'This conversation is in use in another window.', retry: 'Retry save' },
     chatNotFound: 'Chat not found.',
     fileNotFound: (file: string) => `File not found: ${file}`,
+    notOpened: (file: string) => `Couldn't open in the system's default program: ${file}`,
     attachSkipped: (name: string) => `Couldn’t attach ${name}: the file is empty, larger than 25 MB, or could not be saved`,
     statusBusy: 'The team is working: open the chat',
     statusIdle: 'Open the team chat',

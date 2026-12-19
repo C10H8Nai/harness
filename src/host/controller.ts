@@ -19,7 +19,7 @@ import { chatDefaults, pickRole, sidebarStart } from '../core/roles';
 import { readPanelMemory, withValidPrefs } from '../core/restore';
 import { OpenCodeAdapter, openCodeCandidates, type OpenCodeMember } from '../core/agents/opencode';
 import { mentionTaken } from '../core/orchestrator';
-import { truncate, type Logger } from '../core/proc';
+import { openOnWindows, truncate, type Logger } from '../core/proc';
 import { Router, type RouterConfig } from '../core/router';
 import {
   AGENT_IDS,
@@ -1415,7 +1415,11 @@ export class Controller implements vscode.Disposable {
     const uri = await this.findFile(file);
     if (!uri) return void vscode.window.showWarningMessage(t().host.fileNotFound(file));
     // VS Code has no viewer for these, and its own player leaves most videos silent.
-    if (isMedia(file) || CONVERTED_IMAGE.test(file)) return void (await vscode.env.openExternal(uri));
+    if (isMedia(file) || CONVERTED_IMAGE.test(file)) {
+      const opened = process.platform === 'win32' ? await openOnWindows(uri.fsPath) : await vscode.env.openExternal(uri);
+      if (!opened) void vscode.window.showWarningMessage(t().host.notOpened(file));
+      return;
+    }
     // A picture opens in the image viewer: the text editor only says the file is binary.
     if (IMAGE_FILE.test(file)) return void (await vscode.commands.executeCommand('vscode.open', uri));
     const selection = line !== undefined ? new vscode.Range(line, 0, line, 0) : undefined;
