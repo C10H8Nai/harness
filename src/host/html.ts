@@ -10,6 +10,8 @@ export function renderHtml(webview: vscode.Webview, extensionUri: vscode.Uri, la
     `style-src ${webview.cspSource} 'unsafe-inline'`,
     `font-src ${webview.cspSource}`,
     `img-src ${webview.cspSource} data:`,
+    // Sound and video come from Harness's own local server; its port is not known yet.
+    'media-src http://127.0.0.1:*',
     `script-src 'nonce-${nonce}'`,
   ].join('; ');
 

@@ -5,7 +5,7 @@ import { acceptDraft, appendDraft, chatMissingNote, draftOf } from '../../core/r
 import { pickedFor, ROLE_OF_MODE } from '../../core/roles';
 import { AGENT_LABELS, parseNativeCommand, type AgentId, type AgentSession, type AgentView, type Autonomy, type ComposerDraft, type Mode, type NativeCommand, type PreferencePick, type Prefs, type Profile, type SendMode } from '../../core/types';
 import { t } from '../../i18n';
-import { IMAGE_FILE } from '../../core/paths';
+import { IMAGE_FILE, isMedia } from '../../core/paths';
 import type { ToWebview } from '../../protocol';
 import { usePreview } from '../previews';
 import { acceptsSuggestion, offeredSuggestion } from '../suggestion';
@@ -770,7 +770,7 @@ function AttachmentChip({ path, onRemove }: { path: string; onRemove: () => void
         {preview ? (
           <img src={preview.src} alt="" />
         ) : (
-          <i className={cx('codicon', image ? 'codicon-file-media' : 'codicon-file')} />
+          <i className={cx('codicon', image || isMedia(path) ? 'codicon-file-media' : 'codicon-file')} />
         )}
         <span className="attachment-name">{path.split(/[\\/]/).pop()}</span>
         {preview && <span className="attachment-size">{preview.width}×{preview.height}</span>}

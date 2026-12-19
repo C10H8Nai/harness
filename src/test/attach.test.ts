@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { ATTACH_DIR, imagePreview, onAgentsHost, pickedImage, previewPath, promptPath, saveAttachment } from '../core/attach';
+import { MediaPlayback, playback, type MediaLook, type MediaSource, type Probe } from '../core/media';
 import { fileLink, splitAttachments } from '../core/paths';
-import { replyImages } from '../webview/replyImages';
+import { pinMedia, replyImages } from '../webview/replyImages';
 import type { ChatMessage } from '../core/types';
 
 test('attachments: files on disk are named by path, files that arrive as bytes are saved inside the project', async () => {
@@ -30,9 +31,16 @@ test('attachments: files on disk are named by path, files that arrive as bytes a
   assert.deepEqual(splitAttachments(`look at this\n\n\`${shot}\`\n\`notes.md\`\n\`C:\\Pics\\My Shot.JPG\`\n`), {
     text: `look at this\n\n\`${shot}\`\n\`notes.md\``,
     images: [shot, 'C:\\Pics\\My Shot.JPG'],
+    media: [],
   });
-  assert.deepEqual(splitAttachments(`\`${shot}\``), { text: '', images: [shot] }, 'a message of one picture');
-  assert.deepEqual(splitAttachments('run `npm test` in `src/app.ts`'), { text: 'run `npm test` in `src/app.ts`', images: [] });
+  assert.deepEqual(splitAttachments(`\`${shot}\``), { text: '', images: [shot], media: [] }, 'a message of one picture');
+  assert.deepEqual(splitAttachments('run `npm test` in `src/app.ts`'), { text: 'run `npm test` in `src/app.ts`', images: [], media: [] });
+  // Media too, and as a path is pasted: in quotes or on a line of its own. Other quoted words stay words.
+  assert.deepEqual(splitAttachments('"H:\\歌 曲\\a.flac" and "b.mp3"\n  D:\\v\\c d.mkv\nsee /tmp/e.mp4\n`f.webm`'), {
+    text: '"H:\\歌 曲\\a.flac" and "b.mp3"\n  D:\\v\\c d.mkv\nsee /tmp/e.mp4',
+    images: [],
+    media: ['H:\\歌 曲\\a.flac', 'D:\\v\\c d.mkv', 'f.webm'],
+  });
 
   writeFileSync(join(cwd, 'pixel.png'), Buffer.from('fake image'));
   assert.equal(await imagePreview('pixel.png', cwd), `data:image/png;base64,${Buffer.from('fake image').toString('base64')}`, 'a path from the project root');
@@ -113,6 +121,77 @@ test('reply images: a stream exposes only finished parts, including a question w
   assert.deepEqual([...replyImages({ ...m, questions: [{ id: 'q', status: 'waiting', questions: [] }] })], both);
   assert.deepEqual([...replyImages({ ...m, questionCuts: [{ at: 2, order: 1, after: 'q', steers: 0 }] })], both);
   assert.deepEqual([...replyImages({ ...m, status: 'done' })], both);
+});
+
+test('reply media: a player follows the last mention until it has played', () => {
+  const m: ChatMessage = {
+    id: 'media', role: 'agent', status: 'done', createdAt: 0,
+    parts: [{ type: 'text', text: '`cut.mp4` `a.png` `app.ts`' }, { type: 'text', text: '[cut](cut.mp4) [a](a.png)' }],
+  };
+  assert.deepEqual([...replyImages(m)], [[1, ['cut.mp4', 'a.png']]]);
+  pinMedia('media', 'cut.mp4', 0);
+  assert.deepEqual([...replyImages(m)], [[0, ['cut.mp4']], [1, ['a.png']]]);
+});
+
+test('media: play the file itself only when VS Code decodes it, and stream what takes long to convert', () => {
+  const probe = (format: string, video: string, audio: string, duration = 10, size = 1, width = 1920, height = 1080): Probe => ({
+    format, duration, size,
+    ...(video && { video: { index: 0, codec: video, width, height } }),
+    ...(audio && { audio: { index: 1, codec: audio } }),
+  });
+  const mp4 = 'mov,mp4,m4a,3gp,3g2,mj2';
+  for (const p of [probe(mp4, 'h264', 'mp3'), probe(mp4, 'h264', ''), probe('wav', '', 'pcm_s24le'), probe('mp3', '', 'mp3', 9e9), probe('ogg', '', 'vorbis')]) {
+    assert.equal(playback(p), 'direct');
+  }
+  for (const p of [probe(mp4, 'h264', 'aac', 600), probe(mp4, 'hevc', '', 60), probe(mp4, 'hevc', '', 15, 1, 3840, 2160), probe('matroska,webm', 'vp9', 'opus', 0), probe('ogg', '', 'opus')]) {
+    assert.equal(playback(p), 'whole');
+  }
+  for (const p of [probe('matroska,webm', 'h264', 'aac', 601), probe(mp4, 'av1', '', 61), probe(mp4, 'av1', '', 16, 1, 3840, 2160), probe(mp4, 'h264', 'aac', 60, 600e6)]) assert.equal(playback(p), 'live');
+  assert.equal(playback(probe(mp4, 'h264', 'mp3'), true), 'whole', 'a file that failed to play as it is');
+});
+
+test('media: an address serves one version of one file, in ranges, until its player lets go; plain formats need no ffmpeg', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'harness-play-'));
+  const file = join(cwd, 'a.wav');
+  writeFileSync(file, '0123456789');
+  const media = new MediaPlayback(() => join(cwd, 'none', 'ffmpeg.exe'), { info: () => {}, error: () => {} });
+  const panel = {};
+  try {
+    const look = (await media.look(file)) as MediaLook;
+    assert.deepEqual([look.video, look.maybeSilent], [false, undefined]);
+    const ask = { at: 3, stamp: look.stamp };
+    const first = (await media.open(panel, 1, file, ask)) as MediaSource;
+    assert.equal(first.live, false);
+    const part = await fetch(first.url, { headers: { Range: 'bytes=2-4' } });
+    assert.deepEqual([part.status, part.headers.get('content-range'), await part.text()], [206, 'bytes 2-4/10', '234']);
+    assert.equal(await (await fetch(first.url, { headers: { Range: 'bytes=7-' } })).text(), '789');
+    assert.equal((await fetch(first.url, { headers: { Range: 'bytes=10-' } })).status, 416);
+    assert.equal((await fetch(new URL('/a.wav', first.url))).status, 404);
+    assert.equal(await media.open(panel, 2, file, { ...ask, held: true }), 'same');
+
+    writeFileSync(file, 'a new version');
+    assert.equal((await fetch(first.url)).status, 404, 'parts of two versions are not mixed');
+    const second = (await media.open(panel, 3, file, { ...ask, held: true })) as MediaSource;
+    assert.notEqual(second.stamp, look.stamp);
+    assert.equal(await (await fetch(second.url)).text(), 'a new version');
+    const other = (await media.open({}, 4, file, ask)) as MediaSource;
+    media.close(panel, 3);
+    assert.equal((await fetch(second.url)).status, 404);
+    media.close(panel);
+    assert.equal((await fetch(other.url)).status, 200, 'another panel goes on');
+
+    writeFileSync(join(cwd, 'b.webm'), 'x');
+    assert.equal(await media.look(join(cwd, 'b.webm')), 'ffmpeg');
+    assert.equal(await media.open(panel, 5, join(cwd, 'gone.mp4'), ask), 'missing');
+    // Without ffmpeg only the index of a film tells whether silence is a fault.
+    const box = (name: string, body: string) => Buffer.concat([Buffer.from([0, 0, 0, 8 + body.length]), Buffer.from(name + body)]);
+    for (const [name, track] of [['sound.mp4', 'soun'], ['silent.mp4', 'vide']]) {
+      writeFileSync(join(cwd, name), Buffer.concat([box('ftyp', 'isom'), box('mdat', 'soun'), box('moov', `hdlr${track}`)]));
+      assert.equal(!!((await media.look(join(cwd, name))) as MediaLook).maybeSilent, track === 'soun', name);
+    }
+  } finally {
+    media.dispose();
+  }
 });
 
 test('reply images: reject outside shares before I/O and accept only the project share', () => {

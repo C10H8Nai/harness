@@ -1,4 +1,4 @@
-import { imagePath } from '../../core/paths';
+import { imagePath, mediaPath } from '../../core/paths';
 import { markdown as md } from '../replyImages';
 import { memo, useMemo, type MouseEvent } from 'react';
 import { t } from '../../i18n';
@@ -39,7 +39,7 @@ md.renderer.rules.fence = (tokens, idx) => {
 
 md.renderer.rules.code_inline = (tokens, idx) => {
   const content = tokens[idx].content;
-  if ((FILE_REF.test(content) && !/^\d/.test(content)) || imagePath(content)) {
+  if ((FILE_REF.test(content) && !/^\d/.test(content)) || imagePath(content) || mediaPath(content)) {
     return `<code class="file-ref" data-path="${escape(content)}" data-vscode-context="${escape(linkContext(content, 'file'))}" title="${escape(t().openFile)}">${escape(content)}</code>`;
   }
   return `<code>${escape(content)}</code>`;

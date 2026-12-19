@@ -1,4 +1,5 @@
 import type { LookChange, LookOwner } from './core/appearance';
+import type { MediaLook, MediaProblem, MediaRequest, MediaSource } from './core/media';
 import type { AgentId, Autonomy, QuestionReply, ComposerDraft, NativeCommand, PreferencePick, Prefs, SendMode, TurnStop } from './core/types';
 import type { StateFrame } from './viewSync';
 
@@ -65,6 +66,11 @@ export type ToHost =
   | { type: 'attach'; uris: string[]; files: { name: string; data: string }[]; image?: string }
   /** Pictures for image paths: attachments above the input, images a message names. */
   | { type: 'preview'; paths: string[] }
+  /** What a media file holds and its first picture, for the player a message shows. */
+  | { type: 'lookMedia'; path: string }
+  | { type: 'openMedia'; path: string; id: number; request: MediaRequest }
+  /** Takes back an `openMedia`, answered or not. */
+  | { type: 'closeMedia'; id: number }
   /** A change to an agent's name, other names or color; the picture comes from pickAvatar. */
   | { type: 'look'; agent: LookOwner; change: LookChange }
   | { type: 'pickAvatar'; agent: LookOwner }
@@ -88,6 +94,11 @@ export type ToWebview =
   | { type: 'attached'; paths: string[] }
   /** The answer to `preview`: a data URL per path, empty when there is no picture to show. */
   | { type: 'previews'; items: { path: string; data: string }[] }
+  | { type: 'mediaLook'; path: string; look: MediaLook | MediaProblem }
+  /** Another chat started playing. */
+  | { type: 'stopMedia' }
+  /** The answer to `openMedia`, by its id. */
+  | { type: 'mediaSource'; id: number; source: MediaSource | MediaProblem | 'same' }
   /** A member was just added: put its @name in the input, ahead of what is there, for the user to send. */
   | { type: 'mention'; name: string }
   /** A request to bridge a CLI: goes after what the input holds, for the user to finish and send (P01S11C03). */

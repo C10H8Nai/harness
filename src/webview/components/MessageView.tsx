@@ -1,7 +1,7 @@
 import { geminiVariant } from '../../core/geminiModels';
 import { Fragment, createContext, memo, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { usable } from '../../core/members';
-import { splitAttachments } from '../../core/paths';
+import { isMedia, splitAttachments } from '../../core/paths';
 import { stripPlanBlock } from '../../core/plan';
 import { agentName, lookOf } from '../../core/appearance';
 import {
@@ -20,7 +20,8 @@ import {
 } from '../../core/types';
 import { t, teamStatusLabel } from '../../i18n';
 import { useGivesWay, usePreview } from '../previews';
-import { replyImages } from '../replyImages';
+import { pinMedia, replyImages } from '../replyImages';
+import { MediaPlayer } from './MediaPlayer';
 import { type Piece, cx, formatDuration, formatTokens, isFileTool, messageTime, toolIcon } from '../util';
 import { post } from '../vscode';
 import { hideStreamingSuggestion } from '../suggestion';
@@ -72,7 +73,7 @@ export const MessageView = memo(function MessageView({ blocked, message, incomin
 });
 
 function UserMessage({ message }: { message: ChatMessage }) {
-  const { text, images } = splitAttachments(messageText(message));
+  const { text, images, media } = splitAttachments(messageText(message));
   // Once the CEO gives themselves a name or a picture, their messages wear it like the agents' do.
   const { name, avatar } = lookOf('user');
   return (
@@ -91,6 +92,7 @@ function UserMessage({ message }: { message: ChatMessage }) {
               ))}
             </div>
           )}
+          {media.map((p) => <MediaPlayer key={p} path={p} missing={<MissingFile path={p} />} />)}
         </div>
         {message.steered?.length ? (
           <div className="msg-steered">{message.steeredLate?.length ? t().composer.steeredLate : t().composer.steered}</div>
@@ -104,6 +106,10 @@ function UserMessage({ message }: { message: ChatMessage }) {
     </div>
   );
 }
+
+const MissingFile = ({ path }: { path: string }) => (
+  <button className="message-image missing" title={path} onClick={() => post({ type: 'openFile', path })}>{path}</button>
+);
 
 /** The original text survives in replies, so only an unavailable user attachment needs a fallback. */
 function MessageImage({ path, reply = false, named }: { path: string; reply?: boolean; named?: string[] }) {
@@ -129,7 +135,7 @@ function MessageImage({ path, reply = false, named }: { path: string; reply?: bo
 }
 
 /** `named` comes with generated pictures: those the reply shows itself, in the place its author chose. */
-function ReplyImages({ paths, named }: { paths: string[]; named?: string[] }) {
+function ReplyImages({ paths, named, onPlay }: { paths: string[]; named?: string[]; onPlay?: (path: string) => void }) {
   const row = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
   useEffect(() => {
@@ -144,9 +150,12 @@ function ReplyImages({ paths, named }: { paths: string[]; named?: string[] }) {
     return () => observer.disconnect();
   }, []);
   return (
-    <div className="reply-images" ref={row}>
-      {near && paths.map(path => <MessageImage key={path} path={path} named={named} reply />)}
-    </div>
+    <>
+      <div className="reply-images" ref={row}>
+        {near && paths.map(path => !isMedia(path) && <MessageImage key={path} path={path} named={named} reply />)}
+      </div>
+      {paths.map(path => isMedia(path) && <MediaPlayer key={path} path={path} onPlay={() => onPlay?.(path)} />)}
+    </>
   );
 }
 
@@ -218,6 +227,7 @@ function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props)
             parts={live && tail ? hideStreamingSuggestion(parts) : parts}
             live={live && tail && !asking && !m.turnEnded}
             images={images}
+            message={m.id}
           />
         </div>
         {m.incoming?.map((ref, i) => {
@@ -310,7 +320,7 @@ function RouteReason({ route }: { route: RouteInfo }) {
   );
 }
 
-function Parts({ parts, live, start, images }: { parts: Part[]; live: boolean; start: number; images: Map<number, string[]> }) {
+function Parts({ parts, live, start, images, message }: { parts: Part[]; live: boolean; start: number; images: Map<number, string[]>; message: string }) {
   // Between paragraphs of text, tool calls collapse into one group and the pictures they made share one row.
   const blocks: ({ kind: 'text'; text: string; part: number } | { kind: 'tools'; tools: ToolPart[] } | { kind: 'images'; paths: string[] })[] = [];
   let tools: ToolPart[] | undefined;
@@ -337,7 +347,7 @@ function Parts({ parts, live, start, images }: { parts: Part[]; live: boolean; s
         return (
           <Fragment key={i}>
             <Markdown text={b.text} part={b.part} />
-            {paths && <ReplyImages paths={paths} />}
+            {paths && <ReplyImages paths={paths} onPlay={(path) => pinMedia(message, path, b.part)} />}
           </Fragment>
         );
       })}
