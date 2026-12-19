@@ -1,5 +1,5 @@
 import MarkdownIt from 'markdown-it';
-import { fileLink, imagePath } from '../core/paths';
+import { fileLink, imagePath, mediaPath } from '../core/paths';
 import { stripPlanBlock } from '../core/plan';
 import { hidePartialSuggestion } from '../core/suggestion';
 import type { ChatMessage } from '../core/types';
@@ -22,7 +22,16 @@ function* references(text: string) {
   }
 }
 
-/** Part indices span all rows of a reply, including those separated by steers and question cards. */
+// Where in its reply a player was when it was first played: the part index, by message and path.
+const pins = new Map<string, number>();
+const pin = (message: string, path: string) => `${message}\n${path}`;
+
+/** Moving a player to a later mention would start it over, so one that has played stays where it is. */
+export function pinMedia(message: string, path: string, part: number): void {
+  pins.set(pin(message, path), part);
+}
+
+/** Pictures and players by part. Part indices span all rows of a reply, including those separated by steers and question cards. */
 export function replyImages(m: ChatMessage): Map<number, string[]> {
   const live = (m.status === 'streaming' || m.status === 'routing') && !m.turnEnded;
   const writing = live && !m.questions?.some(q => q.status === 'waiting' || q.status === 'sending')
@@ -32,10 +41,10 @@ export function replyImages(m: ChatMessage): Map<number, string[]> {
     if (part.type !== 'text' || (writing && i === m.parts.length - 1) || !/[`\[]/.test(part.text)) continue;
     const text = m.kind === 'plan' || m.kind === 'report' ? stripPlanBlock(part.text) : part.text;
     for (const ref of references(live ? hidePartialSuggestion(text) : text)) {
-      const path = imagePath(ref);
+      const path = imagePath(ref) ?? mediaPath(ref);
       if (!path) continue;
       last.delete(path);
-      last.set(path, i);
+      last.set(path, pins.get(pin(m.id, path)) ?? i);
     }
   }
   const result = new Map<number, string[]>();

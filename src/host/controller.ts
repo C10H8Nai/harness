@@ -4,8 +4,9 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import * as vscode from 'vscode';
-import { imagePreview, onAgentsHost, pickedImage, promptPath, saveAttachment } from '../core/attach';
-import { fileLink, IMAGE_FILE } from '../core/paths';
+import { imagePreview, onAgentsHost, pickedImage, previewPath, promptPath, saveAttachment } from '../core/attach';
+import { MediaPlayback } from '../core/media';
+import { CONVERTED_IMAGE, fileLink, IMAGE_FILE, isMedia } from '../core/paths';
 import { findCliFiles, isWorkspaceFile, localLocations, listCliEntries, probeCli } from '../core/cliDetectors';
 import { ClaudeAdapter } from '../core/agents/claude';
 import { agentName, applyLookChange, type LookChange, type LookOwner, type Looks } from '../core/appearance';
@@ -98,6 +99,7 @@ export class Controller implements vscode.Disposable {
   /** The settings of each member the user added, by id: what its adapter runs with and whether it is on. */
   private extra = new Map<AgentId, ExtraAgentSetting>();
   private readonly store: ConversationStore;
+  private readonly media: MediaPlayback;
   private readonly search: HistorySearch;
   private readonly sessions = new Set<ChatSession>();
   private readonly releasing = new Set<ChatSession>();
@@ -152,6 +154,7 @@ export class Controller implements vscode.Disposable {
       gemini: new GeminiAdapter(() => cfg().get('agents.gemini.path') || 'agy', logger),
     };
     this.loadMembers(logger);
+    this.media = new MediaPlayback(() => cfg().get<string>('media.ffmpeg')?.trim() || 'ffmpeg', logger);
 
     const scratch = vscode.Uri.joinPath(context.globalStorageUri, 'scratch').fsPath;
     mkdirSync(scratch, { recursive: true });
@@ -448,7 +451,12 @@ export class Controller implements vscode.Disposable {
     webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist'), this.avatarDir] };
     const sub = webview.onDidReceiveMessage((m: ToHost) => {
       const session = owner();
-      if (m.type === 'ready') this.channel(webview).reset();
+      if (m.type === 'ready') {
+        this.channel(webview).reset();
+        // A page that starts over plays nothing yet.
+        this.media.close(webview);
+      }
+      if (m.type === 'closeMedia') return this.media.close(webview, m.id);
       if (m.type === 'syncState') {
         const channel = this.channel(webview);
         if (!channel.matches(m.revision)) {
@@ -459,11 +467,12 @@ export class Controller implements vscode.Disposable {
       }
       if (m.type !== 'ready' && session === this.sidebar) this.sidebarTouched = true;
       const action = m.type === 'attach' ? this.attachFiles(webview, m)
-        : m.type === 'preview' ? this.previews(webview, m.paths) : this.handle(session, m);
+        : m.type === 'preview' ? this.previews(webview, m.paths)
+        : m.type === 'lookMedia' || m.type === 'openMedia' ? this.playMedia(webview, m) : this.handle(session, m);
       return action.catch((e) => this.log.error(`handler: ${String(e)}`));
     });
     webview.html = renderHtml(webview, this.context.extensionUri, locale());
-    return new vscode.Disposable(() => { this.search.close(webview); sub.dispose(); });
+    return new vscode.Disposable(() => { this.search.close(webview); this.media.close(webview); sub.dispose(); });
   }
 
   async openInEditor(): Promise<void> {
@@ -1110,10 +1119,24 @@ export class Controller implements vscode.Disposable {
   private async previews(webview: vscode.Webview, paths: string[]): Promise<void> {
     const cwd = this.cwd();
     for (const path of paths) {
-      const data = (vscode.workspace.isTrusted && await imagePreview(path, cwd)) || '';
+      const data = (vscode.workspace.isTrusted && await imagePreview(path, cwd, (file) => this.media.still(file))) || '';
       const msg: ToWebview = { type: 'previews', items: [{ path, data }] };
       await webview.postMessage(msg);
     }
+  }
+
+  /** What a player in the chat asks for. Files are found the same way as pictures. */
+  private async playMedia(webview: vscode.Webview, m: Extract<ToHost, { type: 'lookMedia' | 'openMedia' }>): Promise<void> {
+    const file = vscode.workspace.isTrusted ? previewPath(m.path, this.cwd()) : undefined;
+    if (m.type === 'openMedia') {
+      for (const { webview: other } of this.sessions) if (other !== webview) void other?.postMessage({ type: 'stopMedia' } satisfies ToWebview);
+    }
+    if (m.type === 'lookMedia') {
+      await webview.postMessage({ type: 'mediaLook', path: m.path, look: file ? await this.media.look(file) : 'missing' } satisfies ToWebview);
+      return;
+    }
+    const source = file ? await this.media.open(webview, m.id, file, m.request) : 'missing';
+    if (source) await webview.postMessage({ type: 'mediaSource', id: m.id, source } satisfies ToWebview);
   }
 
   /** A member's commands for the workspace folder, read from its CLI each time: skills come and go. */
@@ -1391,6 +1414,8 @@ export class Controller implements vscode.Disposable {
     const line = m?.[2] ? Math.max(0, Number(m[2]) - 1) : undefined;
     const uri = await this.findFile(file);
     if (!uri) return void vscode.window.showWarningMessage(t().host.fileNotFound(file));
+    // VS Code has no viewer for these, and its own player leaves most videos silent.
+    if (isMedia(file) || CONVERTED_IMAGE.test(file)) return void (await vscode.env.openExternal(uri));
     // A picture opens in the image viewer: the text editor only says the file is binary.
     if (IMAGE_FILE.test(file)) return void (await vscode.commands.executeCommand('vscode.open', uri));
     const selection = line !== undefined ? new vscode.Range(line, 0, line, 0) : undefined;
@@ -1407,6 +1432,8 @@ export class Controller implements vscode.Disposable {
    */
   shutdown(): Promise<void> {
     return (this.closing ??= (async () => {
+      // First, because a closing window may not give the rest of this much time.
+      const media = this.media.dispose();
       const last = this.target.kind === 'panel' && !this.target.panel ? this.target : this.sidebar;
       await Promise.all([...this.sessions].map((s) => s.shutdown()));
       // Then the processes adapters keep between runs (Codex's app server), with no run left to need them.
@@ -1415,6 +1442,7 @@ export class Controller implements vscode.Disposable {
       await this.store.setLast(keptChat(last.orch.conversation) ? last.orch.conversation.id : undefined);
       this.search.dispose();
       this.store.dispose();
+      await media;
     })());
   }
 

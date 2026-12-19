@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
-import { IMAGE_FILE, imagePath } from './paths';
+import { CONVERTED_IMAGE, IMAGE_FILE, imagePath, mediaPath } from './paths';
 
 /** Where files that arrive as bytes (a pasted screenshot, a drop from the desktop) are kept: inside the project, so every agent's sandbox can read them. */
 export const ATTACH_DIR = join('.harness', 'attachments');
@@ -71,11 +71,11 @@ export async function pickedImage(file: string, cwd: string): Promise<string | u
 
 /** Pictures travel to the webview as data URLs, so larger ones are shown as a file name. */
 const MAX_PREVIEW_BYTES = 40 * 1024 * 1024;
-const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp' };
+const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', bmp: 'image/bmp', avif: 'image/avif', svg: 'image/svg+xml', ico: 'image/x-icon' };
 
 /** Check before stat: even probing a UNC path can contact the server. Never accept device paths. */
 export function previewPath(file: string, cwd: string): string | undefined {
-  const path = imagePath(file);
+  const path = imagePath(file) ?? mediaPath(file);
   if (!path) return;
   if (path.startsWith('//')) {
     const share = /^\/\/([^/]+)\/([^/]+)\//.exec(path);
@@ -86,12 +86,16 @@ export function previewPath(file: string, cwd: string): string | undefined {
   return isAbsolute(path) ? path : join(cwd, path);
 }
 
-/** A missing, non-regular or oversized file has no preview. Never search for a similar name. */
-export async function imagePreview(file: string, cwd: string): Promise<string | undefined> {
-  const path = previewPath(file, cwd);
+/** A missing, non-regular or oversized file has no preview. Never search for a similar name. `toPng` takes the formats a webview can't decode. */
+export async function imagePreview(file: string, cwd: string, toPng?: (path: string) => Promise<Buffer | undefined>): Promise<string | undefined> {
+  const path = imagePath(file) && previewPath(file, cwd);
   if (!path) return;
   const ext = IMAGE_FILE.exec(path)![1].toLowerCase();
   try {
+    if (CONVERTED_IMAGE.test(path)) {
+      const png = await toPng?.(path);
+      return png && png.length <= MAX_PREVIEW_BYTES ? `data:image/png;base64,${png.toString('base64')}` : undefined;
+    }
     const info = await stat(path);
     if (!info.isFile() || info.size > MAX_PREVIEW_BYTES) return;
     const bytes = await readFile(path);

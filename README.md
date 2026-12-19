@@ -89,6 +89,7 @@ In VS Code's Restricted Mode the chat opens, but agents don't run until the fold
 - `harness.team.maxIterations`: how many iterations autopilot may run without the CEO.
 - `harness.routing.classifier`: `llm` (more accurate, one cheap call per message) or `heuristic` (no call).
 - `harness.strengths`: what each agent is good at; the classifier and the lead see it when assigning tasks. Agents not listed here get a built-in description in the interface language.
+- `harness.media.ffmpeg`: path of `ffmpeg` (with `ffprobe` beside it) for sound and video VS Code can’t play itself; empty means the ones in `PATH`.
 - `harness.sendMode`: what Enter does in every chat while its team is busy: `queue` (default) or `steer`. The menu beside the send button changes it.
 - `harness.telegram.enabled`: mirror the chat to the connected Telegram bot and take tasks from it.
 - `harness.telegram.apiUrl`: the Bot API server (user settings only: the token is sent there). Change it only for your own Bot API server or a proxy you trust.

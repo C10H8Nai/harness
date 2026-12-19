@@ -51,7 +51,8 @@
         "harness.agents.claude.path",
         "harness.agents.codex.path",
         "harness.agents.gemini.path",
-        "harness.extraAgents"
+        "harness.extraAgents",
+        "harness.media.ffmpeg"
       ]
     }
   },
@@ -438,6 +439,11 @@
           "default": "queue",
           "scope": "application",
           "markdownDescription": "%config.sendMode%"
+        },
+        "harness.media.ffmpeg": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "%config.media.ffmpeg%"
         },
         "harness.telegram.enabled": {
           "type": "boolean",

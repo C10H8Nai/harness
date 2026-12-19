@@ -1874,6 +1874,108 @@ kbd {
   line-height: inherit;
 }
 
+.media-player {
+  box-sizing: border-box;
+  width: min(100%, 480px);
+  margin: 8px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* Upright videos get as wide as their height allows, and the controls still need room. */
+.media-player.video {
+  width: min(100%, 480px, max(260px, 420px * var(--ratio)));
+  padding: 0 0 4px;
+  overflow: hidden;
+}
+
+.media-screen {
+  position: relative;
+  display: grid;
+  place-items: center;
+  max-height: 420px;
+  aspect-ratio: var(--ratio);
+  width: 100%;
+  background: #000;
+  cursor: pointer;
+}
+
+.media-screen video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.media-screen > .codicon {
+  position: relative;
+  padding: 10px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 22px;
+}
+
+.media-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.media-player.video :is(.media-name, .media-controls, .media-note) {
+  margin-inline: 8px;
+}
+
+.media-player.video .media-name {
+  margin-top: 4px;
+}
+
+.media-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.media-controls input {
+  min-width: 0;
+  height: 16px;
+  margin: 0 4px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.media-seek {
+  flex: 1;
+}
+
+.media-volume {
+  flex: 0 1 56px;
+}
+
+.media-time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.media-loop.on {
+  color: var(--accent);
+}
+
+.media-note {
+  color: var(--muted);
+}
+
+.media-note .link-button {
+  margin-left: 6px;
+}
+
 /* A file is being dragged over the chat: it will be attached on drop. */
 .input-wrap.dragging {
   border-style: dashed;
