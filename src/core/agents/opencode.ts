@@ -287,8 +287,16 @@ export class OpenCodeAdapter implements AgentAdapter {
 
   private async binary(): Promise<string | undefined> {
     const set = this.member().path?.trim();
-    if (set) return resolveBinary(set);
-    return (await resolveBinary('opencode')) ?? (await desktopCli());
+    const found = await resolveBinary(set || 'opencode');
+    if (found) return found;
+    const desktop = desktopCliPaths();
+    // The wizard saved Desktop's absolute path before the CLI moved. Never redirect a custom path to PATH.
+    if (set && (!isAbsolute(set) || !desktop.some((path) => samePath(path, set)))) return undefined;
+    for (const path of desktop) {
+      const cli = await resolveBinary(path);
+      if (cli) return cli;
+    }
+    return undefined;
   }
 
   /**
@@ -464,7 +472,7 @@ export async function openCodeCandidates(saved: readonly string[] = []): Promise
     if (path && !out.some((c) => samePath(c.path, path))) out.push({ path, source });
   };
   for (const path of await resolveBinaries('opencode')) add(path, 'path');
-  add(await desktopCli(), 'desktop');
+  for (const path of desktopCliPaths()) add(await resolveBinary(path), 'desktop');
   for (const path of saved) add(await resolveBinary(path), 'saved');
   return out;
 }
@@ -475,11 +483,12 @@ export function samePath(a: string, b: string): boolean {
   return norm(a) === norm(b);
 }
 
-/** OpenCode Desktop's own CLI, found where the Windows installer puts it. */
-async function desktopCli(): Promise<string | undefined> {
-  if (process.platform !== 'win32') return undefined;
+/** Windows Desktop now installs its CLI next to the app. Older builds put it under resources. */
+function desktopCliPaths(): string[] {
+  if (process.platform !== 'win32') return [];
   const local = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
-  return resolveBinary(join(local, 'Programs', 'ai.opencode.desktop', 'resources', 'opencode-cli.exe'));
+  const dir = join(local, 'Programs', 'ai.opencode.desktop');
+  return [join(dir, 'opencode-cli.exe'), join(dir, 'resources', 'opencode-cli.exe')];
 }
 
 /** The member's config files (the two config names and everything under `agents/`) by their hash. */
