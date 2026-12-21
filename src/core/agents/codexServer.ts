@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import { t } from '../../i18n';
 import type { AgentEvent, Autonomy, RunInbox, RunOutcome, RunRequest, SteerResult, TurnParts, Usage } from '../types';
 import { turnText } from '../prompts/assemble';
-import { type Logger, launcher, nullLogger, truncate, tryParseJson } from '../proc';
+import { type Logger, launcher, nullLogger, truncate, tryParseJson, whenGone } from '../proc';
 import { shortPath } from './claude';
 import { acceptsQuestions } from '../questions';
 import { CodexQuestions } from './codexQuestions';
@@ -180,7 +180,7 @@ export class CodexServer {
       for (const set of [...this.threads.values()]) for (const l of [...set]) l.lost(diagnostic, t().cli.exited('codex', code));
     };
     child.on('error', (err) => gone(null, `\n${err.message}`));
-    child.on('close', (code) => gone(code));
+    whenGone(child, gone);
     child.stderr!.on('data', (d: Buffer) => {
       if (this.child === child) this.stderr = (this.stderr + d.toString()).slice(-20_000);
     });

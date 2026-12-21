@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isDeepStrictEqual } from 'node:util';
 import { t } from '../../i18n';
+import { listenLocal } from '../proc';
 import { memberName, memberTools } from './memberTools';
 import type { MemberTool, AskUser, Question, QuestionReply } from '../types';
 
@@ -124,20 +125,16 @@ export class CodexQuestions {
   }
 
   private listen(): Promise<Record<string, object>> {
-    return this.opening ??= new Promise((resolve, reject) => {
-      this.http.once('error', reject);
-      this.http.listen(0, '127.0.0.1', () => {
-        const addr = this.http.address();
-        if (this.closed || !addr || typeof addr === 'string') {
-          this.http.close();
-          return reject(new Error(t().question.codexUnavailable));
-        }
-        this.host = '127.0.0.1:' + addr.port;
-        resolve({ ['mcp_servers.' + this.name]: {
-          url: 'http://' + this.host + this.path, tool_timeout_sec: 86400, enabled_tools: [tool.name],
-          default_tools_approval_mode: 'approve',
-        } });
-      });
+    return this.opening ??= listenLocal(this.http).then((port) => {
+      if (this.closed) {
+        this.http.close();
+        throw new Error(t().question.codexUnavailable);
+      }
+      this.host = '127.0.0.1:' + port;
+      return { ['mcp_servers.' + this.name]: {
+        url: 'http://' + this.host + this.path, tool_timeout_sec: 86400, enabled_tools: [tool.name],
+        default_tools_approval_mode: 'approve',
+      } };
     });
   }
 

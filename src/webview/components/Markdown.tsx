@@ -1,4 +1,4 @@
-import { imagePath, mediaPath } from '../../core/paths';
+import { fileLink, imagePath, mediaPath } from '../../core/paths';
 import { markdown as md } from '../replyImages';
 import { memo, useMemo, type MouseEvent } from 'react';
 import { t } from '../../i18n';
@@ -53,6 +53,17 @@ export const Markdown = memo(function Markdown({ text, part }: { text: string; p
 
 function onClick(e: MouseEvent<HTMLDivElement>) {
   const target = e.target as HTMLElement;
+  // A link decides by where it goes, even when its text names a file.
+  const link = target.closest<HTMLAnchorElement>('a[href]');
+  if (link) {
+    // VS Code opens web and mail addresses from the panel itself, asking first for sites not trusted: opening them
+    // here as well opened them twice, before the question was answered. Only links to files are left to the extension.
+    if (fileLink(link.getAttribute('href')!)) {
+      e.preventDefault();
+      post({ type: 'openLink', url: link.getAttribute('href')! });
+    }
+    return;
+  }
   const file = target.closest<HTMLElement>('[data-path]');
   if (file) {
     e.preventDefault();
@@ -65,10 +76,5 @@ function onClick(e: MouseEvent<HTMLDivElement>) {
     copy.classList.add('done');
     setTimeout(() => copy.classList.remove('done'), 1200);
     return;
-  }
-  const link = target.closest<HTMLAnchorElement>('a[href]');
-  if (link) {
-    e.preventDefault();
-    post({ type: 'openLink', url: link.getAttribute('href')! });
   }
 }

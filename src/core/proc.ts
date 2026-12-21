@@ -1,11 +1,14 @@
 import { trackChild } from './processTracking';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { access, constants } from 'node:fs/promises';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { homedir } from 'node:os';
 import { delimiter, dirname, extname, isAbsolute, join } from 'node:path';
 import { t } from '../i18n';
 import { createInterface } from 'node:readline';
+import type { Readable } from 'node:stream';
 
 export interface Logger {
   info(msg: string): void;
@@ -13,6 +16,64 @@ export interface Logger {
 }
 
 export const nullLogger: Logger = { info: () => {}, error: () => {} };
+
+/** How long the output may stay open once the CLI has ended. Its last lines come within moments. */
+const LINGER_MS = 2000;
+
+/**
+ * Calls `done` once the process has ended and its output is read. A program the CLI started keeps the output open
+ * for as long as it runs, after the CLI itself is gone: past a moment that output is let go of instead of waited for.
+ */
+export function whenGone(child: ChildProcess, done: (code: number | null) => void, lingerMs = LINGER_MS): void {
+  let ended = false;
+  const end = (code: number | null) => {
+    if (ended) return;
+    ended = true;
+    done(code);
+  };
+  child.once('close', end);
+  child.once('exit', (code) => {
+    setTimeout(() => {
+      if (ended) return;
+      // Ended like at the end of the output, so a last line without a newline still reaches its reader.
+      const outputs = [child.stdout, child.stderr].filter((s) => s && !s.destroyed) as Readable[];
+      let open = outputs.length;
+      for (const s of outputs) {
+        // What the program writes after this is dropped.
+        s.on('error', () => {});
+        s.once('end', () => {
+          s.destroy();
+          if (--open === 0) end(code);
+        });
+        s.push(null);
+      }
+      // An output nobody reads never ends.
+      setTimeout(() => {
+        for (const s of outputs) s.destroy();
+        end(code);
+      }, 500).unref();
+    }, lingerMs).unref();
+  });
+}
+
+/** Ports `fetch` and the browser refuse to connect to (Fetch standard, "bad port"), among those the system hands out. */
+const BAD_PORTS = new Set([1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080]);
+
+/** Listens on a free local port that the panel and a CLI's `fetch` will connect to, and returns it. */
+export async function listenLocal(server: Server, bad = (port: number) => BAD_PORTS.has(port)): Promise<number> {
+  for (;;) {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => {
+        server.off('error', reject);
+        resolve();
+      });
+    });
+    const { port } = server.address() as AddressInfo;
+    if (!bad(port)) return port;
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
 
 export interface JsonlRun {
   code: number | null;
@@ -120,7 +181,7 @@ export function runJsonl(
       stderr += `\n${missingCwd ? t().cli.missingCwd(opts.cwd) : err.message}`;
       finish(null);
     });
-    child.on('close', (code) => finish(code));
+    whenGone(child, finish);
 
     child.stdin.on('error', () => {});
     if (opts.onStdin) {

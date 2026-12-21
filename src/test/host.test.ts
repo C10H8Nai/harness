@@ -494,14 +494,13 @@ test('links in replies: a markdown link or reference to a project file opens it,
   assert.equal(opened.path, file);
   assert.equal(opened.selection?.startLine, 1);
 
-  // Web addresses still go to the browser; other schemes open nothing.
+  // VS Code opens web and mail addresses from the panel after asking about the site: opened here too, they opened twice.
   vscode.mock.external.length = 0;
-  vscode.mock.opened.length = 0;
   webview.send({ type: 'openLink', url: 'mailto:someone@example.com' });
   webview.send({ type: 'openLink', url: 'https://example.com/a' });
-  await until(() => vscode.mock.external.length > 0, 'web link opened');
-  assert.deepEqual(vscode.mock.external, ['https://example.com/a']);
-  assert.equal(vscode.mock.opened.length, 0);
+  opened = await opens({ type: 'openLink', url: 'docs/角色 設定.md' });
+  assert.equal(opened.path, file);
+  assert.deepEqual(vscode.mock.external, []);
 
   dispose();
 });
