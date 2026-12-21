@@ -25,7 +25,7 @@ import { OpenCodeAdapter, type OpenCodeMember } from '../core/agents/opencode';
 import { CodexQuestions } from '../core/agents/codexQuestions';
 import { resolveLocale, setLocale, t } from '../i18n';
 import { handoffMentions, parseMentions } from '../core/mentions';
-import { Orchestrator, discussionTier, mentionTaken, mergeBackground, newConversation, sessionContext } from '../core/orchestrator';
+import { Orchestrator, SUBAGENT_STEPS, SUBAGENT_TEXT_CHARS, discussionTier, mentionTaken, mergeBackground, mergeSubagent, newConversation, pruneSubagents, sessionContext } from '../core/orchestrator';
 import { setLooks } from '../core/appearance';
 import { standingRules, turnText } from '../core/prompts/assemble';
 import { PREDICT_TRIGGER } from '../core/suggestion';
@@ -38,7 +38,7 @@ import { prompts } from '../core/prompts';
 import { exhaustedUntil, quotaError } from '../core/quota';
 import { manualMembers, registerMembers } from '../core/roster';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
-import { appendDraft, contextText, menuLeft, messageRows, toolIcon } from '../webview/util';
+import { appendDraft, contextText, latestSubagents, menuLeft, messageRows, subagentTime, toolIcon } from '../webview/util';
 import { AGENT_IDS, AGENT_LABELS, messageText, parseNativeCommand, stopWork, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type AgentSession, type Autonomy, type ChatMessage, type Conversation, type NativeCommand, type Prefs, type RunInbox, type RunRequest, type ToolPart } from '../core/types';
 import { MemberQuestions } from '../core/memberQuestions';
 
@@ -2183,6 +2183,130 @@ test('claude adapter (P01S14): the turns background tasks wake after the result 
   assert.equal(out.usage?.output, 541 + 122 + 36, "every turn's tokens");
 });
 
+test('claude adapter (P01S30): each sub-agent keeps its own steps and report, apart from the reply; nested ones under their parent; within bounds', async () => {
+  // Cut from three recorded runs (Claude Code 2.1.352, 2026-12-21): F in the foreground, B in the background, and C that
+  // F started, as the second run's nested sub-agent was. F hands its report back with a tool, as both did when the CLI ran
+  // under Harness (its sessions take messages). Ids, words and the order of events are the CLI's own.
+  const F = 'af91a1dedaad1bbd4';
+  const B = 'a7c2bb8550007ec34';
+  const C = 'adc75d1e877fef232';
+  const sub = (parent: string, agent: string, type: 'assistant' | 'user', content: object[], uuid?: string) => ({
+    type,
+    message: { role: type, content },
+    parent_tool_use_id: parent,
+    agent_id: agent,
+    ...(uuid && { uuid }),
+  });
+  const lines = [
+    { type: 'system', subtype: 'init', session_id: 'S1', model: 'claude-haiku-5-5' },
+    { type: 'assistant', message: { id: 'm1', content: [{ type: 'tool_use', id: 'tF', name: 'Agent', input: { description: 'Count and list .ts files in agents dir', subagent_type: 'Explore', prompt: 'Count the .ts files.' } }] }, parent_tool_use_id: null },
+    { type: 'system', subtype: 'task_started', task_id: F, tool_use_id: 'tF', description: 'Count and list .ts files in agents dir', subagent_type: 'Explore', is_backgrounded: false, spawn_depth: 1, task_type: 'local_agent', prompt: 'Count the .ts files.' },
+    sub('tF', F, 'user', [{ type: 'text', text: 'Count the .ts files.' }]),
+    { type: 'assistant', message: { id: 'm1', content: [{ type: 'tool_use', id: 'tB', name: 'Agent', input: { description: 'Count .tsx files in webview components', run_in_background: true } }] }, parent_tool_use_id: null },
+    { type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: B, task_type: 'local_agent', subagent_type: 'Explore', description: 'Count .tsx files in webview components' }] },
+    { type: 'system', subtype: 'task_started', task_id: B, tool_use_id: 'tB', description: 'Count .tsx files in webview components', subagent_type: 'Explore', is_backgrounded: true, spawn_depth: 1, task_type: 'local_agent', prompt: 'Count the .tsx files.' },
+    { type: 'user', message: { content: [{ tool_use_id: 'tB', type: 'tool_result', content: 'Async agent launched successfully.' }] }, parent_tool_use_id: null },
+    { type: 'system', subtype: 'task_progress', task_id: F, tool_use_id: 'tF', description: 'Finding *.ts', usage: { total_tokens: 25138, tool_uses: 1, duration_ms: 1275 }, last_tool_name: 'Glob' },
+    sub('tF', F, 'assistant', [{ type: 'tool_use', id: 'g1', name: 'Glob', input: { pattern: '*.ts', path: 'src/core/agents' } }]),
+    sub('tF', F, 'user', [{ tool_use_id: 'g1', type: 'tool_result', content: 'src\\core\\agents\\claude.ts' }]),
+    sub('tF', F, 'assistant', [{ type: 'tool_use', id: 'tC', name: 'Agent', input: { description: 'Count .ts files in src/core/agents' } }]),
+    { type: 'system', subtype: 'task_started', task_id: C, tool_use_id: 'tC', parent_task_id: F, description: 'Count .ts files in src/core/agents', subagent_type: 'Explore', is_backgrounded: false, spawn_depth: 2, task_type: 'local_agent', prompt: 'Count them.' },
+    sub('tB', B, 'assistant', [{ type: 'thinking', thinking: '', signature: 'x' }]),
+    sub('tB', B, 'assistant', [{ type: 'tool_use', id: 'g2', name: 'Glob', input: { pattern: '**/*.tsx' } }]),
+    sub('tB', B, 'user', [{ tool_use_id: 'g2', type: 'tool_result', content: 'src\\webview\\components\\Looks.tsx' }]),
+    sub('tB', B, 'assistant', [{ type: 'text', text: '18' }], 'd53bbf59-de26-47c3-ba93-3113d32a00d6'),
+    { type: 'system', subtype: 'task_updated', task_id: B, patch: { status: 'completed', end_time: 1797842427766 } },
+    { type: 'system', subtype: 'task_notification', task_id: B, tool_use_id: 'tB', status: 'completed', summary: '18', summary_is_report: true, report_message_uuids: ['d53bbf59-de26-47c3-ba93-3113d32a00d6'], usage: { total_tokens: 25662, tool_uses: 1, duration_ms: 2136 } },
+    { type: 'system', subtype: 'task_updated', task_id: C, patch: { status: 'completed' } },
+    { type: 'system', subtype: 'task_notification', task_id: C, tool_use_id: 'tC', status: 'completed', summary: '11', report_message_uuids: ['96a94c16-fd58-4f3b-9486-dbb8c1d2111b'], usage: { total_tokens: 27147, tool_uses: 1 } },
+    sub('tF', F, 'user', [{ tool_use_id: 'tC', type: 'tool_result', content: '11' }]),
+    sub('tF', F, 'assistant', [{ type: 'tool_use', id: 'h1', name: 'SubagentHandback', input: { message: '11 .ts files directly in `src/core/agents`' } }]),
+    sub('tF', F, 'user', [{ tool_use_id: 'h1', type: 'tool_result', content: '{"success":true,"message":"Report delivered to your caller."}' }]),
+    { type: 'system', subtype: 'task_updated', task_id: F, patch: { status: 'completed', end_time: 1797842427771 } },
+    {
+      type: 'system', subtype: 'task_notification', task_id: F, tool_use_id: 'tF', status: 'completed',
+      summary: 'This agent\'s report was delivered to you as a message from "af91a1dedaad1bbd4" (its SubagentHandback call). Read it there; it is not repeated here.\n',
+      usage: { total_tokens: 27332, tool_uses: 1, duration_ms: 2678 }, handback: 'send', handback_report: { text: '11 .ts files directly in `src/core/agents`', toolUseId: 'h1' },
+    },
+    { type: 'user', message: { content: [{ tool_use_id: 'tF', type: 'tool_result', content: '11 .ts files' }] }, parent_tool_use_id: null },
+    { type: 'assistant', message: { id: 'm2', content: [{ type: 'text', text: '11 and 18' }] }, parent_tool_use_id: null },
+    { type: 'result', subtype: 'success', result: '11 and 18', session_id: 'S1', usage: { input_tokens: 4, output_tokens: 602 } },
+  ];
+  const fixture = join(mkdtempSync(join(tmpdir(), 'harness-sub-')), 'subagents.jsonl');
+  writeFileSync(fixture, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+  const events: AgentEvent[] = [];
+  const out = await new ClaudeAdapter(() => fakeCli(fixture)).run({ prompt: 'x', cwd: tmpdir(), autonomy: 'readonly', inbox: {} }, (e) => events.push(e), new AbortController().signal);
+  assert.ok(out.ok, out.error);
+  assert.equal(events.flatMap((e) => (e.kind === 'text' ? [e.delta] : [])).join(''), '11 and 18', "the sub-agents' words stay out of the reply");
+  assert.deepEqual(events.flatMap((e) => (e.kind === 'tool' ? [e.name] : [])), ['Agent', 'Agent'], 'and so do their tools');
+
+  const run = { parts: [] } as unknown as ChatMessage;
+  for (const e of events) if (e.kind === 'subagent') mergeSubagent(run, e);
+  const shown = (id: string) => {
+    const x = run.subagents!.find((y) => y.id === id)!;
+    return [x.parent, x.agentType, x.description, x.prompt, !!x.background, x.status, x.steps?.map((y) => (y.type === 'tool' ? `${y.name}:${y.status}` : y.text)), x.report, x.tools, x.tokens];
+  };
+  assert.deepEqual(run.subagents!.map((x) => x.id), [F, B, C]);
+  assert.deepEqual(shown(F), [undefined, 'Explore', 'Count and list .ts files in agents dir', 'Count the .ts files.', false, 'completed', ['Glob:ok', 'Agent:ok'], '11 .ts files directly in `src/core/agents`', 1, 27332], 'the report it handed back, once, not the pointer to it');
+  assert.deepEqual(shown(B), [undefined, 'Explore', 'Count .tsx files in webview components', 'Count the .tsx files.', true, 'completed', ['Glob:ok'], '18', 1, 25662], 'the report once, though written first as text');
+  assert.deepEqual(shown(C), [F, 'Explore', 'Count .ts files in src/core/agents', 'Count them.', false, 'completed', undefined, '11', 1, 27147], 'under the sub-agent that started it, without steps of its own');
+
+  // Bounds: the start of the prompt, the latest steps and text; an end once reported stays, its report still comes.
+  const long = { parts: [] } as unknown as ChatMessage;
+  const up = (update: Extract<AgentEvent, { kind: 'subagent' }>['update']) => mergeSubagent(long, { kind: 'subagent', id: 'L', update });
+  up({ type: 'start', prompt: 'p'.repeat(4100) });
+  for (let i = 0; i < SUBAGENT_STEPS + 100; i++) up({ type: 'tool', toolId: `t${i}`, name: 'Read' });
+  up({ type: 'tool_done', toolId: `t${SUBAGENT_STEPS + 99}`, ok: false });
+  up({ type: 'text', text: 'a'.repeat(SUBAGENT_TEXT_CHARS - 5) });
+  up({ type: 'text', text: 'b'.repeat(10) });
+  const L = long.subagents![0];
+  // The last message may yet be the report: it doesn't count until the end.
+  assert.deepEqual([L.prompt!.length, L.promptCut, L.steps!.length, L.stepsCut, L.textCut], [4000, 100, SUBAGENT_STEPS + 1, 101, undefined]);
+  up({ type: 'end', status: 'stopped' });
+  assert.deepEqual([L.steps!.length, L.stepsCut, L.textCut], [SUBAGENT_STEPS, 102, 5], 'it was not: it counts at the end');
+  assert.deepEqual(L.steps!.slice(-3).map((y) => (y.type === 'tool' ? y.status : y.text.length)), ['error', SUBAGENT_TEXT_CHARS - 10, 10]);
+  up({ type: 'end', status: 'completed', report: 'Done.' });
+  assert.deepEqual([L.status, L.report, L.steps!.filter((y) => y.type === 'tool' && y.status === 'running').length], ['stopped', 'Done.', 0]);
+
+  // A report never pushes out the steps before it, written as text or handed back (Shiori's three cases).
+  const kept = (work: (up: (u: Extract<AgentEvent, { kind: 'subagent' }>['update']) => void) => void) => {
+    const m = { parts: [] } as unknown as ChatMessage;
+    work((update) => mergeSubagent(m, { kind: 'subagent', id: 'K', update }));
+    const x = m.subagents![0];
+    return [x.steps!.filter((y) => y.type === 'tool').length, x.steps!.reduce((n, y) => n + (y.type === 'text' ? y.text.length : 0), 0), x.stepsCut ?? 0, x.textCut ?? 0, x.report?.length];
+  };
+  const tools = (up: (u: Extract<AgentEvent, { kind: 'subagent' }>['update']) => void) => {
+    for (let i = 0; i < SUBAGENT_STEPS; i++) up({ type: 'tool', toolId: `k${i}`, name: 'Read' });
+  };
+  assert.deepEqual(kept((up) => (tools(up), up({ type: 'text', text: 'ok', uuid: 'r' }), up({ type: 'end', status: 'completed', report: 'ok', reportIds: ['r'] }))), [SUBAGENT_STEPS, 0, 0, 0, 2]);
+  assert.deepEqual(kept((up) => (tools(up), up({ type: 'report', text: 'ok' }), up({ type: 'end', status: 'completed', report: 'ok' }))), [SUBAGENT_STEPS, 0, 0, 0, 2]);
+  assert.deepEqual(
+    kept((up) => {
+      for (let i = 0; i < 4; i++) up({ type: 'text', text: 'w'.repeat(SUBAGENT_TEXT_CHARS / 4), uuid: `w${i}` });
+      up({ type: 'text', text: 'ok', uuid: 'r' });
+      up({ type: 'end', status: 'completed', report: 'ok', reportIds: ['r'] });
+    }),
+    [0, SUBAGENT_TEXT_CHARS, 0, 0, 2],
+  );
+  const big = 'z'.repeat(SUBAGENT_TEXT_CHARS + 500);
+  assert.deepEqual(kept((up) => (up({ type: 'text', text: 'w'.repeat(400), uuid: 'w' }), up({ type: 'text', text: big, uuid: 'r' }), up({ type: 'end', status: 'completed', report: big, reportIds: ['r'] }))), [0, 400, 0, 0, big.length]);
+
+  // A member's new batch: its earlier ones keep their list and reports only.
+  const conv = newConversation();
+  const older = { ...structuredClone(run), id: 'o', agent: 'claude' } as ChatMessage;
+  const other = { ...structuredClone(run), id: 'x', agent: 'codex' } as ChatMessage;
+  const newer = { id: 'n', agent: 'claude', parts: [] } as unknown as ChatMessage;
+  conv.messages.push(older, other, newer);
+  pruneSubagents(conv, newer);
+  assert.deepEqual(older.subagents!.map((x) => [x.description, x.report, x.prompt, x.steps]), run.subagents!.map((x) => [x.description, x.report, undefined, undefined]));
+  assert.deepEqual(other.subagents, run.subagents, "another member's stay whole");
+
+  // The card shows the latest batch until another starts: a reply after it that started none leaves it (D1).
+  const after = { id: 'a', agent: 'claude', parts: [] } as unknown as ChatMessage;
+  assert.equal(latestSubagents([older, other, after], 'claude'), older.subagents);
+  assert.equal(latestSubagents([older, other, after], 'gemini'), undefined);
+});
+
 test('claude adapter (P01S14): a message waiting when the turn ends is read by the next turn while background tasks run, as read late', async () => {
   // The stand-in ends its turn right after the message arrives, takes it in afterwards (background work keeps it going),
   // then is woken by the task's end. Ending the process at the result would have ended the task too.
@@ -2275,11 +2399,16 @@ test('background tasks (P01S14): counted while they run, each end kept once; too
         if (/fail/.test(req.prompt)) return { ok: false, text: '', error: 'boom', sessionId: 'S1' };
         if (req.prompt.includes(prompts().retryStopped)) return { ok: true, text: 'Carried on.', sessionId: 'S1' };
         onEvent({ kind: 'background', id: 'C', description: 'Task C', status: 'running' });
+        onEvent({ kind: 'subagent', id: 'SC', update: { type: 'start', description: 'Read the logs' } });
+        onEvent({ kind: 'subagent', id: 'SD', update: { type: 'start', description: 'Watch the build', background: true } });
         await new Promise<void>((r) => signal.addEventListener('abort', () => r()));
         return { ok: false, text: '', sessionId: 'S1' };
       }
       onEvent({ kind: 'tool', id: 't1', name: 'PowerShell', detail: 'Run the tests' });
+      onEvent({ kind: 'subagent', id: 'SA', update: { type: 'start', description: 'Look around', prompt: 'Look.' } });
+      onEvent({ kind: 'subagent', id: 'SA', update: { type: 'tool', toolId: 's1', name: 'Read' } });
       await step();
+      onEvent({ kind: 'subagent', id: 'SA', update: { type: 'end', status: 'completed', report: 'Seen.' } });
       onEvent({ kind: 'tool_done', id: 't1', ok: true });
       onEvent({ kind: 'background', id: 'A', description: 'Task A', status: 'running', toolId: 'ta' });
       onEvent({ kind: 'background', id: 'B', description: 'Task B', status: 'running', toolId: 'tb' });
@@ -2328,7 +2457,12 @@ test('background tasks (P01S14): counted while they run, each end kept once; too
   await until(() => !!runs()[0].turnEnded);
   assert.ok(tool().endedAt! >= tool().startedAt!, 'and an end once done');
   assert.deepEqual(orch.backgroundRunning(), { claude: 2 });
+  assert.deepEqual(runs()[0].subagents!.map((x) => [x.status, x.report]), [['completed', 'Seen.']]);
   const saved = structuredClone(orch.conversation);
+  // Saved while its sub-agent worked: reopened, how it ended is no longer known (P01S30 D7).
+  const seen = saved.messages.find((m) => m.agent === 'claude')!.subagents![0];
+  Object.assign(seen, { status: 'running', report: undefined, endedAt: undefined });
+  seen.steps![0] = { type: 'tool', id: 's1', name: 'Read', status: 'running' };
   next();
   await until(() => orch.backgroundRunning().claude === 1);
   next();
@@ -2344,6 +2478,11 @@ test('background tasks (P01S14): counted while they run, each end kept once; too
   // Reopened from a save made while both ran: their process is gone with the window.
   orch.load(saved);
   assert.deepEqual(runs()[0].background!.map((x) => x.status), ['unknown', 'unknown']);
+  assert.deepEqual(runs()[0].subagents!.map((x) => [x.status, x.steps?.map((y) => y.type === 'tool' && y.status), x.endedAt]), [['unknown', ['stopped'], undefined]]);
+  // Reopened a day later, it has no time to show rather than a day of work (P01S30 D7).
+  assert.equal(subagentTime(runs()[0].subagents![0], Date.now() + 86_400_000), undefined);
+  assert.equal(subagentTime({ id: 's', status: 'stopped', startedAt: 1000, endedAt: 4000 }, 9e12), 3000);
+  assert.equal(subagentTime({ id: 's', status: 'running', startedAt: 1000 }, 6000), 5000);
   assert.deepEqual([orch.backgroundRunning(), runs()[0].turnEnded], [{}, undefined]);
 
   // Stopped while a task runs: the task ends with the process; the retry carries the work on.
@@ -2353,6 +2492,8 @@ test('background tasks (P01S14): counted while they run, each end kept once; too
   await second;
   const stopped = runs().at(-1)!;
   assert.deepEqual([stopped.status, stopped.background![0].status], ['stopped', 'stopped']);
+  assert.deepEqual(stopped.subagents!.map((x) => [x.id, x.status]), [['SC', 'stopped'], ['SD', 'stopped']], 'all of them stop with the process');
+  assert.deepEqual(runs()[0].subagents!.map((x) => [x.description, x.prompt, x.steps]), [['Look around', undefined, undefined]], 'the earlier batch keeps its list only');
   await orch.rerun(stopped.id, prefs, false);
   const retry = runs().at(-1)!;
   assert.equal(retry.route?.reason, t().reasons.retryStopped);
@@ -3242,6 +3383,9 @@ test('stop this turn only (P01S14C02): only the turn of the run with background 
       onEvent({ kind: 'session', id: 'S1' });
       onEvent({ kind: 'tool', id: 't1', name: 'Bash', detail: 'Wait' });
       onEvent({ kind: 'background', id: 'T', description: 'Tests', status: 'running' });
+      onEvent({ kind: 'subagent', id: 'F', update: { type: 'start', description: 'Read the diff' } });
+      onEvent({ kind: 'subagent', id: 'B', update: { type: 'start', description: 'Run the tests', background: true } });
+      onEvent({ kind: 'subagent', id: 'N', update: { type: 'start', description: 'Check one suite', parent: 'B' } });
       const woke = new Promise<'woke'>((r) => (wake = () => r('woke')));
       req.inbox!.interrupt = async () => {
         interrupts++;
@@ -3257,6 +3401,7 @@ test('stop this turn only (P01S14C02): only the turn of the run with background 
         onEvent({ kind: 'background', id: 'T', status: 'stopped' });
         return { ok: false, stopped: true, text: '', error: t().cli.stopped, sessionId: 'S1' };
       }
+      onEvent({ kind: 'subagent', id: 'B', update: { type: 'end', status: 'completed', report: 'All green.' } });
       onEvent({ kind: 'background', id: 'T', status: 'completed' });
       onEvent({ kind: 'turn', ended: false });
       onEvent({ kind: 'text', delta: 'Tests passed. @codex please check.' });
@@ -3324,6 +3469,7 @@ test('stop this turn only (P01S14C02): only the turn of the run with background 
   assert.deepEqual(await orch.stopTurn(), { ok: true });
   assert.deepEqual([interrupts, of('claude').status, of('claude').turnStopped, of('codex').status], [1, 'streaming', true, 'streaming'], 'Codex works on');
   assert.deepEqual(tools('claude'), ['stopped'], 'the tool the stop cut off is stopped, not failed');
+  assert.deepEqual(of('claude').subagents!.map((x) => x.status), ['stopped', 'running', 'running'], "the turn's sub-agent stops, the one in the background and the one it started go on (P01S30 D7)");
   assert.equal(stopWork(orch.conversation.messages).turn, false, 'Codex writing is no turn of Claude to stop');
   codexGo();
   await until(() => of('codex').status === 'done');
@@ -3331,6 +3477,7 @@ test('stop this turn only (P01S14C02): only the turn of the run with background 
   wake();
   await round;
   assert.deepEqual([of('claude').status, of('claude').turnStopped, of('claude').background![0].status, messageText(of('claude'))], ['done', undefined, 'completed', 'Tests passed. @codex please check.']);
+  assert.deepEqual(of('claude').subagents!.map((x) => [x.status, x.report]), [['stopped', undefined], ['completed', 'All green.'], ['unknown', undefined]], 'the one in the background reported');
   assert.deepEqual([codexRuns, orch.conversation.messages.some((m) => m.kind === 'synthesis')], [1, false], 'nothing follows the stopped turn');
 
   // Alone, its answer names a colleague: no handoff follows a turn the CEO stopped.
@@ -3363,6 +3510,7 @@ test('stop this turn only (P01S14C02): only the turn of the run with background 
   await until(() => orch.backgroundRunning().claude === 1);
   assert.deepEqual(await orch.stopTurn(), { ok: false, reason: 'not now' });
   assert.deepEqual([of('claude').status, of('claude').turnStopped], ['streaming', undefined]);
+  assert.deepEqual(of('claude').subagents!.map((x) => x.status), ['running', 'running', 'running'], 'refused, all go on');
   wake();
   await until(() => codexRuns === 2);
   codexGo();

@@ -3,7 +3,7 @@ import { usable } from '../core/members';
 import { exhaustedUntil } from '../core/quota';
 import { parseMentions } from '../core/mentions';
 import { pickedFor } from '../core/roles';
-import type { AgentId, AgentLimits, AgentView, ChatMessage, ContextUsage, Followup, LimitWindow, Prefs, QueuedView } from '../core/types';
+import type { AgentId, AgentLimits, AgentView, ChatMessage, ContextUsage, Followup, LimitWindow, Prefs, QueuedView, Subagent } from '../core/types';
 import { formatReset, formatTokens, t } from '../i18n';
 
 export { runPieces, type Piece, type RunPiece } from '../core/messageOrder';
@@ -69,6 +69,24 @@ const TOOL_ICONS: [RegExp, string][] = [
   [/(todo|plan)/i, 'checklist'],
   [/image/i, 'file-media'],
 ];
+
+/**
+ * The member's latest batch of sub-agents in this chat (P01S30 D1): those of its newest reply that started any. A reply
+ * after it that started none leaves it in place.
+ */
+export function latestSubagents(messages: ChatMessage[], agent: AgentId): Subagent[] | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.agent === agent && m.subagents?.length) return m.subagents;
+  }
+  return undefined;
+}
+
+/** How long a sub-agent has run or ran (P01S30): none when how it ended is unknown, as no end was seen to time it by. */
+export function subagentTime(sub: Subagent, now: number): number | undefined {
+  const end = sub.endedAt ?? (sub.status === 'running' ? now : undefined);
+  return end === undefined ? undefined : Math.max(0, end - sub.startedAt);
+}
 
 export function toolIcon(name: string): string {
   if (/websearch|webfetch/i.test(name)) return 'globe';

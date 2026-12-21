@@ -38,6 +38,7 @@ import {
   type NativeCommand,
   type Part,
   type PlanTask,
+  type Subagent,
   type Prefs,
   type Profile,
   type Role,
@@ -178,6 +179,135 @@ export function mergeBackground(msg: ChatMessage, ev: Extract<AgentEvent, { kind
   if (ev.toolId && !task.toolId) task.toolId = ev.toolId;
   if (ev.startedAt) task.startedAt = ev.startedAt;
   if (ev.status && task.status === 'running') task.status = ev.status;
+}
+
+/** How much of a sub-agent a reply keeps (P01S30 D6): the start of its prompt, its latest steps and text. */
+export const SUBAGENT_PROMPT_CHARS = 4000;
+export const SUBAGENT_STEPS = 200;
+export const SUBAGENT_TEXT_CHARS = 20000;
+
+/**
+ * Folds what the CLI said about a sub-agent into the run's list (P01S30): its first word adds it; an end, once
+ * reported, stays; the report the notification brings replaces the text it repeats.
+ */
+export function mergeSubagent(msg: ChatMessage, ev: Extract<AgentEvent, { kind: 'subagent' }>, now = Date.now()): void {
+  const list = (msg.subagents ??= []);
+  let sub = list.find((x) => x.id === ev.id);
+  if (!sub) {
+    sub = { id: ev.id, status: 'running', startedAt: now };
+    list.push(sub);
+  }
+  const u = ev.update;
+  switch (u.type) {
+    case 'start':
+      if (u.toolId) sub.toolId ??= u.toolId;
+      if (u.parent) sub.parent ??= u.parent;
+      if (u.agentType) sub.agentType ??= u.agentType;
+      if (u.description) sub.description ??= u.description;
+      if (u.prompt && sub.prompt === undefined) {
+        sub.prompt = u.prompt.slice(0, SUBAGENT_PROMPT_CHARS);
+        if (u.prompt.length > SUBAGENT_PROMPT_CHARS) sub.promptCut = u.prompt.length - SUBAGENT_PROMPT_CHARS;
+      }
+      if (u.background) sub.background = true;
+      if (u.startedAt) sub.startedAt = u.startedAt;
+      break;
+    case 'progress':
+      if (u.activity) sub.activity = u.activity;
+      counts(sub, u);
+      break;
+    case 'text':
+      (sub.steps ??= []).push({ type: 'text', text: u.text, ...(u.uuid && { uuid: u.uuid }) });
+      capSubagent(sub);
+      break;
+    case 'report':
+      if (u.text) sub.report = u.text;
+      break;
+    case 'tool':
+      if (!sub.steps?.some((x) => x.type === 'tool' && x.id === u.toolId)) {
+        (sub.steps ??= []).push({ type: 'tool', id: u.toolId, name: u.name, ...(u.detail && { detail: u.detail }), status: 'running' });
+        capSubagent(sub);
+      }
+      break;
+    case 'tool_done': {
+      const step = sub.steps?.find((x) => x.type === 'tool' && x.id === u.toolId);
+      if (step?.type === 'tool' && step.status === 'running') step.status = u.ok ? 'ok' : 'error';
+      break;
+    }
+    case 'end':
+      if (sub.status === 'running') {
+        sub.status = u.status;
+        sub.endedAt = now;
+        delete sub.activity;
+        for (const x of sub.steps ?? []) if (x.type === 'tool' && x.status === 'running') x.status = u.status === 'completed' ? 'ok' : u.status === 'failed' ? 'error' : 'stopped';
+      }
+      counts(sub, u);
+      if (u.report) sub.report = u.report;
+      // The report came first as the sub-agent's own text, or as the tool call that handed it back: shown once, as the
+      // report. What is left is held to the bounds now that no step is still to turn out to be the report.
+      if (u.report && sub.steps) {
+        sub.steps = sub.steps.filter((x) => !(x.type === 'text' ? x.uuid && u.reportIds?.includes(x.uuid) : x.id === u.reportTool));
+      }
+      if (sub.steps) capSubagent(sub, true);
+      break;
+  }
+}
+
+function counts(sub: Subagent, u: { tools?: number; tokens?: number }): void {
+  if (u.tools !== undefined) sub.tools = u.tools;
+  if (u.tokens !== undefined) sub.tokens = u.tokens;
+}
+
+/**
+ * Keeps a sub-agent's latest steps and text within bounds (P01S30 D6), counting what was left out. Until it ends, its
+ * last message may be the report the notice repeats, which is no step: that message doesn't count yet, so a report
+ * can't push out the steps before it.
+ */
+function capSubagent(sub: Subagent, ended = false): void {
+  const steps = sub.steps!;
+  let held = 0;
+  const last = steps.at(-1);
+  if (!ended && last?.type === 'text') {
+    held = 1;
+    while (held < steps.length) {
+      const x = steps[steps.length - 1 - held];
+      if (x.type !== 'text' || !last.uuid || x.uuid !== last.uuid) break;
+      held++;
+    }
+  }
+  const counted = steps.length - held;
+  if (counted > SUBAGENT_STEPS) {
+    sub.stepsCut = (sub.stepsCut ?? 0) + steps.splice(0, counted - SUBAGENT_STEPS).length;
+  }
+  let over = steps.slice(0, steps.length - held).reduce((n, x) => n + (x.type === 'text' ? x.text.length : 0), 0) - SUBAGENT_TEXT_CHARS;
+  for (let i = 0; over > 0 && i < steps.length - held; ) {
+    const x = steps[i];
+    if (x.type !== 'text') {
+      i++;
+      continue;
+    }
+    const cut = Math.min(over, x.text.length);
+    sub.textCut = (sub.textCut ?? 0) + cut;
+    over -= cut;
+    if (cut === x.text.length) steps.splice(i, 1);
+    else x.text = x.text.slice(cut);
+  }
+}
+
+/**
+ * A member's new batch of sub-agents began in `msg` (P01S30 D6): its earlier batches keep their list and reports only.
+ * Only the latest batch can be opened, and the rest would be sent to the view on every update.
+ */
+export function pruneSubagents(conv: Conversation, msg: ChatMessage): void {
+  for (const m of conv.messages) {
+    if (m === msg || m.agent !== msg.agent || !m.subagents) continue;
+    for (const x of m.subagents) {
+      delete x.prompt;
+      delete x.promptCut;
+      delete x.steps;
+      delete x.stepsCut;
+      delete x.textCut;
+    }
+  }
 }
 
 /** Replies whose @mentions hand the turn to a colleague. Brainstorms discuss in parallel; team runs follow the lead's plan. */
@@ -325,6 +455,7 @@ export class Orchestrator {
       for (const t of m.plan ?? []) if (t.status === 'running' || t.status === 'pending') t.status = 'stopped';
       // Background tasks went with their process; how they ended is no longer known (P01S14).
       for (const t of m.background ?? []) if (t.status === 'running') t.status = 'unknown';
+      for (const x of m.subagents ?? []) if (x.status === 'running') endSubagent(x, 'unknown');
       delete m.turnEnded;
       stopOver(m);
     }
@@ -398,6 +529,8 @@ export class Orchestrator {
         if (r.ok && this.conversation === conv) {
           (only ? this.dropped : this.halted).add(m);
           m.turnStopped = true;
+          // The turn's own sub-agents stop with it; those in the background, and those they started, go on (P01S30 D7).
+          for (const x of m.subagents ?? []) if (x.status === 'running' && !inBackground(x, m.subagents!)) endSubagent(x, 'stopped');
           this.deps.onChange();
         }
         return r;
@@ -1712,6 +1845,7 @@ export class Orchestrator {
       for (const p of msg.parts) if (p.type === 'tool' && p.status === 'running') p.status = toolEnd(msg.status);
       // Stopping ends the process and its background tasks with it; a process gone without a word leaves them unknown.
       for (const t of msg.background ?? []) if (t.status === 'running') t.status = msg.status === 'stopped' ? 'stopped' : 'unknown';
+      for (const x of msg.subagents ?? []) if (x.status === 'running') endSubagent(x, msg.status === 'stopped' ? 'stopped' : 'unknown');
       delete msg.turnEnded;
       this.deps.onChange();
       this.deps.onRunEnd(route.agent, msg.createdAt);
@@ -1971,6 +2105,10 @@ export class Orchestrator {
       case 'background':
         mergeBackground(msg, ev);
         break;
+      case 'subagent':
+        if (!msg.subagents?.length && this.conversation.messages.includes(msg)) pruneSubagents(this.conversation, msg);
+        mergeSubagent(msg, ev);
+        break;
       case 'turn':
         if (ev.ended) msg.turnEnded = true;
         else {
@@ -2227,6 +2365,26 @@ function takeFollowups(conv: Conversation, work: string): Followup[] {
     tidy(conv);
   }
   return mine;
+}
+
+/** The sub-agent runs in the background, or was started by one that does (P01S30 D7). */
+function inBackground(sub: Subagent, list: Subagent[]): boolean {
+  const seen = new Set<string>();
+  for (let x: Subagent | undefined = sub; x && !seen.has(x.id); x = x.parent ? list.find((y) => y.id === x!.parent) : undefined) {
+    if (x.background) return true;
+    seen.add(x.id);
+  }
+  return false;
+}
+
+/** A sub-agent the CLI never said the end of (P01S30 D7): its tools end with it. */
+function endSubagent(sub: Subagent, status: 'stopped' | 'unknown'): void {
+  sub.status = status;
+  // Stopped is a time Harness saw; unknown has no end to time it by (a reload may come a day later).
+  if (status === 'stopped') sub.endedAt ??= Date.now();
+  delete sub.activity;
+  if (sub.steps) capSubagent(sub, true);
+  for (const x of sub.steps ?? []) if (x.type === 'tool' && x.status === 'running') x.status = 'stopped';
 }
 
 /** The run has ended: nothing waits for it to stop any more (P01S25C03). */
