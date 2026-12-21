@@ -235,20 +235,15 @@ function AgentPill({ agent, pinned, effort, levels, context, open, onOpen, onPin
             {subRunning || subagents.length}
           </button>
         )}
-        {onStop && (
-          <button type="button" className="icon-button agent-stop" title={t().message.stopMember(agent.label)} aria-label={t().message.stopMember(agent.label)} onClick={onStop}>
-            <i className="codicon codicon-debug-stop" />
-          </button>
-        )}
       </div>
       {subagentsOpen && subagents && <SubagentPanel list={subagents} onClose={closeSubagents} />}
-      {open && <AgentMenu agent={agent} pinned={pinned} effort={effort} levels={levels} context={context} until={until} onPin={onPin} onEffort={onEffort} onLooks={onLooks} onClose={() => onOpen(false)} />}
+      {open && <AgentMenu agent={agent} pinned={pinned} effort={effort} levels={levels} context={context} until={until} onPin={onPin} onEffort={onEffort} onLooks={onLooks} onStop={onStop} onClose={() => onOpen(false)} />}
     </div>
   );
 }
 
 /** The agent card's menu: pin a model and an effort, re-read the quota, put an agent marked as out of quota back to work. */
-function AgentMenu({ agent, pinned, effort, levels, context, until, onPin, onEffort, onLooks, onClose }: PinProps & { until?: number; onClose: () => void }) {
+function AgentMenu({ agent, pinned, effort, levels, context, until, onPin, onEffort, onLooks, onStop, onClose }: PinProps & { until?: number; onStop?: () => void; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   useMenuPlacement(ref);
   useEffect(() => {
@@ -312,6 +307,16 @@ function AgentMenu({ agent, pinned, effort, levels, context, until, onPin, onEff
         <i className="codicon codicon-symbol-color" />
         <span className="picker-option-label">{`${t().looks.title}…`}</span>
       </button>
+      {/* Stopping a member ends its work: the menu's last item, set apart, never on the capsule where a click to look lands. */}
+      {onStop && (
+        <>
+          <div className="picker-separator" />
+          <button className="picker-option agent-menu-stop" role="menuitem" onClick={() => (onClose(), onStop())}>
+            <i className="codicon codicon-debug-stop" />
+            <span className="picker-option-label">{t().message.stopMember(agent.label)}</span>
+          </button>
+        </>
+      )}
     </div>
   );
 }

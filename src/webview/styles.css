@@ -257,36 +257,15 @@ textarea:focus-visible {
   font-weight: 600;
 }
 
-/* P01S25: stops the member's work, over the end of its capsule while the mouse or the keyboard is on it. */
+/* P01S25: stopping one member is the last item of its menu, set apart; nothing on the capsule stops it. */
 .agent-card-row {
   position: relative;
   border-radius: inherit;
 }
 
-.agent-stop {
-  position: absolute;
-  top: 50%;
-  right: 5px;
-  width: 20px;
-  height: 20px;
-  border: 1px solid var(--border);
-  background: var(--vscode-editorWidget-background, var(--surface));
+.agent-menu-stop,
+.agent-menu-stop .codicon {
   color: var(--bad);
-  transform: translateY(-50%);
-  opacity: 0;
-}
-
-.agent-stop .codicon {
-  font-size: 12px;
-}
-
-.agent-card-row:is(:hover, :has(:focus-visible)) .agent-stop {
-  opacity: 1;
-}
-
-.agent-stop.icon-button:hover {
-  border-color: var(--vscode-focusBorder);
-  background: var(--vscode-editorWidget-background, var(--surface));
 }
 
 /* P01S14: the background tasks a member still has running, counted on its capsule. */
@@ -346,11 +325,6 @@ textarea:focus-visible {
 
 .agent-subagents .codicon {
   font-size: 11px;
-}
-
-/* The stop button shows over the capsule's end: next to the sub-agent button, not on it. */
-.agent-card-row:has(.agent-subagents) .agent-stop {
-  right: 32px;
 }
 
 /* The sub-agent button takes room from the face: what can wait folds away first, the quota figure, then its dial beside a
