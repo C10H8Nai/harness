@@ -31,20 +31,16 @@ window.addEventListener('message', ({ data }: MessageEvent<ToWebview>) => {
     if (data.volume) {
       const { key, own, level } = data.volume;
       const { keys, files } = volumes.get();
-      const next = new Map(files);
-      // The host may have let it go since, from another window.
-      if (own) next.set(key, own);
-      else next.delete(key);
-      volumes.set({ keys: new Map(keys).set(data.path, key), files: next, level });
+      // A file never set takes the level last chosen once, when it shows up: setting another file later leaves it be.
+      const next = own ? new Map(files).set(key, own) : files.has(key) ? files : new Map(files).set(key, { level, muted: false });
+      volumes.set({ keys: new Map(keys).set(data.path, key), files: next });
     }
     looks.set(new Map(looks.get()).set(data.path, data.look));
   }
+  // The same file set in another chat.
   if (data?.type === 'mediaVolumes') {
     const { keys, files } = volumes.get();
-    const next = new Map(files);
-    if (data.set) next.set(...data.set);
-    for (const key of data.dropped) next.delete(key);
-    volumes.set({ keys, files: next, level: data.level });
+    if (files.has(data.key)) volumes.set({ keys, files: new Map(files).set(data.key, data.volume) });
   }
   if (data?.type === 'mediaSource') {
     opening.get(data.id)?.(data.source);
@@ -75,21 +71,22 @@ export function openMedia(path: string, request: MediaRequest): { id: number; an
   return { id, answer: new Promise((resolve) => opening.set(id, resolve)) };
 }
 
-/** As the host keeps them: the file each path names, the files the user set, and the level the others start at. */
-const volumes = shared<{ keys: ReadonlyMap<string, string>; files: ReadonlyMap<string, Volume>; level: number }>({ keys: new Map(), files: new Map(), level: 1 });
+/** The file each path names, as the host names it, and the volume of each file on this panel. */
+const volumes = shared<{ keys: ReadonlyMap<string, string>; files: ReadonlyMap<string, Volume> }>({ keys: new Map(), files: new Map() });
+const LOUD: Volume = { level: 1, muted: false };
 
 export function useVolume(path: string): Volume {
-  const { keys, files, level } = volumes.use();
+  const { keys, files } = volumes.use();
   const key = keys.get(path);
-  return (key && files.get(key)) || { level, muted: false };
+  return (key && files.get(key)) || LOUD;
 }
 
-/** The host answers with where the files never set start now, and which files it no longer keeps. */
-export function setVolume(path: string, next: Volume): void {
-  const { keys, files, level } = volumes.get();
+/** `slid`: moved with the slider, so files showing up later start there. */
+export function setVolume(path: string, next: Volume, slid: boolean): void {
+  const { keys, files } = volumes.get();
   const key = keys.get(path);
-  if (key) volumes.set({ keys, files: new Map(files).set(key, next), level });
-  post({ type: 'mediaVolume', path, volume: next });
+  if (key) volumes.set({ keys, files: new Map(files).set(key, next) });
+  post({ type: 'mediaVolume', path, volume: next, slid });
 }
 
 // One player at a time: starting another releases the one before, in this chat or any other.

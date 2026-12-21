@@ -44,18 +44,14 @@ const KEPT_VOLUMES = 200;
 /** One name per file however it is written: on Windows case and slashes don't count. */
 export const volumeKey = (file: string, windows = process.platform === 'win32'): string => (windows ? win32.resolve(file).toLowerCase() : posix.resolve(file));
 
-/** Only for a file the user set: the others follow the level set last, even one set after they showed up. */
+/** Only for a file the user set: the others start at the level last chosen. */
 export const ownVolume = (saved: Volumes | undefined, key: string): Volume | undefined => saved?.files.find(([file]) => file === key)?.[1];
 
-/** `dropped`: the files no longer kept, which a panel has to forget as well. */
-export function rememberVolume(saved: Volumes | undefined, key: string, volume: Volume): { saved: Volumes; dropped: string[] } {
-  const level = saved?.level ?? 1;
-  const before = ownVolume(saved, key)?.level ?? level;
+/** Only the slider (`slid`) says how loud the next file should be: muting or unmuting one doesn't. */
+export function rememberVolume(saved: Volumes | undefined, key: string, volume: Volume, slid: boolean): Volumes {
   const files = (saved?.files ?? []).filter(([file]) => file !== key);
   files.push([key, volume]);
-  const over = Math.max(0, files.length - KEPT_VOLUMES);
-  // Only the slider says how loud the next file should be: muting or unmuting one leaves its level as it was.
-  return { saved: { files: files.slice(over), level: volume.level === before ? level : volume.level }, dropped: files.slice(0, over).map(([file]) => file) };
+  return { files: files.slice(-KEPT_VOLUMES), level: slid ? volume.level : saved?.level ?? 1 };
 }
 
 /** Where a player gets its data. A live one is converted while it plays and can't seek: it starts over somewhere else. */

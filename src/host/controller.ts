@@ -459,7 +459,7 @@ export class Controller implements vscode.Disposable {
         this.media.close(webview);
       }
       if (m.type === 'closeMedia') return this.media.close(webview, m.id);
-      if (m.type === 'mediaVolume') return this.saveVolume(webview, m.path, m.volume);
+      if (m.type === 'mediaVolume') return this.saveVolume(webview, m.path, m.volume, m.slid);
       if (m.type === 'syncState') {
         const channel = this.channel(webview);
         if (!channel.matches(m.revision)) {
@@ -1147,16 +1147,15 @@ export class Controller implements vscode.Disposable {
   }
 
   /** Kept with VS Code rather than in the panel, so that every chat and window plays a file as loud as last time. */
-  private saveVolume(from: vscode.Webview, path: string, volume: Volume): void {
+  private saveVolume(from: vscode.Webview, path: string, volume: Volume, slid: boolean): void {
     const file = vscode.workspace.isTrusted ? previewPath(path, this.cwd()) : undefined;
     if (!file || !(volume.level >= 0 && volume.level <= 1)) return;
     const key = volumeKey(file);
     const own = { level: volume.level, muted: !!volume.muted };
-    const { saved, dropped } = rememberVolume(this.context.globalState.get<Volumes>(VOLUMES), key, own);
-    void this.context.globalState.update(VOLUMES, saved);
+    void this.context.globalState.update(VOLUMES, rememberVolume(this.context.globalState.get<Volumes>(VOLUMES), key, own, !!slid));
     // The view that made the change has it already: an echo would pull a slider being dragged back a step.
     for (const { webview } of this.sessions) {
-      void webview?.postMessage({ type: 'mediaVolumes', set: webview === from ? undefined : [key, own], level: saved.level, dropped } satisfies ToWebview);
+      if (webview && webview !== from) void webview.postMessage({ type: 'mediaVolumes', key, volume: own } satisfies ToWebview);
     }
   }
 

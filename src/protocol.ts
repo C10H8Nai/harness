@@ -72,7 +72,7 @@ export type ToHost =
   /** Takes back an `openMedia`, answered or not. */
   | { type: 'closeMedia'; id: number }
   /** The user set how loud a file plays. */
-  | { type: 'mediaVolume'; path: string; volume: Volume }
+  | { type: 'mediaVolume'; path: string; volume: Volume; slid: boolean }
   /** A change to an agent's name, other names or color; the picture comes from pickAvatar. */
   | { type: 'look'; agent: LookOwner; change: LookChange }
   | { type: 'pickAvatar'; agent: LookOwner }
@@ -97,8 +97,8 @@ export type ToWebview =
   /** The answer to `preview`: a data URL per path, empty when there is no picture to show. */
   | { type: 'previews'; items: { path: string; data: string }[] }
   | { type: 'mediaLook'; path: string; look: MediaLook | MediaProblem; volume?: { key: string; own?: Volume; level: number } }
-  /** The kept volumes changed. `set` goes to the views that didn't make the change: that one has it already. */
-  | { type: 'mediaVolumes'; set?: [string, Volume]; level: number; dropped: string[] }
+  /** A file was set in another view. */
+  | { type: 'mediaVolumes'; key: string; volume: Volume }
   /** Another chat started playing. */
   | { type: 'stopMedia' }
   /** The answer to `openMedia`, by its id. */

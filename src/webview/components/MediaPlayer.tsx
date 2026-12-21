@@ -292,7 +292,7 @@ function Player({ path, look, onPlay }: { path: string; look: MediaLook; onPlay?
         <button className={cx('icon-button media-loop', loop && 'on')} title={s.loop} aria-label={s.loop} aria-pressed={loop} onClick={() => setLoop((v) => !v)}>
           <i className="codicon codicon-sync" />
         </button>
-        <button className="icon-button media-mute" title={s.mute} aria-label={s.mute} aria-pressed={volume.muted} onClick={() => setVolume(path, { ...volume, muted: !volume.muted })}>
+        <button className="icon-button media-mute" title={s.mute} aria-label={s.mute} aria-pressed={volume.muted} onClick={() => setVolume(path, { ...volume, muted: !volume.muted }, false)}>
           <i className={cx('codicon', volume.muted || !volume.level ? 'codicon-mute' : 'codicon-unmute')} />
         </button>
         <input
@@ -303,7 +303,7 @@ function Player({ path, look, onPlay }: { path: string; look: MediaLook; onPlay?
           step={0.05}
           value={volume.muted ? 0 : volume.level}
           aria-label={s.volume}
-          onChange={(e) => setVolume(path, { level: Number(e.target.value), muted: false })}
+          onChange={(e) => setVolume(path, { level: Number(e.target.value), muted: false }, true)}
         />
         <button className="icon-button" title={s.openOutside} aria-label={s.openOutside} onClick={() => post({ type: 'openFile', path })}>
           <i className="codicon codicon-link-external" />
