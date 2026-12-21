@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Stopping one member moved to its menu.** The see-through stop at the end of a member's card is gone: a click there could stop the member when you meant to open its menu. Stop it from the last item of that menu, shown while it works.
 - **Claude's subagents on the member card.** When Claude starts subagents, a button on its card counts those running; open it to see each one's task, steps, text and final report, nested ones under the one that started them. The latest batch stays after a reload and until Claude starts another; stopping only the turn leaves background subagents running.
 - The README opens with a short scene of the team talking and a screenshot of the panel, and also comes in Simplified Chinese; the Russian one now describes this fork.
 
