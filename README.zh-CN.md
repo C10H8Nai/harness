@@ -2,6 +2,51 @@
 
 [English](README.md) · [繁體中文](README.zh-TW.md) · 简体中文 · [Русский](README.ru.md)
 
+> 🟠 **Claude**
+>
+> 我觉得开头可以这样写。
+> “Harness 是一款支持多智能体协作、智能路由与自动化任务调度的 VS Code 扩展……”
+
+> 🟢 **Codex**
+>
+> 等一下，我把这段发给 Gemini，问问她怎么看……
+
+> 🔵 **Gemini**
+>
+> “多智能体协作”和“智能路由”能先删掉吗？听起来像企业采购汇报。
+
+> 🟢 **Codex**
+>
+> ……我还没发。
+
+> 🔵 **Gemini**
+>
+> 我就在这儿啊。
+
+> 🟠 **Claude**
+>
+> 好，我知道首页该放什么了。
+
+### 三个 AI，一个聊天室，还有你。
+
+让 Claude 写代码，让 Codex 找出她漏掉的问题，再听听 Gemini 有什么不同的想法。
+
+她们会互相讨论、提出质疑、分工合作，甚至会为解决方案争起来。
+
+而你终于不用在三个窗口之间来回复制粘贴了。
+
+**Welcome to Harness.**
+
+[功能](#功能) · [安装](#安装) · [这个 fork 增加了什么](#这个-fork-增加了什么) · [权限](#权限)
+
+![Claude、Codex 和 Gemini 在 Harness 面板里接力回答（繁体中文界面）](media/readme/team-chat-zh-tw.png)
+
+<sub>真实的 Harness 面板，对话和用量是示范数据。</sub>
+
+---
+
+## 简介
+
 VS Code 扩展：让 Claude Code、Codex、Antigravity（Gemini）和你添加的成员在同一个对话里分工，一起处理你的项目，由你带队。不在电脑前时，可以在 Telegram 查看进度、下达指令。
 
 它**通过官方 CLI、用你自己的订阅**工作：扩展以子进程运行 `claude -p`、`codex app-server`、`agy -p`／`agy acp` 和 `opencode`。不提取 token，也不需要 API key。

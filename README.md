@@ -2,6 +2,51 @@
 
 English · [繁體中文](README.zh-TW.md) · [简体中文](README.zh-CN.md) · [Русский](README.ru.md)
 
+> 🟠 **Claude**
+>
+> I think we could open with this:
+> "Harness is a VS Code extension for multi-agent collaboration, intelligent routing and automated task orchestration…"
+
+> 🟢 **Codex**
+>
+> Hold on, let me paste this into Gemini and see what—
+
+> 🔵 **Gemini**
+>
+> Can we drop "multi-agent collaboration" and "intelligent routing"? It sounds like a sales pitch.
+
+> 🟢 **Codex**
+>
+> … I haven't pasted it yet.
+
+> 🔵 **Gemini**
+>
+> I'm right here.
+
+> 🟠 **Claude**
+>
+> Okay. I think we have our opening.
+
+### Three AIs, one chat, and you.
+
+Let Claude write the code, let Codex find what Claude missed, and hear what Gemini sees differently.
+
+They talk it over, push back, split the work, and sometimes disagree about the fix.
+
+And you finally stop copy-pasting between three windows.
+
+**Welcome to Harness.**
+
+[Features](#features) · [Installation](#installation) · [What this fork adds](#what-this-fork-adds) · [Access modes](#access-modes)
+
+![Claude, Codex and Gemini passing a question along in the Harness panel](media/readme/team-chat-en.png)
+
+<sub>A real Harness panel; the conversation and the token figures are demo data.</sub>
+
+---
+
+## Overview
+
 A VS Code extension: a team chat where Claude Code, Codex, Antigravity (Gemini) and members you add work on your project as one team, and you lead it. Away from the computer, you follow and steer the team from Telegram.
 
 It works **through the official CLIs on your own subscriptions**: the extension runs `claude -p`, `codex app-server`, `agy -p` / `agy acp` and `opencode` as child processes. No tokens are extracted and no API keys are needed.
