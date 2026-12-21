@@ -489,6 +489,16 @@ export const zhTW: Strings = {
     noSession: (agent) => `${agent} 在這個對話還沒有 session，先和它說一次話再壓縮。`,
     compacted: '上下文已壓縮。',
     compactedTokens: (before, after) => `上下文已壓縮：${kTokens(before)} → ${kTokens(after)} tokens。`,
+    notCompacted: (agent, said) => `${agent} 沒有壓縮上下文，它回答：${said}`,
+    missing: (agent, name) => `${agent} 在這裡沒有 /${name}，沒有執行。`,
+    pending: (agent) => `${agent} 在這個對話還有沒處理完的訊息，等它處理完再執行指令。`,
+    unclaimed: (agent, name) => `/${name} 已送給 ${agent}，但認不出哪一段回覆屬於這次指令，沒有重送。`,
+    unreadableName: (agent, name) => `${agent} 的 /${name} 名稱裡有面板讀不回來的字元，請在終端機裡的 ${agent} 使用。`,
+    compactFailed: (agent, why) => `${agent} 壓縮上下文失敗：${why}`,
+    serverUnavailable: (agent) => `連不上 ${agent} 的 OpenCode 服務，沒有執行。`,
+    serverLost: (agent) => `和 ${agent} 的 OpenCode 服務連線中斷，無法確認指令是否完成，沒有重送。`,
+    sessionGone: (agent) => `${agent} 找不到這個對話的 session，沒有執行。`,
+    refused: (agent, name, why) => `${agent} 回報 /${name} 失敗：${why}`,
   },
 
   reasons: {

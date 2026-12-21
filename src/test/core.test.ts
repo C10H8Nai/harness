@@ -17,16 +17,16 @@ import { WS, fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
 import { ClaudeAdapter, parseClaudeCommands, parseClaudeLimits, parseClaudeUsage, readCompaction } from '../core/agents/claude';
 import { CodexAdapter, parseCodexModels, parseCodexRateLimits, parseCodexSkills, readCodexCompaction, readCodexContext } from '../core/agents/codex';
 import { withoutRefusedShell } from '../core/agents/codexServer';
-import { GeminiAdapter, acpConfig, agyError, outsideDirs, parseAgyModels } from '../core/agents/gemini';
+import { GeminiAdapter, acpConfig, agyError, geminiCommandKind, outsideDirs, parseAgyModels } from '../core/agents/gemini';
 import { insideWorkspace, realPath, refuseAll } from '../core/acp/permission';
-import { runAcpTurn } from '../core/acp/run';
+import { readAcpCommands, runAcpTurn } from '../core/acp/run';
 import { OpenCodeTimers, openCodeForm, OpenCodeMembers } from '../core/agents/opencodeQuestions';
 import { OpenCodeAdapter, type OpenCodeMember } from '../core/agents/opencode';
 import { CodexQuestions } from '../core/agents/codexQuestions';
 import { resolveLocale, setLocale, t } from '../i18n';
 import { handoffMentions, parseMentions } from '../core/mentions';
 import { Orchestrator, SUBAGENT_STEPS, SUBAGENT_TEXT_CHARS, discussionTier, mentionTaken, mergeBackground, mergeSubagent, newConversation, pruneSubagents, sessionContext } from '../core/orchestrator';
-import { setLooks } from '../core/appearance';
+import { agentName, setLooks } from '../core/appearance';
 import { standingRules, turnText } from '../core/prompts/assemble';
 import { PREDICT_TRIGGER } from '../core/suggestion';
 import { listenLocal, nullLogger, resolveBinary, runJsonl } from '../core/proc';
@@ -39,7 +39,7 @@ import { exhaustedUntil, quotaError } from '../core/quota';
 import { manualMembers, registerMembers } from '../core/roster';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
 import { appendDraft, contextText, latestSubagents, menuLeft, messageRows, subagentTime, toolIcon } from '../webview/util';
-import { AGENT_IDS, AGENT_LABELS, messageText, parseNativeCommand, stopWork, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type AgentSession, type Autonomy, type ChatMessage, type Conversation, type NativeCommand, type Prefs, type RunInbox, type RunRequest, type ToolPart } from '../core/types';
+import { AGENT_IDS, AGENT_LABELS, COMMAND_QUERY, commandName, messageText, parseNativeCommand, stopWork, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type AgentSession, type Autonomy, type ChatMessage, type Conversation, type NativeCommand, type Prefs, type RunInbox, type RunRequest, type ToolPart } from '../core/types';
 import { MemberQuestions } from '../core/memberQuestions';
 
 const pkg = require('../../package.json');
@@ -3060,9 +3060,13 @@ test('native commands: what counts as a command, and what each CLI lists (P01S16
   assert.deepEqual(parseNativeCommand('@claude /'), { mention: 'claude', name: '', args: '' });
   assert.deepEqual(parseNativeCommand('/compact keep the to-dos'), { mention: undefined, name: 'compact', args: 'keep the to-dos' });
   // Paths and slashes elsewhere stay text.
-  for (const text of ['@claude /src/app.ts is broken', '/src/app.ts', '@claude look at /etc', 'see @claude /compact', '@claude //x']) {
+  for (const text of ['@claude /src/app.ts is broken', '/src/app.ts', '@claude look at /etc', 'see @claude /compact', '@claude //x', '@Maid /摘要/x']) {
     assert.equal(parseNativeCommand(text), undefined, text);
   }
+  // A name in any script reads back as the command the menu offered (P01S16C02); one it can't read isn't offered to pick.
+  assert.deepEqual(parseNativeCommand('@Maid /摘要 今天'), { mention: 'Maid', name: '摘要', args: '今天' });
+  assert.deepEqual(COMMAND_QUERY.exec('@Maid /摘')?.slice(1), ['Maid', '摘']);
+  assert.deepEqual(['one', 'review-diff', '摘要', 'plugin:x', 'two words', 'a/b', ''].map(commandName), [true, true, true, true, false, false, false]);
 
   const init = {
     type: 'control_response',
@@ -3257,6 +3261,293 @@ test('native commands: run in the chat they were typed in, keep its session, and
     assert.deepEqual(runs.slice(before), all ? [] : [`claude ${id} prompt`], id);
     assert.deepEqual(orch.conversation.followups?.map((f) => [f.text, f.back]), all ? [['before', true], ['after', true]] : [['before', true]], id);
   }
+});
+
+test('native commands (P01S16C02): Gemini lists over ACP without a prompt, compacts only in silence, and sends commands as typed', async () => {
+  // Which of agy's commands run: its own two, and skills the user or the workspace installed (D1).
+  const home = mkdtempSync(join(tmpdir(), 'harness-agy-home-'));
+  const ws = mkdtempSync(join(tmpdir(), 'harness-ws-'));
+  for (const f of [join(home, '.gemini/config/skills/mine/SKILL.md'), join(home, '.gemini/config/plugins/p/skills/plug/SKILL.md'), join(ws, '.agents/skills/proj/SKILL.md')]) {
+    mkdirSync(dirname(f), { recursive: true });
+    writeFileSync(f, '---\nname: x\n---\n');
+  }
+  assert.deepEqual(
+    ['compact', 'usage', 'mine', 'plug', 'proj', 'goal', 'schedule', 'run-workflow', 'brand-new', '..', 'constructor'].map((n) => geminiCommandKind(n, ws, home)),
+    ['compact', 'query', 'prompt', 'prompt', 'prompt', 'builtin', 'builtin', 'builtin', 'builtin', 'builtin', 'builtin'],
+  );
+
+  const fake = fakeAcp({
+    commands: [{ name: 'goal', description: 'Run until done.' }, { name: 'compact', description: 'Compact the conversation now.' }, { name: 'proj', description: 'Project skill' }, { name: 'usage', description: 'Show usage' }],
+    turns: [
+      // agy 1.6.1 compacting: not a word, one usage update, end_turn.
+      [{ update: { sessionUpdate: 'usage_update', used: 15293, size: 1048576 } }, { reply: { stopReason: 'end_turn', usage: usage(3474, 537) } }],
+      // A line it doesn't take for a command reaches the model, which answers: end_turn as well.
+      [said('`/compact` is not a known command.'), { reply: { stopReason: 'end_turn' } }],
+      [said('⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 32h18m20s.'), { reply: { stopReason: 'end_turn' } }],
+      [said('Skill ran'), { reply: { stopReason: 'end_turn', usage: usage(10, 2) } }],
+    ],
+  });
+  const gemini = new GeminiAdapter(() => fake.bin);
+  const listed = await gemini.listCommands(ws);
+  assert.deepEqual(listed.map((c) => [c.name, c.kind]), [['goal', 'builtin'], ['compact', 'compact'], ['proj', 'prompt'], ['usage', 'query']]);
+  assert.deepEqual(fake.log().filter((m) => m.method).map((m) => m.method), ['initialize', 'session/new', 'session/close'], 'no prompt, and the session is closed');
+  // A CLI stuck while starting up still lets the list give up in time.
+  const mute = join(ws, 'mute.js');
+  writeFileSync(mute, 'process.stdin.on("data", () => {});');
+  const t0 = Date.now();
+  assert.equal(await readAcpCommands({ binary: process.execPath, args: [mute], cwd: ws, log: nullLogger, timeoutMs: 300 }), undefined);
+  assert.ok(Date.now() - t0 < 5000);
+
+  // D2: done only in silence; an answer or a quota notice is a failure, not a compaction.
+  const signal = new AbortController().signal;
+  const compact = () => gemini.compact({ sessionId: 'S-a', cwd: ws, model: 'gemini-4-argon-low' }, signal);
+  const before = fake.log().length;
+  assert.deepEqual(await compact(), { ok: true });
+  const first = fake.log().slice(before);
+  assert.deepEqual(first[0].start, ['acp'], 'no tool is approved while compacting');
+  assert.equal(first.find((m) => m.method === 'session/resume').params.sessionId, 'S-a');
+  assert.equal(first.find((m) => m.method === 'session/prompt').params.prompt[0].text, '/compact');
+  assert.deepEqual(await compact(), { ok: false, error: t().commands.notCompacted('Gemini', '`/compact` is not a known command.') });
+  const quota = await compact();
+  assert.equal(quota.ok, false);
+  assert.match(quota.error!, /quota reached/);
+
+  // A command goes as typed, without the brief, over ACP at full access and in print mode below it.
+  assert.ok((await gemini.run({ prompt: 'x', cwd: ws, autonomy: 'full', systemPrompt: 'BRIEF', native: { name: 'proj', args: 'go' } }, () => {}, signal)).ok);
+  assert.equal(fake.log().filter((m) => m.method === 'session/prompt').at(-1).params.prompt[0].text, '/proj go');
+  const printed = () => fake.log().filter((m) => m.print).at(-1).print as string[];
+  await gemini.run({ prompt: 'x', cwd: ws, autonomy: 'readonly', native: { name: 'proj', args: 'go' } }, () => {}, signal);
+  assert.equal(printed()[1], '/proj go');
+  assert.ok(printed().includes('--settings') && !printed().includes('--disable-slash-commands'), 'the read-only rules stay, slash commands are on');
+  await gemini.run({ prompt: 'x', cwd: ws, autonomy: 'readonly' }, () => {}, signal);
+  assert.ok(printed().includes('--disable-slash-commands'), 'an ordinary message keeps them off');
+  // /usage: print mode even at full access, in no conversation, lined up.
+  const quotaRun = await gemini.run({ prompt: 'x', cwd: ws, autonomy: 'full', sessionId: 'S-a', native: { name: 'usage', args: '' } }, () => {}, signal);
+  assert.equal(printed()[1], '/usage');
+  assert.ok(!printed().includes('--conversation'));
+  assert.equal(quotaRun.text, '```\nGemini Models\tWeekly Limit Remaining\t91%\n```');
+});
+
+test('native commands (P01S16C02): the access the picker shows, and the standing rules after a compaction or a command that opened the session', async () => {
+  const runs: { autonomy: Autonomy; news: string; native?: string }[] = [];
+  const compacts: Autonomy[] = [];
+  const looked: Autonomy[] = [];
+  let discussion: Autonomy = 'readonly';
+  const fake = (id: AgentId, standing?: object): AgentAdapter => ({
+    id,
+    ...(standing && { standing }),
+    detect: async () => ({ id, installed: true }),
+    run: async (req) => {
+      runs.push({ autonomy: req.autonomy, news: req.turn?.news ?? '', native: req.native?.name });
+      return { ok: true, text: 'ok', sessionId: req.sessionId ?? `${id}-new` };
+    },
+    listCommands: async () => [],
+    compact: async (req) => (compacts.push(req.autonomy), { ok: true }),
+  });
+  const orch = new Orchestrator({
+    // Claude takes the standing rules apart from the conversation; this Gemini only in it.
+    adapters: { claude: fake('claude', {}), codex: fake('codex', {}), gemini: fake('gemini') },
+    router,
+    log: nullLogger,
+    cwd: () => tmpdir(),
+    available: () => ['claude', 'gemini'],
+    limits: () => ({}),
+    onLimits: () => {},
+    onExhausted: () => {},
+    onRunEnd: () => {},
+    onChange: () => {},
+    onSettled: () => {},
+    maxIterations: () => 5,
+    hasQueued: () => false,
+    maxHandoffs: () => 0,
+    discussionAutonomy: () => discussion,
+  });
+  const command = (kind: NativeCommand['kind']) => async (autonomy: Autonomy) => {
+    looked.push(autonomy);
+    return { command: { name: kind === 'compact' ? 'compact' : 'mine', description: '', kind } as NativeCommand };
+  };
+  const prefs = (mode: Prefs['mode'], autonomy: Autonomy): Prefs => ({ mode, profile: 'balanced', autonomy, autopilot: false });
+
+  // D0: in brainstorm mode the list, the run and a compaction all use the brainstorm access the picker shows.
+  for (const [mode, own, shown, used] of [['brainstorm', 'full', 'readonly', 'readonly'], ['brainstorm', 'readonly', 'full', 'full'], ['auto', 'full', 'readonly', 'full']] as const) {
+    discussion = shown;
+    orch.load({ ...newConversation(), sessions: { claude: { id: 'c', seen: -1 } as AgentSession } });
+    await orch.nativeCommand('@claude /mine', 'claude', 'mine', '', command('prompt'), prefs(mode, own));
+    await orch.nativeCommand('@claude /compact', 'claude', 'compact', '', command('compact'), prefs(mode, own));
+    assert.deepEqual([looked.splice(0), runs.at(-1)!.autonomy, compacts.at(-1)], [[used, used], used, used], `${mode}: chat ${own}, picker ${shown}`);
+  }
+
+  // D3: after a compaction this Gemini hears the standing rules again, once.
+  const p = prefs('auto', 'full');
+  const say = async (text: string) => (await orch.send(text, p), runs.at(-1)!);
+  orch.load(newConversation());
+  await say('@Gemini one');
+  assert.equal((await say('@Gemini two')).news, '');
+  await orch.nativeCommand('@gemini /compact', 'gemini', 'compact', '', command('compact'), p);
+  assert.equal(orch.conversation.sessions.gemini!.rules, undefined);
+  assert.ok((await say('@Gemini three')).news, 'told again after the compaction');
+  assert.equal((await say('@Gemini four')).news, '', 'and only once');
+  // A command that opens the session is only the command: the first message after it tells the rules, the next doesn't.
+  orch.load(newConversation());
+  await orch.nativeCommand('@gemini /mine', 'gemini', 'mine', '', command('prompt'), p);
+  assert.equal(runs.at(-1)!.native, 'mine');
+  assert.ok((await say('@Gemini after')).news);
+  assert.equal((await say('@Gemini again')).news, '');
+  // Claude gets them along with the command, as before.
+  orch.load(newConversation());
+  await orch.nativeCommand('@claude /mine', 'claude', 'mine', '', command('prompt'), p);
+  assert.equal((await say('@Claude after')).news, '');
+});
+
+test('native commands (P01S16C02): OpenCode lists once the list settles, runs commands on its server without question tools, claims only its own reply, and compacts by the compaction it started', async (ctx) => {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-oc-cmd-'));
+  const bin = join(dir, 'cli');
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env node
+const fs = require('node:fs'), http = require('node:http');
+const [action] = process.argv.slice(2);
+const mode = fs.readFileSync('mode', 'utf8');
+const log = (x) => fs.appendFileSync('trace', JSON.stringify(x) + '\\n');
+log({ action, limited: process.env.OPENCODE_DISABLE_PROJECT_CONFIG, cfg: JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}') });
+if (action === 'debug') return console.log('[{"id":"maid"},{"id":"plan"}]');
+if (action === 'session') return console.log('{}');
+if (action !== 'serve') process.exit(1);
+const id = 'ses_x';
+let lists = 0;
+// Model A and the build agent until changed.
+const session = { id, agent: 'maid', model: { providerID: 'lm', id: 'a' }, location: { directory: process.cwd() } };
+// A session that was given permissions of its own isn't one Harness set up.
+if (mode === 'compact-perm') session.permissions = [{ action: 'bash', resource: '*', effect: 'allow' }];
+// Newest first, as the server answers order=desc. An earlier turn has ended.
+const messages = [{ type: 'idle', id: 'm0', outcome: 'succeeded' }];
+const server = http.createServer(async (req, res) => {
+  let raw = '';
+  for await (const c of req) raw += c;
+  const body = raw ? JSON.parse(raw) : null;
+  if (!req.headers.authorization) return res.writeHead(401).end();
+  const path = req.url.split('?')[0].slice(5);
+  const send = (data) => res.end(JSON.stringify({ data }));
+  // 2.6.6 fills the list in after it starts.
+  if (path === 'command') return send(++lists < 2 ? [] : lists < 4 ? [{ name: 'init' }] : [{ name: 'init', description: 'guided AGENTS.md setup' }, { name: 'one', description: 'From command' }]);
+  if (path === 'agent') return send([{ id: 'maid' }, { id: 'plan' }]);
+  if (path === 'session/' + id) return send(session);
+  const url = path.slice(('session/' + id + '/').length);
+  if (url === 'inbox') return send(mode.startsWith('busy') ? [{ id: 'queued' }] : []);
+  if (url === 'agent' || url === 'model') {
+    log({ [url]: body[url] });
+    session[url] = body[url];
+    return res.writeHead(204).end();
+  }
+  if (url === 'form' || url === 'permission') return send([]);
+  if (url === 'message') {
+    // The answer and the end of the work turn up one poll after what started them.
+    if (messages[0].type === 'user' && mode !== 'two') messages.unshift({ type: 'idle', id: 'm2', outcome: 'succeeded' }, { type: 'assistant', id: 'a1', time: { completed: 1 }, content: [{ type: 'text', text: 'ONE done' }] });
+    // 2.6.6 records how the compaction went on it; the work after it may still end well (compact-fail).
+    else if (messages[0].type === 'compaction') {
+      const c = messages[0];
+      if (mode === 'compact-fail') Object.assign(c, { status: 'failed', error: { type: 'provider', message: 'too small to compact' } });
+      else if (mode !== 'compact-end') c.status = 'completed';
+      messages.unshift(mode === 'compact-end' ? { type: 'idle', id: 'm3', outcome: 'interrupted' } : { type: 'idle', id: 'm3', outcome: 'succeeded' });
+    }
+    return send(messages);
+  }
+  if (url === 'command') {
+    log({ command: body });
+    if (body.name === 'nope') return res.writeHead(404).end(JSON.stringify({ _tag: 'CommandNotFoundError', command: 'nope', message: 'Command not found' }));
+    if (body.name === 'gone') return res.writeHead(404).end(JSON.stringify({ _tag: 'SessionNotFoundError', sessionID: id, message: 'Session not found' }));
+    if (body.name === 'where') return res.writeHead(404).end(JSON.stringify({ _tag: 'LocationNotFoundError', message: 'Location not found' }));
+    messages.unshift({ type: 'user', id: 'u1', text: 'Say ONE ' + body.text });
+    if (mode === 'two') messages.unshift({ type: 'user', id: 'u2', text: 'someone else' });
+    return res.writeHead(204).end();
+  }
+  if (url === 'compact') {
+    log({ compact: true });
+    messages.unshift({ type: 'compaction', id: 'c1', status: 'running' });
+    return send({ id: 'c1', sessionID: id, type: 'compaction', payload: {}, delivery: 'steer' });
+  }
+  if (url === 'prompt') log({ prompt: body });
+  res.writeHead(404).end();
+});
+const port = Number(process.argv[process.argv.indexOf('--port') + 1]);
+server.listen(port, '127.0.0.1', () => {
+  console.log('server password private');
+  console.log('server listening on http://127.0.0.1:' + server.address().port);
+});
+`,
+  );
+  chmodSync(bin, 0o755);
+  if (process.platform === 'win32') writeFileSync(bin + '.cmd', '@node "%~dp0cli" %*\r\n');
+  const oc = new OpenCodeAdapter('maid', () => ({ path: bin, home: dir, maxSeconds: 20 }));
+  // Read-only runs as the plan agent.
+  const planned = new OpenCodeAdapter('maid', () => ({ path: bin, home: dir, maxSeconds: 20, cliAgents: { readonly: 'plan' } }));
+  const ac = new AbortController();
+  ctx.after(() => ac.abort());
+  const place = (name: string) => {
+    const cwd = join(dir, name);
+    mkdirSync(cwd);
+    writeFileSync(join(cwd, 'mode'), name);
+    const trace = () => readFileSync(join(cwd, 'trace'), 'utf8').trim().split('\n').map((x) => JSON.parse(x));
+    return { cwd, trace };
+  };
+
+  // D4: the list once it has settled, behind Harness's compact; the project's own config only at full access.
+  const ro = place('list-ro');
+  const listed = await oc.listCommands(ro.cwd, 'readonly');
+  assert.deepEqual(listed.map((c) => [c.name, c.kind]), [['compact', 'compact'], ['init', 'prompt'], ['one', 'prompt']]);
+  assert.equal(ro.trace().find((x) => x.action === 'serve').limited, '1');
+  const full = place('list-full');
+  await oc.listCommands(full.cwd, 'full');
+  assert.equal(full.trace().find((x) => x.action === 'serve').limited, undefined);
+
+  // D5: a command runs on the server, with no question tool, and its own reply is the answer.
+  const run = (name: string, command: string, by = oc, model?: string) => {
+    const at = place(name);
+    const out = by.run({ prompt: 'x', cwd: at.cwd, sessionId: 'ses_x', autonomy: 'readonly', model, native: { name: command, args: 'hi' } }, () => {}, ac.signal);
+    return { ...at, out };
+  };
+  const ok = run('ok', 'one');
+  const done = await ok.out;
+  assert.ok(done.ok, done.error);
+  assert.equal(done.text, 'ONE done');
+  assert.deepEqual(ok.trace().filter((x) => x.command).map((x) => x.command), [{ name: 'one', text: 'hi' }]);
+  assert.equal(ok.trace().filter((x) => x.prompt).length, 0, 'nothing went as a prompt');
+  const serve = ok.trace().find((x) => x.action === 'serve').cfg;
+  assert.ok(serve.permissions.some((r: any) => r.action === 'question' && r.effect === 'deny'), 'questions are denied');
+  assert.equal(JSON.stringify(serve).includes('harness_'), false, 'no teammate tools');
+  // Not found, other work waiting, or a reply it can't tell as its own: said, and never sent again.
+  const label = agentName('maid');
+  const missing = run('missing', 'nope');
+  assert.equal((await missing.out).error, t().commands.missing(label, 'nope'));
+  assert.equal((await run('gone', 'gone').out).error, t().commands.sessionGone(label));
+  assert.equal((await run('where', 'where').out).error, t().commands.refused(label, 'where', 'Location not found'));
+  // Busy: turned down before the session's agent or model changes.
+  const busy = run('busy', 'one', planned, 'lm/b');
+  assert.equal((await busy.out).error, t().commands.pending(label));
+  assert.deepEqual(busy.trace().filter((x) => x.command || x.agent || x.model), []);
+  const switched = run('switched', 'one', planned, 'lm/b');
+  assert.ok((await switched.out).ok);
+  assert.deepEqual(switched.trace().filter((x) => x.command || x.agent || x.model).map((x) => Object.keys(x)[0]), ['agent', 'model', 'command'], 'set, then run');
+  const two = run('two', 'one');
+  assert.equal((await two.out).error, t().commands.unclaimed(label, 'one'));
+  assert.equal(two.trace().filter((x) => x.command).length, 1);
+
+  // Compaction: by the record of the one it started, with the agent and model a turn would use, never on a busy session.
+  const compact = (name: string) => {
+    const at = place(name);
+    return { ...at, out: planned.compact({ sessionId: 'ses_x', cwd: at.cwd, autonomy: 'readonly', model: 'lm/b' }, ac.signal) };
+  };
+  const compacted = compact('compact-ok');
+  assert.deepEqual(await compacted.out, { ok: true });
+  assert.deepEqual(compacted.trace().filter((x) => x.compact || x.agent || x.model), [{ agent: 'plan' }, { model: { providerID: 'lm', id: 'b' } }, { compact: true }]);
+  assert.deepEqual(await compact('compact-fail').out, { ok: false, error: t().commands.compactFailed(label, 'too small to compact') }, 'failed, though the work after it ended well');
+  assert.deepEqual(await compact('compact-end').out, { ok: false, error: t().commands.compactFailed(label, 'interrupted') });
+  const own = compact('compact-perm');
+  assert.deepEqual(await own.out, { ok: false, error: t().commands.serverUnavailable(label) });
+  assert.deepEqual(own.trace().filter((x) => x.compact), []);
+  const busyCompact = compact('busy-compact');
+  assert.deepEqual(await busyCompact.out, { ok: false, error: t().commands.pending(label) });
+  assert.deepEqual(busyCompact.trace().filter((x) => x.compact || x.agent || x.model), []);
 });
 
 test('claude adapter (P01S14C02): "stop this turn only" interrupts the turn in progress, the first or one a task woke, and keeps the input open until the tasks report; refused, repeated, between turns or broken off later, it says so', async () => {
@@ -3577,7 +3868,7 @@ type AcpStep =
  * (one process per turn, so the turn count lives in a file), and logs every message it receives. Started without
  * `acp`, it acts as print mode: logs its arguments and prints a minimal `-p` stream that answers "print ok".
  */
-function fakeAcp(o: { caps?: object; turns: AcpStep[][]; load?: object[]; configError?: object; draws?: Record<string, string> }): { bin: string; log: () => any[]; dir: string } {
+function fakeAcp(o: { caps?: object; turns: AcpStep[][]; load?: object[]; configError?: object; draws?: Record<string, string>; commands?: object[] }): { bin: string; log: () => any[]; dir: string } {
   const dir = mkdtempSync(join(tmpdir(), 'harness-acp-'));
   const bin = join(dir, 'cli');
   const options = [
@@ -3585,7 +3876,7 @@ function fakeAcp(o: { caps?: object; turns: AcpStep[][]; load?: object[]; config
     { id: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon' }, { value: 'gemini-4-argon' }] },
     { id: 'thought_level', currentValue: 'high', options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }] },
   ];
-  const cfg = { dir, caps: o.caps ?? { loadSession: true, sessionCapabilities: { resume: {} } }, turns: o.turns, load: o.load ?? [], options, configError: o.configError, draws: o.draws };
+  const cfg = { dir, caps: o.caps ?? { loadSession: true, sessionCapabilities: { resume: {} } }, turns: o.turns, load: o.load ?? [], options, configError: o.configError, draws: o.draws, commands: o.commands };
   writeFileSync(
     bin,
     `#!/usr/bin/env node
@@ -3597,6 +3888,8 @@ const write = (files) => { for (const [name, text] of Object.entries(files)) { c
 if (args[0] === '--version') { console.log('0.0.0-fake'); process.exit(0); }
 if (args[0] !== 'acp') {
   log({ print: args });
+  // agy 1.6.1's answer to /usage in print mode: no conversation, tab-separated lines.
+  if (args[1] === '/usage' && args.includes('stream-json')) console.log(JSON.stringify({ event: 'result', result: { conversation_id: '', status: 'SUCCESS', response: 'Gemini Models\\tWeekly Limit Remaining\\t91%', num_turns: 0 } }));
   if (args[1] === '/usage') process.exit(0);
   const i = args.indexOf('--conversation');
   const id = i >= 0 ? args[i + 1] : 'P-new';
@@ -3660,7 +3953,13 @@ lines.on('line', (line) => {
   log(m);
   if (m.method === undefined) { answers.set(m.id, m.result); return wake(); }
   if (m.method === 'initialize') return out({ id: m.id, result: { protocolVersion: 1, agentCapabilities: o.caps, agentInfo: { name: 'fake', version: '0' } } });
-  if (m.method === 'session/new') { sid = 'S-new'; return out({ id: m.id, result: { sessionId: sid, configOptions: o.options } }); }
+  if (m.method === 'session/new') {
+    sid = 'S-new';
+    out({ id: m.id, result: { sessionId: sid, configOptions: o.options } });
+    if (o.commands) out({ method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'available_commands_update', availableCommands: o.commands } } });
+    return;
+  }
+  if (m.method === 'session/close') return out({ id: m.id, result: {} });
   if (m.method === 'session/resume') { sid = m.params.sessionId; return out({ id: m.id, result: { configOptions: o.options } }); }
   if (m.method === 'session/load') {
     sid = m.params.sessionId;

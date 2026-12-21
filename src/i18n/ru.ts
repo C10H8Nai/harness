@@ -484,6 +484,16 @@ export const ru: Strings = {
     noSession: (agent) => `У ${agent} ещё нет сессии в этом чате: сначала напишите ему, потом сжимайте.`,
     compacted: 'Контекст сжат.',
     compactedTokens: (before, after) => `Контекст сжат: ${kTokens(before)} → ${kTokens(after)} токенов.`,
+    notCompacted: (agent, said) => `${agent} не сжал контекст. Ответ: ${said}`,
+    missing: (agent, name) => `У ${agent} здесь нет /${name}; ничего не выполнено.`,
+    pending: (agent) => `У ${agent} в этом чате ещё есть необработанные сообщения. Запустите команду, когда он закончит.`,
+    unclaimed: (agent, name) => `/${name} отправлена ${agent}, но её ответ не удалось отличить от другой работы. Повторно не отправлялась.`,
+    unreadableName: (agent, name) => `В имени /${name} у ${agent} есть символы, которые панель не распознаёт; используйте её в ${agent} в терминале.`,
+    compactFailed: (agent, why) => `${agent} не удалось сжать контекст: ${why}`,
+    serverUnavailable: (agent) => `Не удалось подключиться к серверу OpenCode у ${agent}; ничего не выполнено.`,
+    serverLost: (agent) => `Соединение с сервером OpenCode у ${agent} прервалось; завершилась ли команда, неизвестно. Повторно не отправлялась.`,
+    sessionGone: (agent) => `${agent} не находит сессию этого чата; ничего не выполнено.`,
+    refused: (agent, name, why) => `${agent} сообщил об ошибке /${name}: ${why}`,
   },
 
   reasons: {

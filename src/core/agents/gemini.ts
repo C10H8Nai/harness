@@ -6,12 +6,12 @@ import { t } from '../../i18n';
 import { IMAGE_FILE } from '../paths';
 import { prompts } from '../prompts';
 import { briefed, turnText } from '../prompts/assemble';
-import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, Autonomy, ContextUsage, LimitWindow, ModelChoice, ModelRequest, RunOutcome, RunRequest, Usage } from '../types';
+import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, Autonomy, CompactOutcome, ContextUsage, LimitWindow, ModelChoice, ModelRequest, NativeCommand, NativeCommandKind, RunOutcome, RunRequest, Usage } from '../types';
 import { acceptsQuestions } from '../questions';
 import { type JsonlRun, type Logger, nullLogger, resolveBinary, runJsonl, runText, truncate, tryParseJson } from '../proc';
 import { AcpInbox } from '../acp/inbox';
 import { insideWorkspace, refuseAll } from '../acp/permission';
-import { type ConfigOption, runAcpTurn } from '../acp/run';
+import { type ConfigOption, readAcpCommands, runAcpTurn } from '../acp/run';
 import { shortPath } from './claude';
 
 /** Linux caps a single argv string at 128 KiB, and `agy -p` only takes the prompt as an argument. */
@@ -42,6 +42,13 @@ const EDITABLE_OVER_ACP = false;
  * tokens, so a later turn never carries the earlier turns' output.
  */
 const ACP_TURN_USAGE = true;
+/**
+ * agy's own commands the panel runs (P01S16C02 D1). Besides them only skills the user or the workspace installed run,
+ * as a turn: agy's other modes may schedule work, start more agents or a browser, which the panel can't see or stop.
+ */
+const GEMINI_COMMANDS = new Map<string, NativeCommandKind>([['compact', 'compact'], ['usage', 'query']]);
+/** How long agy gets to announce its commands. */
+const LIST_TIMEOUT_MS = 15_000;
 /** Thought levels a model slug may end with, when the CLI doesn't list its own. */
 const LEVEL_IN_SLUG = /-(low|medium|high|xhigh|max)$/;
 
@@ -105,6 +112,9 @@ export class GeminiAdapter implements AgentAdapter {
     const autonomy = req.noTools ? 'readonly' : req.autonomy;
     // Read-only = deny rules for writes, shell and MCP (--sandbox does not stop `echo > file` in the workspace).
     const hint = autonomy === 'readonly' ? prompts().readonlyGemini : undefined;
+    // A command of agy's own goes as typed, and only then are slash commands on (P01S16C02 D2).
+    const native = nativeLine(req);
+    const slash = native ? [] : ['--disable-slash-commands'];
     const flags = ['--output-format', 'stream-json'];
     if (req.model) flags.push('--model', req.model);
     // Antigravity model slugs carry the effort ("gemini-4-argon-high", "gemini-4-neon-xhigh"); only pass --effort for bare slugs.
@@ -113,9 +123,9 @@ export class GeminiAdapter implements AgentAdapter {
 
     // Print mode can't ask for permission: anything that would prompt is denied. The default mode writes files
     // without asking, so read-only runs add explicit deny rules.
-    if (autonomy === 'readonly') flags.push('--settings', READONLY_SETTINGS, '--disable-slash-commands');
-    else if (autonomy === 'auto') flags.push('--dangerously-skip-permissions', '--sandbox', '--disable-slash-commands');
-    else flags.push('--dangerously-skip-permissions', '--disable-slash-commands');
+    if (autonomy === 'readonly') flags.push('--settings', READONLY_SETTINGS, ...slash);
+    else if (autonomy === 'auto') flags.push('--dangerously-skip-permissions', '--sandbox', ...slash);
+    else flags.push('--dangerously-skip-permissions', ...slash);
     // Reading outside the workspace ("~/Downloads/prototype.html" from the CEO) needed --add-dir in plan mode, so
     // read-only runs keep it; the deny rules still cover writes there. The other modes approve everything anyway,
     // and there --add-dir would widen the sandbox for writes.
@@ -129,7 +139,9 @@ export class GeminiAdapter implements AgentAdapter {
       const args = ['-p', fitPrompt(prompt), ...flags, ...(conversation ? ['--conversation', conversation] : [])];
       return runJsonl(path, args, { cwd: req.cwd, signal, log: this.log }, (line) => s.handle(tryParseJson(line)));
     };
-    let res = await once(briefed(req, turnText(req.turn ?? req.prompt, { readonly: hint })), req.sessionId);
+    // `/usage` is answered by agy itself and belongs to no conversation.
+    const quota = req.native?.name === 'usage';
+    let res = await once(native ?? briefed(req, turnText(req.turn ?? req.prompt, { readonly: hint })), quota ? undefined : req.sessionId);
     // Text, tools and tokens of every attempt add up to one reply.
     for (let retry = 1; retry <= GLITCH_RETRIES && !res.aborted && s.conversationId && glitched(s, res); retry++) {
       this.log.info(`agy: the run ended without an answer (${truncate(failure(s, res), 120)}), resuming ${s.conversationId} (${retry}/${GLITCH_RETRIES})`);
@@ -141,7 +153,8 @@ export class GeminiAdapter implements AgentAdapter {
 
     const r = s.result;
     const response = finalResponse(s);
-    const text = s.text.trim() || response;
+    // Tab-separated lines: kept lined up.
+    const text = s.text.trim() || (quota && response ? '```\n' + response + '\n```' : response);
     if (succeeded(s, res)) {
       return { ok: true, text, sessionId, structured: r?.structured_output ?? (req.jsonSchema ? tryParseJson(response) : undefined), usage: s.usage, context: s.context };
     }
@@ -182,7 +195,7 @@ export class GeminiAdapter implements AgentAdapter {
         emit,
         signal,
       );
-    const { window, ...first } = await turn(briefed(req, turnText(req.turn ?? req.prompt)), req.sessionId, images.on);
+    const { window, ...first } = await turn(nativeLine(req) ?? briefed(req, turnText(req.turn ?? req.prompt)), req.sessionId, images.on);
     let out: RunOutcome = first;
     // The member card's context (P01S12): agy's own figure for the session, not an estimate from the tokens.
     let last = window;
@@ -208,6 +221,36 @@ export class GeminiAdapter implements AgentAdapter {
     return out;
   }
 
+  /**
+   * The commands agy announces for a session in this folder (P01S16C02 D1), from one opened for that alone and closed
+   * at once: no prompt, and it stays out of the conversation list (agy 1.6.1, seen live).
+   */
+  async listCommands(cwd: string): Promise<NativeCommand[]> {
+    const path = await resolveBinary(this.binary());
+    if (!path) throw new Error(t().cli.agyNotInstalled);
+    const listed = await readAcpCommands({ binary: path, args: ['acp'], cwd, log: this.log, timeoutMs: LIST_TIMEOUT_MS });
+    if (!listed) throw new Error(t().cli.noCommands('agy'));
+    return listed.map((c) => ({ name: c.name, description: c.description, kind: geminiCommandKind(c.name, cwd) }));
+  }
+
+  /**
+   * `/compact` on the conversation over ACP (P01S16C02 D2). It ends with end_turn either way, so it counts as done
+   * only when nothing was said: an answer means agy took the line for a prompt. No tool is approved meanwhile.
+   */
+  async compact(req: { sessionId: string; cwd: string; model?: string }, signal: AbortSignal): Promise<CompactOutcome> {
+    const path = (await resolveBinary(this.binary())) ?? this.binary();
+    const out = await runAcpTurn(
+      {
+        cli: 'agy', binary: path, args: ['acp'], cwd: req.cwd, sessionId: req.sessionId, prompt: '/compact',
+        config: (options) => acpConfig(options, req.model), policy: refuseAll, turnUsage: false, log: this.log, silent: true,
+      },
+      () => {},
+      signal,
+    );
+    // agy's figure after it is that turn's tokens, not the context left: the member card waits for the next turn.
+    return out.ok ? { ok: true } : { ok: false, error: out.text ? t().commands.notCompacted('Gemini', truncate(out.text, 300)) : out.error };
+  }
+
   /** `/usage` is answered locally in print mode, without a model call. */
   async readLimits(): Promise<AgentLimits | undefined> {
     const path = await resolveBinary(this.binary());
@@ -224,6 +267,32 @@ export class GeminiAdapter implements AgentAdapter {
   }
 }
 
+/** A command of agy's own as the CEO typed it, without anything told along with it (P01S16C02 D2). */
+function nativeLine(req: RunRequest): string | undefined {
+  return req.native && `/${req.native.name}${req.native.args ? ' ' + req.native.args : ''}`;
+}
+
+/**
+ * How the panel runs one of agy's commands (P01S16C02 D1). agy lists names and descriptions only, so a skill is known
+ * by its folder under one of the two customization roots, the user's and the workspace's, a plugin's included.
+ */
+export function geminiCommandKind(name: string, cwd: string, home = homedir()): NativeCommandKind {
+  const own = GEMINI_COMMANDS.get(name);
+  if (own) return own;
+  if (!/^[\w.-]+$/.test(name) || name.startsWith('.')) return 'builtin';
+  const installed = [join(home, '.gemini', 'config'), join(cwd, '.agents')].some((root) => {
+    if (existsSync(join(root, 'skills', name, 'SKILL.md'))) return true;
+    let plugins: string[] = [];
+    try {
+      plugins = readdirSync(join(root, 'plugins'));
+    } catch {
+      return false;
+    }
+    return plugins.some((p) => existsSync(join(root, 'plugins', p, 'skills', name, 'SKILL.md')));
+  });
+  return installed ? 'prompt' : 'builtin';
+}
+
 /** "/…", "~/…" or "C:\…" up to the next space or bracket, also as a file:// link. */
 const BARE_PATH = /(?<![\w.:/~-])(?:file:\/\/\/(?=[A-Za-z]:[\\/])|file:\/\/)?(~?\/[^\s"'`<>()[\]{}|*]+|[A-Za-z]:[\\/][^\s"'`<>()[\]{}|*]+)/g;
 /** A whole path in backticks or in the double quotes of Windows' "Copy as path": this one may contain spaces. */
@@ -235,7 +304,7 @@ const expand = (raw: string) => resolve(raw.startsWith('~') ? join(homedir(), ra
  * --settings for the deny rules and no --json-schema.
  */
 function overAcp(req: RunRequest): boolean {
-  if (req.ephemeral || req.noTools || req.jsonSchema) return false;
+  if (req.ephemeral || req.noTools || req.jsonSchema || req.native?.name === 'usage') return false;
   return req.autonomy === 'full' || (req.autonomy === 'auto' && EDITABLE_OVER_ACP);
 }
 

@@ -3,11 +3,12 @@ import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { t } from '../../i18n';
-import type { AgentAdapter, AgentEvent, AgentId, AgentLimits, AgentStatus, Autonomy, ContextUsage, RunOutcome, RunRequest, Usage } from '../types';
+import type { AgentAdapter, AgentEvent, AgentId, AgentLimits, AgentStatus, Autonomy, CompactOutcome, ContextUsage, NativeCommand, RunOutcome, RunRequest, Usage } from '../types';
 import { type JsonlRun, type Logger, nullLogger, resolveBinaries, resolveBinary, runJsonl, truncate, tryParseJson } from '../proc';
 import { acceptsQuestions } from '../questions';
 import { memberToolNames, OpenCodeTimers } from './opencodeQuestions';
-import { runInteractive } from './opencodeServer';
+import { compactSession, runInteractive, serverCommands } from './opencodeServer';
+import { agentName } from '../appearance';
 import { withToolNames } from '../prompts/assemble';
 import { shortPath } from './claude';
 
@@ -30,6 +31,7 @@ export interface OpenCodeMember {
 }
 
 export const OPENCODE_IDLE_SECONDS = 600;
+const COMPACT_DESCRIPTION = 'Summarize the conversation so far to free up context';
 export const OPENCODE_MAX_SECONDS = 3600;
 /** The CLI calls around a run (agent list, session check) answer within seconds; this only stops a stuck one. */
 const HELPER_TIMEOUT_MS = 60_000;
@@ -168,12 +170,14 @@ export class OpenCodeAdapter implements AgentAdapter {
       let res: Pick<JsonlRun, 'code' | 'stderr'> = { code: 0, stderr: '' };
       let used = false;
       try {
-        if (interactive || req.textTurn) {
+        // `run` has no way to start one of the CLI's own commands (2.6.6): they need the server (P01S16C02 D5).
+        if (interactive || req.textTurn || req.native) {
           used = await runInteractive({
-            binary: path, agents, agent, req, timers, env, signal: ac.signal, prompt: req.prompt, ready, config,
+            label: agentName(this.id), binary: path, agents, agent, req, timers, env, signal: ac.signal, prompt: req.prompt, ready, config,
             handle: (event) => state.handle(event),
           });
           // A fresh CLI invocation could silently create a conversation under a missing ID.
+          if (!used && req.native) return fail(t().commands.serverUnavailable(agentName(this.id)));
           if (!used && req.textTurn && (req.textFallback === undefined || !req.textTurn())) return fail(t().question.localUnavailable);
           if (!used) notice = t().question.opencodeUnavailable;
         }
@@ -218,6 +222,46 @@ export class OpenCodeAdapter implements AgentAdapter {
       if (req.inbox) delete req.inbox.writeMember;
       signal.removeEventListener('abort', stop);
     }
+  }
+
+  /**
+   * The CLI's commands for this folder, read from a private server that runs nothing (P01S16C02 D4), with the access
+   * they would run with: below full access a project's own config, its commands included, isn't loaded.
+   */
+  async listCommands(cwd: string, autonomy: Autonomy): Promise<NativeCommand[]> {
+    const path = await this.binary();
+    if (!path) throw new Error(t().cli.notFound(this.member().path?.trim() || 'opencode'));
+    const home = this.home();
+    if (!home) throw new Error(t().cli.homeNotAbsolute(this.member().home ?? ''));
+    const listed = await serverCommands({ binary: path, cwd, env: this.env(autonomy, home) });
+    return [
+      { name: 'compact', description: COMPACT_DESCRIPTION, kind: 'compact' },
+      ...listed.filter((c) => c.name !== 'compact').map((c) => ({ ...c, kind: 'prompt' as const })),
+    ];
+  }
+
+  /** Compacts the session on a private server, with the chat's access, agent and model for the summary run (D5). */
+  async compact(req: { sessionId: string; cwd: string; autonomy: Autonomy; model?: string }, signal: AbortSignal): Promise<CompactOutcome> {
+    const path = await this.binary();
+    if (!path) return { ok: false, error: t().cli.notFound(this.member().path?.trim() || 'opencode') };
+    const home = this.home();
+    if (!home) return { ok: false, error: t().cli.homeNotAbsolute(this.member().home ?? '') };
+    const env = this.env(req.autonomy, home);
+    let agents: string[];
+    try {
+      agents = (await this.agentList(path, req.cwd, env, signal)).map((a) => a.id);
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+    // The agent and model a turn at this access would run with (D5).
+    const agent = this.member().cliAgents?.[req.autonomy]?.trim();
+    if (agent && !agents.includes(agent)) return { ok: false, error: t().cli.agentMissing(agent) };
+    const config = JSON.parse(opencodeConfig(req.autonomy, req.cwd, home, agents));
+    // Nothing to ask anyone while summarising, as for any command of its own.
+    const deny = { action: 'question', resource: '*', effect: 'deny' };
+    config.permissions.push(deny);
+    for (const id of agents) config.agents[id].permissions.push(deny);
+    return compactSession({ label: agentName(this.id), binary: path, cwd: req.cwd, env: { ...env, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) }, sessionId: req.sessionId, agent, agents, model: req.model, signal });
   }
 
   /** No subscription quota: neither window exists, so routing never holds one against it. */

@@ -499,6 +499,16 @@ export const en = {
     noSession: (agent: string) => `${agent} has no session in this chat yet: talk to it once, then compact.`,
     compacted: 'Context compacted.',
     compactedTokens: (before: number, after: number) => `Context compacted: ${kTokens(before)} → ${kTokens(after)} tokens.`,
+    notCompacted: (agent: string, said: string) => `${agent} didn’t compact the context. It answered: ${said}`,
+    missing: (agent: string, name: string) => `${agent} has no /${name} here; nothing ran.`,
+    pending: (agent: string) => `${agent} still has messages to handle in this chat. Run the command once it is done.`,
+    unclaimed: (agent: string, name: string) => `/${name} went to ${agent}, but its reply couldn’t be told apart from other work. It wasn’t sent again.`,
+    unreadableName: (agent: string, name: string) => `${agent}’s /${name} has characters the panel can’t read back; use it in ${agent} in a terminal.`,
+    compactFailed: (agent: string, why: string) => `${agent} couldn’t compact the context: ${why}`,
+    serverUnavailable: (agent: string) => `Couldn’t reach ${agent}’s OpenCode server; nothing ran.`,
+    serverLost: (agent: string) => `The connection to ${agent}’s OpenCode server closed; whether the command finished is unknown. Nothing was resent.`,
+    sessionGone: (agent: string) => `${agent} can’t find this chat’s session; nothing ran.`,
+    refused: (agent: string, name: string, why: string) => `${agent} reported /${name} failed: ${why}`,
   },
 
   /** Why a run went to this agent and level: shown under the reply and in the model chip. */

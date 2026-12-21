@@ -38,6 +38,11 @@ export interface AcpTurnSpec {
   log: Logger;
   /** Called with `steer` whenever the turn can take more prompts from then on, without it once it can't (P01S04C05). */
   onSteerable?: (steer?: Steer) => void;
+  /**
+   * The prompt is a command that works without a word (agy's `/compact`): it went through only when the turn ends
+   * normally with nothing said. An answer means the CLI took it for a prompt (P01S16C02 D2).
+   */
+  silent?: boolean;
 }
 
 export interface ConfigOption {
@@ -135,6 +140,46 @@ export async function runAcpTurn(spec: AcpTurnSpec, onEvent: (e: AgentEvent) => 
     signal.removeEventListener('abort', onAbort);
     await conn.close();
     clearTimeout(killTimer);
+  }
+}
+
+/**
+ * The commands the CLI announces for a session opened in `cwd` only to read them (P01S16C02 D1): no prompt, closed
+ * at once. Undefined when none came in time.
+ */
+export async function readAcpCommands(o: { binary: string; args: string[]; cwd: string; log: Logger; timeoutMs: number }): Promise<{ name: string; description: string }[] | undefined> {
+  let found!: (list: { name: string; description: string }[] | undefined) => void;
+  const listed = new Promise<{ name: string; description: string }[] | undefined>((r) => (found = r));
+  const conn = new AcpConnection(o.binary, o.args, { cwd: o.cwd, log: o.log }, {
+    request: (method) => {
+      throw new AcpError(method, -32601, `Method not found: ${method}`);
+    },
+    notification: (method, params) => {
+      const u = params?.update;
+      if (method !== 'session/update' || u?.sessionUpdate !== 'available_commands_update' || !Array.isArray(u.availableCommands)) return;
+      found(u.availableCommands.filter((c: any) => typeof c?.name === 'string' && c.name).map((c: any) => ({ name: c.name, description: typeof c.description === 'string' ? c.description : '' })));
+    },
+  });
+  // The time limit covers starting up too: closing the CLI fails whatever request still waits.
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    found(undefined);
+    void conn.close();
+  }, o.timeoutMs);
+  void conn.exited.then(() => found(undefined));
+  try {
+    await conn.request('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'harness', version: '1' } });
+    const opened = await conn.request('session/new', { cwd: o.cwd, mcpServers: [] });
+    const list = await listed;
+    if (opened?.sessionId) await conn.request('session/close', { sessionId: opened.sessionId }).catch(() => undefined);
+    return list;
+  } catch (e) {
+    if (late) return undefined;
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    await conn.close();
   }
 }
 
@@ -329,6 +374,7 @@ class TurnState {
     if (quota) return { ...base, ok: false, error: quota };
     if (this.failure) return { ...base, ok: false, error: this.failureText() };
     const stop = this.replies.at(-1)?.stopReason;
+    if (this.spec.silent) return stop === 'end_turn' && !this.said ? { ...base, ok: true } : { ...base, ok: false, error: stop === 'cancelled' ? t().cli.stopped : t().cli.noAnswer(this.spec.cli) };
     // A cut-off answer keeps its text but is not a finished one to hand on.
     if (stop === 'max_tokens') return { ...base, ok: false, error: t().cli.maxTokens(this.spec.cli) };
     if (stop === 'max_turn_requests') return { ...base, ok: false, error: t().cli.maxTurns(this.spec.cli) };

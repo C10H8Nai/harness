@@ -282,9 +282,20 @@ export const runnableCommand = (c: NativeCommand | undefined): boolean => !!c &&
  * slash was typed. A path such as `/src/a.ts` has another slash in it and stays text.
  */
 export function parseNativeCommand(text: string): { mention?: string; name: string; args: string } | undefined {
-  const m = /^(?:@([\p{L}\p{N}_-]+)\s+)?\/([\w.:-]*)(?:\s+([\s\S]*))?$/u.exec(text.trim());
+  const m = COMMAND_LINE.exec(text.trim());
   return m ? { mention: m[1], name: m[2], args: (m[3] ?? '').trim() } : undefined;
 }
+
+/**
+ * What a command's name may be made of, in any script (an OpenCode command may be `/摘要`, P01S16C02): the menu, the
+ * composer and the parser go by the same letters, so a name picked from the menu is never sent as a prompt.
+ */
+const COMMAND_CHARS = '[\\p{L}\\p{M}\\p{N}_.:-]';
+const COMMAND_LINE = new RegExp(`^(?:@([\\p{L}\\p{N}_-]+)\\s+)?\\/(${COMMAND_CHARS}*)(?:\\s+([\\s\\S]*))?$`, 'u');
+/** `@member /query` up to the caret: the composer opens that member's commands. */
+export const COMMAND_QUERY = new RegExp(`^@([\\p{L}\\p{N}_-]+)\\s+\\/(${COMMAND_CHARS}*)$`, 'u');
+const COMMAND_NAME = new RegExp(`^${COMMAND_CHARS}+$`, 'u');
+export const commandName = (name: string): boolean => COMMAND_NAME.test(name);
 
 /** What compacting a native session ended with. `before`/`after`: context tokens the CLI reported, when it did. */
 export interface CompactOutcome {
@@ -392,10 +403,13 @@ export interface AgentAdapter {
   modelEfforts?(): Record<string, string[]>;
   /** The CLI's own agents (personas) a permission can be mapped to. */
   listAgents?(): Promise<string[]>;
-  /** The CLI's own commands and skills for this folder, read without a model call. */
-  listCommands?(cwd: string): Promise<NativeCommand[]>;
+  /**
+   * The CLI's own commands and skills for this folder, read without a model call. `autonomy`: the access they would
+   * run with, for a CLI whose list depends on it.
+   */
+  listCommands?(cwd: string, autonomy: Autonomy): Promise<NativeCommand[]>;
   /** Compacts a native session and resolves once the CLI confirms it, or says it failed. */
-  compact?(req: { sessionId: string; cwd: string; model?: string; instructions?: string; systemPrompt?: string }, signal: AbortSignal): Promise<CompactOutcome>;
+  compact?(req: { sessionId: string; cwd: string; autonomy: Autonomy; model?: string; instructions?: string; systemPrompt?: string }, signal: AbortSignal): Promise<CompactOutcome>;
   /** Ends any process the adapter keeps between runs (the extension is going away). */
   dispose?(): void;
 }
@@ -710,6 +724,14 @@ export interface Prefs {
   reviewer?: AgentId;
   /** Agents the CEO hand-picked for roles in this chat (P01S08); a role left out stays automatic. */
   roles?: Partial<Record<Role, AgentId>>;
+}
+
+/**
+ * The access the composer's picker shows, which a member's own command runs with (P01S16C02 D0): the brainstorm
+ * setting in brainstorm mode, the chat's access otherwise.
+ */
+export function shownAutonomy(prefs: Pick<Prefs, 'mode' | 'autonomy'>, discussion: Autonomy | undefined): Autonomy {
+  return prefs.mode === 'brainstorm' ? (discussion ?? 'readonly') : prefs.autonomy;
 }
 
 export interface AgentView {
