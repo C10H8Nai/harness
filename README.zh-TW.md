@@ -1,6 +1,6 @@
 # Harness — AI Team（Nai 的 fork）
 
-[English](README.md) · 繁體中文 · [Русский（原版）](README.ru.md)
+[English](README.md) · 繁體中文 · [简体中文](README.zh-CN.md) · [Русский](README.ru.md)
 
 VS Code 擴充套件：讓 Claude Code、Codex、Antigravity（Gemini）和你加入的成員在同一個對話裡分工，一起處理你的專案，由你帶隊。不在電腦前時，可以從 Telegram 看進度、下指令。
 
@@ -11,7 +11,7 @@ VS Code 擴充套件：讓 Claude Code、Codex、Antigravity（Gemini）和你�
 ## 功能
 
 - **路由。** 沒有點名、本頁也沒有指定負責人時，由便宜的模型（低思考程度的 Haiku／Luna／Hydrogen）評估工作：複雜度（`trivial → critical`）、領域（程式、前端、設計、行銷…），以及要不要整個團隊。負責人由規則挑選，不是由評估的模型決定：依領域的成員順序（`harness.routing.affinity`）和已用掉的額度。額度每用掉 60% 就抵掉一級偏好，工作會分散到你所有的訂閱。額度快用完的成員不會被選到。
-- **團隊。** 在團隊模式（或自動模式判斷工作很大、或你要求分工時），組長擬出 2～6 項任務並依專長分派。不同成員的任務並行，同一位的依序跑，有依賴的先跑。最後組長對照完成條件檢查並下結論：目標達成、需要再一輪，或要你決定。任務卡會顯示計畫進度。
+- **團隊。** 在團隊模式（或自動模式判斷工作很大、或你要求分工時），組長擬出 2～6 項任務並依專長分派。不同成員的任務並行，同一位的依序跑；有相依關係時，先完成前置任務。最後組長對照完成條件檢查並下結論：目標達成、需要再一輪，或要你決定。任務卡會顯示計畫進度。
 - **Autopilot**（模式旁的開關，預設開啟）。組長判斷需要再一輪時直接擬下一輪，團隊不等你繼續做到目標達成。組長需要你決定、達到輪數上限（`harness.team.maxIterations`，預設 5）、一輪裡沒有任務成功、所有成員額度都快用完，或你送出新訊息時會停下。
 - **點名。** `@claude`、`@codex`、`@gemini` 和你替成員取的名字可以直接叫人；點名多位時並行回覆。`@all` 開始腦力激盪。成員可以點名同事交棒（`harness.team.maxHandoffs`）；寫在行內程式碼、程式碼區塊、引用、路徑或網址裡的名字不算。
 - **腦力激盪。** 每位成員各自回答，主持人再整理共識、分歧、建議和要問你的問題。「再一輪」會讓大家評論同事的回答，再出一份新的總結。
@@ -62,7 +62,7 @@ VS Code 擴充套件：讓 Claude Code、Codex、Antigravity（Gemini）和你�
 
 ## 安裝
 
-這個 fork 沒有上架 VS Code Marketplace 或 Open VSX，請用 Node.js 20 以上從原始碼打包：
+這個 fork 沒有上架 VS Code Marketplace 或 Open VSX，請用 Node.js 20.18.1 以上從原始碼打包：
 
 ```bash
 npm install
@@ -98,7 +98,7 @@ bot 只在 VS Code 開著時運作：擴充套件以 long polling 向 Telegram �
 
 **「可編輯」不是每位成員都有沙箱。** 2026 年 12 月在 Windows 上請每位成員在專案旁邊寫檔：Codex 拒絕（它還能寫系統暫存資料夾）；Claude 和 Antigravity 都寫了。Claude 會依情況判斷，並考慮你交代了什麼；Antigravity 的 `--sandbox` 擋不住它的檔案工具和 shell。
 
-審查和組長擬計畫一律唯讀。每一輪結束時組長的檢查用選定的權限跑，開著 Autopilot 時會在同一次執行裡擬下一輪計畫。腦力激盪、討論輪與主持人總結依 `harness.brainstorm.autonomy`，預設唯讀。計畫裡的任務用選定的權限跑。
+審查和組長擬計畫一律唯讀。每一輪結束時組長的檢查用選定的權限跑，開著 Autopilot 時可能會在同一次執行裡擬下一輪計畫。腦力激盪、討論輪與主持人總結依 `harness.brainstorm.autonomy`，預設唯讀。計畫裡的任務用選定的權限跑。
 
 VS Code 受限模式下可以打開對話，但資料夾被信任之前不會執行成員。
 
