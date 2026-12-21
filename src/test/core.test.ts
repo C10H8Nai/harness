@@ -2701,7 +2701,10 @@ const server=http.createServer(async (req,res)=>{
   }
   res.writeHead(404).end();
 });
-server.listen(0,'127.0.0.1',()=>{
+// Harness picks the port itself, as OpenCode's own pick (--port 0) may be one fetch refuses; listen where it says.
+const port=Number(process.argv[process.argv.indexOf('--port')+1]);
+if(!port)process.exit(4);
+server.listen(port,'127.0.0.1',()=>{
   console.log('server password private');
   console.log('server listening on http://127.0.0.1:'+server.address().port);
 });

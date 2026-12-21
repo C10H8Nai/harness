@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { resolve } from 'node:path';
 import { t } from '../../i18n';
-import { launcher } from '../proc';
+import { freeLocalPort, launcher } from '../proc';
 import type { RunRequest, SteerResult } from '../types';
 import { turnText } from '../prompts/assemble';
 import { OpenCodeMembers, openCodeForm, type OpenCodeTimers } from './opencodeQuestions';
@@ -44,7 +44,9 @@ class PrivateServer {
     const launch = launcher(binary);
     const env = { ...process.env, ...config };
     for (const key of Object.keys(env)) if (/^OPENCODE_SERVER_/i.test(key)) delete env[key];
-    const child = this.child = spawn(launch.file, [...launch.args, 'serve', '--hostname', '127.0.0.1', '--port', '0'], {
+    // With --port 0 OpenCode picks its own port, which may be one fetch refuses (6000, 6665…): pick a good one here.
+    const port = await freeLocalPort();
+    const child = this.child = spawn(launch.file, [...launch.args, 'serve', '--hostname', '127.0.0.1', '--port', String(port)], {
       cwd, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
     });
     const end = () => this.ended.abort(lost());

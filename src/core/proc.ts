@@ -2,8 +2,7 @@ import { trackChild } from './processTracking';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { access, constants } from 'node:fs/promises';
-import type { Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer, type AddressInfo, type Server } from 'node:net';
 import { homedir } from 'node:os';
 import { delimiter, dirname, extname, isAbsolute, join } from 'node:path';
 import { t } from '../i18n';
@@ -71,6 +70,16 @@ export async function listenLocal(server: Server, bad = (port: number) => BAD_PO
     });
     const { port } = server.address() as AddressInfo;
     if (!bad(port)) return port;
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+/** A free local port fetch accepts, for a server another program opens itself. */
+export async function freeLocalPort(): Promise<number> {
+  const server = createServer();
+  try {
+    return await listenLocal(server);
+  } finally {
     await new Promise((resolve) => server.close(resolve));
   }
 }
