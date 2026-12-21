@@ -32,10 +32,9 @@ export interface Volume {
   muted: boolean;
 }
 
-/** What the user set for each file, the latest last, and the level last set: a file never set starts there. */
+/** What the user set for each file, the latest last. Builds before 2026-12-21 also kept a shared `level`, no longer read. */
 export interface Volumes {
   files: [string, Volume][];
-  level: number;
 }
 
 /** Files whose volume is kept. Each is a path and two values: a few dozen KB at most. */
@@ -44,14 +43,16 @@ const KEPT_VOLUMES = 200;
 /** One name per file however it is written: on Windows case and slashes don't count. */
 export const volumeKey = (file: string, windows = process.platform === 'win32'): string => (windows ? win32.resolve(file).toLowerCase() : posix.resolve(file));
 
-/** Only for a file the user set: the others start at the level last chosen. */
-export const ownVolume = (saved: Volumes | undefined, key: string): Volume | undefined => saved?.files.find(([file]) => file === key)?.[1];
+/** A file's own volume if the user set it, and the level from the settings (`percent`) that a file never set starts at. */
+export function startVolume(saved: Volumes | undefined, key: string, percent: unknown): { own?: Volume; level: number } {
+  const level = typeof percent === 'number' && percent >= 0 && percent <= 100 ? percent / 100 : 0.5;
+  return { own: saved?.files.find(([file]) => file === key)?.[1], level };
+}
 
-/** Only the slider (`slid`) says how loud the next file should be: muting or unmuting one doesn't. */
-export function rememberVolume(saved: Volumes | undefined, key: string, volume: Volume, slid: boolean): Volumes {
+export function rememberVolume(saved: Volumes | undefined, key: string, volume: Volume): Volumes {
   const files = (saved?.files ?? []).filter(([file]) => file !== key);
   files.push([key, volume]);
-  return { files: files.slice(-KEPT_VOLUMES), level: slid ? volume.level : saved?.level ?? 1 };
+  return { files: files.slice(-KEPT_VOLUMES) };
 }
 
 /** Where a player gets its data. A live one is converted while it plays and can't seek: it starts over somewhere else. */

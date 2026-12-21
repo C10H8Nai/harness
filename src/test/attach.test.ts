@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { ATTACH_DIR, imagePreview, onAgentsHost, pickedImage, previewPath, promptPath, saveAttachment } from '../core/attach';
-import { MediaPlayback, playback, ownVolume, rememberVolume, volumeKey, type MediaLook, type MediaSource, type Probe } from '../core/media';
+import { MediaPlayback, playback, rememberVolume, startVolume, volumeKey, type MediaLook, type MediaSource, type Probe, type Volumes } from '../core/media';
 import { fileLink, splitAttachments } from '../core/paths';
 import { pinMedia, replyImages } from '../webview/replyImages';
 import type { ChatMessage } from '../core/types';
@@ -194,19 +194,20 @@ test('media: an address serves one version of one file, in ranges, until its pla
   }
 });
 
-test('media: each file keeps its own volume, a file never set starts at the level last slid to, and only so many are kept', () => {
-  let saved = rememberVolume(undefined, 'a', { level: 0.3, muted: false }, true);
-  saved = rememberVolume(saved, 'a', { level: 0.3, muted: true }, false);
-  saved = rememberVolume(saved, 'b', { level: 0.8, muted: false }, true);
-  assert.deepEqual([ownVolume(saved, 'a'), ownVolume(saved, 'b'), ownVolume(saved, 'c'), saved.level], [
-    { level: 0.3, muted: true }, { level: 0.8, muted: false }, undefined, 0.8]);
-  // Unmuting a, or muting c that showed up at 0.6 before b was set, leaves where the next file starts.
-  saved = rememberVolume(saved, 'a', { level: 0.3, muted: false }, false);
-  saved = rememberVolume(saved, 'c', { level: 0.6, muted: true }, false);
-  assert.deepEqual([saved.files.map(([file]) => file), saved.level], [['b', 'a', 'c'], 0.8]);
-  for (let i = 0; i < 197; i++) saved = rememberVolume(saved, `f${i}`, { level: 0.5, muted: false }, true);
-  const last = rememberVolume(saved, 'g', { level: 0.5, muted: false }, true);
-  assert.deepEqual([saved.files.length, last.files.length, ownVolume(saved, 'b'), ownVolume(last, 'b')], [200, 200, { level: 0.8, muted: false }, undefined]);
+test('media: each file keeps its own volume, a file never set starts at the default from the settings, and only so many are kept', () => {
+  // Kept by an earlier build: a shared level of 0 must not silence files never set.
+  let saved = { files: [], level: 0 } as Volumes;
+  assert.deepEqual(startVolume(saved, 'c', 50), { own: undefined, level: 0.5 });
+  saved = rememberVolume(saved, 'a', { level: 0.2, muted: true });
+  saved = rememberVolume(saved, 'b', { level: 0.8, muted: false });
+  assert.deepEqual([startVolume(saved, 'a', 50), startVolume(saved, 'b', 30), startVolume(saved, 'c', 50), startVolume(saved, 'c', 30)], [
+    { own: { level: 0.2, muted: true }, level: 0.5 }, { own: { level: 0.8, muted: false }, level: 0.3 }, { own: undefined, level: 0.5 }, { own: undefined, level: 0.3 }]);
+  assert.deepEqual([startVolume(saved, 'c', undefined).level, startVolume(saved, 'c', 150).level, startVolume(saved, 'c', 0).level], [0.5, 0.5, 0]);
+  saved = rememberVolume(saved, 'a', { level: 0.2, muted: false });
+  assert.deepEqual(saved.files.map(([file]) => file), ['b', 'a']);
+  for (let i = 0; i < 198; i++) saved = rememberVolume(saved, `f${i}`, { level: 0.5, muted: false });
+  const last = rememberVolume(saved, 'g', { level: 0.5, muted: false });
+  assert.deepEqual([saved.files.length, last.files.length, startVolume(saved, 'b', 50).own, startVolume(last, 'b', 50).own], [200, 200, { level: 0.8, muted: false }, undefined]);
   assert.equal(volumeKey('H:/x/../A.mp4', true), volumeKey('h:\\a.mp4', true));
 });
 

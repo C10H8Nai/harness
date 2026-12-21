@@ -72,7 +72,7 @@ export type ToHost =
   /** Takes back an `openMedia`, answered or not. */
   | { type: 'closeMedia'; id: number }
   /** The user set how loud a file plays. */
-  | { type: 'mediaVolume'; path: string; volume: Volume; slid: boolean }
+  | { type: 'mediaVolume'; path: string; volume: Volume }
   /** A change to an agent's name, other names or color; the picture comes from pickAvatar. */
   | { type: 'look'; agent: LookOwner; change: LookChange }
   | { type: 'pickAvatar'; agent: LookOwner }
