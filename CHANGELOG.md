@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The README also comes in Simplified Chinese, and the Russian one now describes this fork.
+- The README opens with a short scene of the team talking and a screenshot of the panel, and also comes in Simplified Chinese; the Russian one now describes this fork.
 
 ## 1.0.0 (2026-12-21)
 
