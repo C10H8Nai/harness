@@ -2,15 +2,15 @@
   "name": "harness",
   "displayName": "Harness — AI Team",
   "description": "%description%",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "publisher": "DimitriyKuschel",
   "repository": {
     "type": "git",
-    "url": "https://github.com/DimitriyKuschel/harness.git"
+    "url": "https://github.com/C10H8Nai/harness.git"
   },
-  "homepage": "https://github.com/DimitriyKuschel/harness#readme",
+  "homepage": "https://github.com/C10H8Nai/harness#readme",
   "bugs": {
-    "url": "https://github.com/DimitriyKuschel/harness/issues"
+    "url": "https://github.com/C10H8Nai/harness/issues"
   },
   "private": true,
   "license": "MIT",

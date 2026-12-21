@@ -37,10 +37,11 @@ const MAX_EXTRA_DIRS = 16;
  */
 const EDITABLE_OVER_ACP = false;
 /**
- * Whether agy's `session/prompt` usage covers that turn only is not verified yet (P01S17C01 task 1.2): until it is,
- * a resumed ACP turn shows no token figures rather than possibly the whole conversation's.
+ * agy's `session/prompt` usage covers that turn only (P01S17C01 task 1.2), so a resumed ACP turn shows its own token
+ * figures. Checked with agy 1.6.1 on Windows (2026-12-21): the ACP turns of one session reported 629, 29 and 9 output
+ * tokens, so a later turn never carries the earlier turns' output.
  */
-const ACP_TURN_USAGE = false;
+const ACP_TURN_USAGE = true;
 /** Thought levels a model slug may end with, when the CLI doesn't list its own. */
 const LEVEL_IN_SLUG = /-(low|medium|high|xhigh|max)$/;
 
@@ -531,7 +532,11 @@ function stale(e: AgyError, s: GeminiStream): boolean {
 }
 
 function toUsage(u: any): Usage {
-  return { input: (u.input_tokens ?? 0) + (u.cache_read_tokens ?? 0), output: (u.output_tokens ?? 0) + (u.thinking_tokens ?? 0), cached: u.cache_read_tokens ?? 0 };
+  const [input, output, thinking, cached] = [u.input_tokens, u.output_tokens, u.thinking_tokens, u.cache_read_tokens].map((n) => Number(n) || 0);
+  // Older agy counted thoughts apart from the output, so its total added them on top (30126 + 189 + 142 = 30457).
+  // agy 1.6.1 counts them in the output: 32405 input, 667 output with 221 thoughts, a total of 33072.
+  const apart = thinking > 0 && [input, input + cached].some((base) => base + output + thinking === Number(u.total_tokens));
+  return { input: input + cached, output: output + (apart ? thinking : 0), cached };
 }
 
 function describe(params: any, cwd: string): string | undefined {

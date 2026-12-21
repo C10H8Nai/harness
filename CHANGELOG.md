@@ -1,6 +1,20 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 (2026-12-21)
+
+The first release of this fork, built on the original Harness at `main@2f806b9` (0.1.0 and the changes listed under it as unreleased). See [What this fork adds](README.md#what-this-fork-adds) for the whole picture; the main points:
+
+- **Traditional Chinese** interface and agent instructions (`harness.language`: `zh-tw`).
+- **Tabs and history.** Each editor tab is its own chat with its own members, mode, access and work, restored after a reload; rename, move to a new window, reopen. On Windows and Linux, windows of one local project share a history you can search, rename, pin, archive and delete. A turn cut off by a closed window is kept and resumed.
+- **Members.** Avatars, names, other names, colours and your own title. OpenCode members, local models included, from **Harness: Add a member**, and guides for bridging 15 more CLIs. Per-tab members, assignee, lead, moderator and reviewer. Context usage on the member panel. The CLI's own slash commands for Claude and Codex.
+- **Working with a busy team.** Steer a running turn (Claude, Codex, and Gemini at full access) or queue; see the recipients before sending; stop one member; take back an unread message. Claude's tools and background work show their progress. Question cards from Claude, Codex, OpenCode and Gemini at full access; Claude, Codex and OpenCode members may ask each other.
+- **Files and media.** Drag and paste files and images. Open and copy file links. See images in replies, including images GPT and Gemini draw, and hand them to another member. Play sound and video named in a message, each file with its own volume (`harness.media.ffmpeg`, `harness.media.defaultVolume`).
+- **Runtimes.** Codex over `codex app-server`, Gemini at full access over `agy acp`; resumed Gemini turns there show their own token figures, and Gemini's thoughts are no longer counted twice. CLIs found and started on Windows without settings.
+- **Fixes.** Read-only Claude can no longer write through `git`. A CLI that ended is no longer waited on because of a program it left running. The local servers Harness opens for question cards and media never take a port browsers refuse. A web link in a reply opens once, through VS Code's link protection.
+
+## Original Harness, unreleased after 0.1.0
+
+These changes were on the original's `main` when this fork started; 1.0.0 includes them.
 
 - **Telegram.** Connect a bot (**Harness: Connect Telegram**) to see the team's work on your phone and steer it: tasks, @mentions, replies to an agent, the message buttons (retry, review, fix, another iteration…), `/status`, `/stop`, `/mode`, `/model` and more. The chat is linked with a one-time code; the token lives in VS Code's secret storage.
 - **Spent quota no longer stalls the team.** A run that fails with a quota error ("Individual quota reached… Resets in 163h…") marks the agent out of quota until the reset in the message, even when its CLI's `/usage` still shows quota left. Its plan tasks, routed answers, the lead's plan and check, reviews and summaries go to a colleague; brainstorms go on without it; "Retry" becomes "Hand over". Before, every retry went back to the same agent and failed again.

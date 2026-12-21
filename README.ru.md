@@ -1,5 +1,7 @@
 # Harness — AI Team
 
+> This Russian page follows the original Harness and does not cover most of this fork's changes. For this fork, see the [English README](README.md) or the [Traditional Chinese one](README.zh-TW.md).
+
 [English](README.md)
 
 Расширение VS Code: командный чат, в котором Claude Code, Codex и Antigravity (Gemini) работают над вашим проектом как одна команда, а вы — CEO. Вдали от компьютера за командой можно следить и управлять ею из Telegram.
