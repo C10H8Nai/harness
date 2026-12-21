@@ -1392,8 +1392,8 @@ export class Controller implements vscode.Disposable {
   }
 
   /** A web address opens in the browser; a markdown link to a file (`[plan](docs/plan.md#L12)`) opens in the editor. */
+  /** Links to files. VS Code opens web addresses from the panel itself, after asking about sites not trusted. */
   private async openLink(url: string): Promise<void> {
-    if (/^https?:\/\//i.test(url)) return void (await vscode.env.openExternal(vscode.Uri.parse(url)));
     const ref = fileLink(url);
     if (ref) return this.openFile(ref);
   }

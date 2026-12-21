@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isDeepStrictEqual } from 'node:util';
-import { t } from '../../i18n';
+import { listenLocal } from '../proc';
 import type { MemberTool, Question, QuestionReply } from '../types';
 import { memberName, memberTools } from './memberTools';
 
@@ -135,13 +135,7 @@ export class OpenCodeMembers {
   }
 
   async listen(): Promise<object> {
-    await new Promise<void>((resolve, reject) => {
-      this.server.once('error', reject);
-      this.server.listen(0, '127.0.0.1', resolve);
-    });
-    const addr = this.server.address();
-    if (!addr || typeof addr === 'string') throw Error(t().question.opencodeUnavailable);
-    this.host = '127.0.0.1:' + addr.port;
+    this.host = '127.0.0.1:' + await listenLocal(this.server);
     return { servers: { [this.name]: { type: 'remote', url: 'http://' + this.host + this.path, oauth: false,
       protocol: 'legacy', codemode: false, timeout: { execution: 86400000 } } } };
   }

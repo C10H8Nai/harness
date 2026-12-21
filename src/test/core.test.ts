@@ -6,6 +6,7 @@ import { waitingForUser, type QuestionReply } from '../core/types';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import type { ChildProcess } from 'node:child_process';
+import { createServer } from 'node:http';
 import { trackChild, withProcessTracking } from '../core/processTracking';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -28,7 +29,7 @@ import { Orchestrator, discussionTier, mentionTaken, mergeBackground, newConvers
 import { setLooks } from '../core/appearance';
 import { standingRules, turnText } from '../core/prompts/assemble';
 import { PREDICT_TRIGGER } from '../core/suggestion';
-import { nullLogger, resolveBinary, runJsonl } from '../core/proc';
+import { listenLocal, nullLogger, resolveBinary, runJsonl } from '../core/proc';
 import { supportsHistoryLock, Writer } from '../host/historyLock';
 import { SharedHistory } from '../host/sharedHistory';
 import { parsePlan, parseStatus, stripPlanBlock } from '../core/plan';
@@ -6185,4 +6186,34 @@ test('P01S20C01: standalone output and spawn errors survive without a trackable 
     runJsonl(join(WS, 'absent-process-tracking-cli'), [], opts, () => {}));
   assert.deepEqual(seen, []);
   assert.match(missing.stderr, /ENOENT/);
+});
+
+test('a CLI that ended is not waited on for a program it left holding the output, and its last line still counts', async () => {
+  // The CLI starts a program on its own that keeps the same output for 30 s, prints its id, then a last line without
+  // a newline, and ends. One that isn't on its own ends with the CLI on Windows.
+  const cli = "const c = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'inherit', detached: true }); c.unref(); console.log(c.pid); process.stdout.write('done')";
+  const lines: string[] = [];
+  const started = Date.now();
+  const out = await runJsonl(process.execPath, ['-e', cli], { cwd: WS, signal: new AbortController().signal }, (line) => lines.push(line));
+  const left = Number(lines[0]);
+  try {
+    assert.equal(out.code, 0);
+    assert.deepEqual(lines.slice(1), ['done']);
+    assert.ok(Date.now() - started < 10_000, `waited ${Date.now() - started} ms`);
+  } finally {
+    // 0 would signal a whole process group on Linux.
+    if (Number.isSafeInteger(left) && left > 0) try { process.kill(left); } catch { /* gone */ }
+  }
+});
+
+test('a local server never takes a port fetch refuses', async () => {
+  const server = createServer();
+  const seen: number[] = [];
+  // The first port handed out stands for a refused one.
+  const port = await listenLocal(server, (p) => (seen.push(p), seen.length === 1));
+  try {
+    assert.deepEqual([seen.length, port, (server.address() as { port: number }).port], [2, seen[1], seen[1]]);
+  } finally {
+    server.close();
+  }
 });

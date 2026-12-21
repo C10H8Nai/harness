@@ -3,12 +3,11 @@ import { randomBytes } from 'node:crypto';
 import { createReadStream, rmSync, type Stats } from 'node:fs';
 import { mkdtemp, open, readdir, rm, stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { constants, setPriority, tmpdir } from 'node:os';
 import { basename, dirname, extname, join, posix, win32 } from 'node:path';
 import type { Readable } from 'node:stream';
 import { VIDEO_FILE } from './paths';
-import type { Logger } from './proc';
+import { listenLocal, type Logger } from './proc';
 
 /** What a player shows before anything is played. */
 export interface MediaLook {
@@ -407,21 +406,18 @@ export class MediaPlayback {
 
   // ---- The local server ----
 
-  private listen(): Promise<{ server: Server; origin: string }> {
-    return new Promise((resolve, reject) => {
-      const server = createServer((req, res) => {
-        void this.serve(req, res).catch((e) => {
-          this.log.error(`media: ${String(e)}`);
-          if (res.headersSent) res.destroy();
-          else res.writeHead(500).end();
-        });
-      });
-      server.on('error', reject);
-      server.listen(0, '127.0.0.1', () => {
-        server.unref();
-        resolve({ server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` });
+  private async listen(): Promise<{ server: Server; origin: string }> {
+    const server = createServer((req, res) => {
+      void this.serve(req, res).catch((e) => {
+        this.log.error(`media: ${String(e)}`);
+        if (res.headersSent) res.destroy();
+        else res.writeHead(500).end();
       });
     });
+    const port = await listenLocal(server);
+    server.on('error', (e) => this.log.error(`media: ${String(e)}`));
+    server.unref();
+    return { server, origin: `http://127.0.0.1:${port}` };
   }
 
   private async serve(req: IncomingMessage, res: ServerResponse): Promise<void> {

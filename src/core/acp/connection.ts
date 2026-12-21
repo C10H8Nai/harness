@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { t } from '../../i18n';
-import { type Logger, launcher, nullLogger } from '../proc';
+import { type Logger, launcher, nullLogger, whenGone } from '../proc';
 
 /** An error reply to one of our requests. */
 export class AcpError extends Error {
@@ -74,7 +74,7 @@ export class AcpConnection {
         // spawn reports a missing cwd as ENOENT of the binary, which sends people hunting the wrong problem.
         finish(null, `\n${err.code === 'ENOENT' && !existsSync(opts.cwd) ? t().cli.missingCwd(opts.cwd) : err.message}`);
       });
-      this.child.on('close', (code) => finish(code));
+      whenGone(this.child, finish);
     });
     trackChild(this.child);
     this.child.stderr!.on('data', (d: Buffer) => {
