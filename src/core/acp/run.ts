@@ -403,9 +403,10 @@ class TurnState {
   private usage(): Usage | undefined {
     const counted = this.replies.filter((r) => r?.usage);
     if (!counted.length || (!this.spec.turnUsage && !(this.fresh && this.replies.length === 1))) return undefined;
-    // Mirrors the print-mode figures: cached reads are part of the input, thoughts part of the output.
+    // Cached reads are part of the input. Thoughts are already in outputTokens, as ACP defines them: agy 1.6.1 reported
+    // 3058 input, 11991 cached reads, 29 output with 27 of them thoughts, and a total of 15078.
     const sum = (k: string) => counted.reduce((n, r) => n + (Number(r.usage[k]) || 0), 0);
-    return { input: sum('inputTokens') + sum('cachedReadTokens'), output: sum('outputTokens') + sum('thoughtTokens'), cached: sum('cachedReadTokens') };
+    return { input: sum('inputTokens') + sum('cachedReadTokens'), output: sum('outputTokens'), cached: sum('cachedReadTokens') };
   }
 
   private failureText(): string {

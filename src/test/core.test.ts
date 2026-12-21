@@ -3456,7 +3456,8 @@ if (args[0] !== 'acp') {
     write(o.draws);
     ev('step_update', { step_index: 0, state: 'DONE', step_type: 'tool', tool_name: 'invoke_subagent' });
   }
-  ev('step_update', { step_index: 1, state: 'DONE', step_type: 'agent_response', text_delta: 'print ok', usage: { input_tokens: 7, output_tokens: 3 } });
+  // agy 1.6.1's figures, thoughts inside the output.
+  ev('step_update', { step_index: 1, state: 'DONE', step_type: 'agent_response', text_delta: 'print ok', usage: { input_tokens: 32405, output_tokens: 667, thinking_tokens: 221, cache_read_tokens: 11991, total_tokens: 33072 } });
   ev('result', { status: 'SUCCESS', response: 'print ok', usage: { input_tokens: 900, output_tokens: 90 } });
   process.exit(0);
 }
@@ -3536,7 +3537,8 @@ lines.on('line', (line) => {
 
 const chunk = (text: string) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
 const said = (text: string) => ({ update: chunk(text) });
-const usage = (input: number, output: number) => ({ inputTokens: input, outputTokens: output, thoughtTokens: 1, cachedReadTokens: 10, totalTokens: input + output + 11 });
+// As agy 1.6.1 reports a turn: the thoughts are part of outputTokens, so the total leaves them out.
+const usage = (input: number, output: number) => ({ inputTokens: input, outputTokens: output, thoughtTokens: 1, cachedReadTokens: 10, totalTokens: input + output + 10 });
 const alive = (pid: number) => {
   try {
     process.kill(pid, 0);
@@ -3560,6 +3562,8 @@ test('acp: Gemini at full access runs over agy acp; read-only, edits, routing an
         said('Done.'),
         { reply: { stopReason: 'end_turn', usage: usage(100, 20) } },
       ],
+      // The second turn of a real agy 1.6.1 session, as `session/prompt` answered it.
+      [said('OK'), { reply: { stopReason: 'end_turn', usage: { inputTokens: 3058, outputTokens: 29, cachedReadTokens: 11991, cachedWriteTokens: 0, thoughtTokens: 27, totalTokens: 15078 } } }],
     ],
   });
   const events: AgentEvent[] = [];
@@ -3574,7 +3578,7 @@ test('acp: Gemini at full access runs over agy acp; read-only, edits, routing an
   assert.deepEqual(events.filter((e) => e.kind === 'model'), [{ kind: 'model', model: 'gemini-4-argon-low' }], 'the model the CLI reports after the config');
   assert.ok(events.some((e) => e.kind === 'tool' && e.name === 'read' && e.detail === 'a.txt'));
   assert.ok(events.some((e) => e.kind === 'tool_done' && e.ok));
-  assert.deepEqual(first.usage, { input: 110, output: 21, cached: 10 }, "a new session's first turn: the reply's tokens");
+  assert.deepEqual(first.usage, { input: 110, output: 20, cached: 10 }, "a new session's first turn: the reply's tokens");
   assert.deepEqual(first.context, { used: 2100, limit: 1048576 }, "the card's context is agy's figure, not an estimate (P01S12)");
   const log = fake.log();
   assert.deepEqual(log[0].start, ['acp', '--dangerously-skip-permissions']);
@@ -3588,8 +3592,9 @@ test('acp: Gemini at full access runs over agy acp; read-only, edits, routing an
   assert.equal(resumed.filter((m) => m.method === 'session/new').length, 0);
   assert.equal(resumed.find((m) => m.method === 'session/resume').params.sessionId, 'S-new');
   assert.equal(resumed.filter((m) => m.method === 'session/set_config_option').length, 3, 'the config is set again after a resume');
-  assert.equal(second.usage, undefined, 'unverified per-turn usage: a resumed turn shows no token figures');
-  await run('readonly', { sessionId: 'S-new' });
+  assert.deepEqual(second.usage, { input: 15049, output: 29, cached: 11991 }, "agy reports each turn's own usage, thoughts inside the output");
+  const review = await run('readonly', { sessionId: 'S-new' });
+  assert.deepEqual(review.usage, { input: 44396, output: 667, cached: 11991 }, 'print mode counts the thoughts once too');
   await run('readonly', { ephemeral: true, jsonSchema: { type: 'object' } });
   await run('full', { ephemeral: true });
   await run('full', { noTools: true });
@@ -3689,7 +3694,7 @@ test('acp: a turn ends with the reply to its last prompt, not the first one stee
   assert.equal(out.text, 'Both done.');
   assert.deepEqual(told, ['confirmed', 'adopted']);
   assert.deepEqual(events.filter((e) => e.kind === 'tool_done').map((e) => e.kind === 'tool_done' && e.id), ['t1', 't2'], 'tools after the first reply belong to the turn');
-  assert.deepEqual(out.usage, { input: 320, output: 32, cached: 20 }, 'per-turn usage adds up every reply of the turn');
+  assert.deepEqual(out.usage, { input: 320, output: 30, cached: 20 }, 'per-turn usage adds up every reply of the turn');
 });
 
 test('P01S04C05: Gemini reads messages in the turn; what it was saying ends above them, what follows goes below', async () => {
@@ -5481,7 +5486,7 @@ test('P01S15C06: multiple forms on the original prompt, interleaved permission, 
   }, ac.signal);
   assert.ok(out.ok, out.error);
   assert.deepEqual(fake.log().find((m) => m.method === 'initialize').params.clientCapabilities, { elicitation: { form: {} } });
-  assert.deepEqual(out.usage, { input: 20, output: 5, cached: 10 });
+  assert.deepEqual(out.usage, { input: 20, output: 4, cached: 10 });
   assert.ok(out.text.includes(t().cli.blocked(t().cli.unexpectedAsk('Read file'))));
   assert.ok(events.some((e) => e.kind === 'tool_done' && e.id === 'form-1' && e.ok));
   assert.deepEqual(msg.questions?.map((q) => q.status), ['answered', 'answered', 'interrupted', 'cancelled']);
