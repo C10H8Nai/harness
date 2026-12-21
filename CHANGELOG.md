@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The README also comes in Simplified Chinese, and the Russian one now describes this fork.
+
 ## 1.0.0 (2026-12-21)
 
 The first release of this fork, built on the original Harness at `main@2f806b9` (0.1.0 and the changes listed under it as unreleased). See [What this fork adds](README.md#what-this-fork-adds) for the whole picture; the main points:

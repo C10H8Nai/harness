@@ -1,6 +1,6 @@
 # Harness — AI Team (Nai's fork)
 
-English · [繁體中文](README.zh-TW.md) · [Русский (original)](README.ru.md)
+English · [繁體中文](README.zh-TW.md) · [简体中文](README.zh-CN.md) · [Русский](README.ru.md)
 
 A VS Code extension: a team chat where Claude Code, Codex, Antigravity (Gemini) and members you add work on your project as one team, and you lead it. Away from the computer, you follow and steer the team from Telegram.
 
@@ -62,7 +62,7 @@ This is a fork of [Harness](https://github.com/DimitriyKuschel/harness) by Dimit
 
 ## Installation
 
-This fork is not on the VS Code Marketplace or Open VSX. Build the VSIX from source with Node.js 20 or later:
+This fork is not on the VS Code Marketplace or Open VSX. Build the VSIX from source with Node.js 20.18.1 or later:
 
 ```bash
 npm install

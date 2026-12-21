@@ -1,0 +1,150 @@
+# Harness — AI Team（Nai 的 fork）
+
+[English](README.md) · [繁體中文](README.zh-TW.md) · 简体中文 · [Русский](README.ru.md)
+
+VS Code 扩展：让 Claude Code、Codex、Antigravity（Gemini）和你添加的成员在同一个对话里分工，一起处理你的项目，由你带队。不在电脑前时，可以在 Telegram 查看进度、下达指令。
+
+它**通过官方 CLI、用你自己的订阅**工作：扩展以子进程运行 `claude -p`、`codex app-server`、`agy -p`／`agy acp` 和 `opencode`。不提取 token，也不需要 API key。
+
+这是 Dimitriy Kuschel 的 [Harness](https://github.com/DimitriyKuschel/harness) 的 fork，基于它的 `main@2f806b9`，为了在 Windows 上以繁体中文界面日常使用而开发，从 1.0.0 起独立编号。新增内容见[这个 fork 增加了什么](#这个-fork-增加了什么)和 [CHANGELOG](CHANGELOG.md)。
+
+界面没有简体中文：VS Code 为简体中文时显示英文，可以在 `harness.language` 改成繁体中文（`zh-tw`）。下文的按钮和命令名称以英文界面为准。
+
+## 功能
+
+- **路由。** 没有 @ 成员、本标签页也没有指定负责人时，由便宜的模型（低思考强度的 Haiku／Luna／Hydrogen）评估任务：复杂度（`trivial → critical`）、领域（代码、前端、设计、营销…），以及是否需要整个团队。负责人由规则选出，而不是由评估模型决定：依据该领域的成员顺序（`harness.routing.affinity`）和已用掉的额度。额度每用掉 60% 就抵消一级偏好，工作会分散到你的所有订阅上。额度快用完的成员不会被选中。
+- **团队。** 在 Team 模式下（或 Auto 模式判断任务较大、或你要求分工时），组长制定 2～6 项任务并按专长分配。不同成员的任务并行，同一成员的任务依次执行；存在依赖关系时，先完成前置任务。最后组长对照完成标准检查并给出结论：目标已达成、需要再来一轮，或需要你决定。任务卡片会显示计划进度。
+- **Autopilot**（模式旁的开关，默认开启）。组长判断需要再来一轮时会直接制定下一轮，团队不等你，继续做到目标达成。组长需要你决定、达到轮数上限（`harness.team.maxIterations`，默认 5）、一轮中没有任务成功、所有成员额度都快用完，或你发送新消息时会停下。
+- **@ 成员。** `@claude`、`@codex`、`@gemini` 和你给成员起的名字可以直接叫人；同时 @ 多位时并行回复。`@all` 开始头脑风暴（Brainstorm）。成员可以 @ 同事交接（`harness.team.maxHandoffs`）；写在行内代码、代码块、引用、路径或网址里的名字不算。
+- **头脑风暴。** 每位成员各自回答，主持人再整理共识、分歧、建议和要问你的问题。“Another round”会让大家评论同事的回答，再给出新的总结。
+- **交叉审查。** “Review”把回答交给一位成员做只读检查，可以指定审查者（作者本人也可以），或交给 Harness 选择作者以外的人。“Fix”把意见交回作者。
+- **Stronger。** 用同一位成员升一级重做：更强的模型、更多思考。
+- **共享上下文。** 每位成员保留自己的 CLI session，每轮开始前只收到还没看过的消息，顺序与界面一致。
+- **订阅额度。** 顶部的成员胶囊显示 5 小时和每周额度**还剩**多少，面板里有重置时间。数据直接来自 CLI，不调用模型；OpenCode 成员没有额度数据。运行因额度用完而失败时，该成员会被标记为无额度，直到消息里的重置时间，工作改由还有额度的同事接手。你手动指定担任某个角色的成员不会被替换，Harness 会请你重新选择。
+- **模型。** 点击成员可以固定模型和思考强度，或保持“Auto”（按任务复杂度取 `harness.models` 的设置）。列表由 CLI 提供。
+- **Telegram。** 用手机查看进度、下达指令，见下文。
+- **用量档位：** Eco／Balanced／Max，让模型等级降一级或升一级。
+- **权限：** Read only（只读）／Edits（可编辑）／Full access（完全访问），见下表。
+- **语言。** 英文、俄文、繁体中文：界面和给成员的指令都跟随 `harness.language`。
+
+## 这个 fork 增加了什么
+
+**标签页与历史**
+
+- 每个编辑器标签页都是独立的对话，各有自己的成员、模式、权限、队列和工作。重新加载后，标签页连同对话和草稿都会恢复。标签页可以重命名、移到新窗口、重新打开；关闭标签页会停止它发起的工作。
+- 在 Windows 和 Linux 上，用同一份 VS Code 用户数据打开同一个本地项目的各个窗口共享历史，可以全文搜索并跳到匹配的段落，也能重命名、置顶、归档或删除对话。
+- VS Code 在一轮中途关闭时，已输出的内容会保留并标为已中断，下一条消息会接着原来的 CLI session。
+
+**成员**
+
+- 为每位成员设置头像、名字（也可以用来 @）、别名和代表色，也可以设置自己的名字和称谓。
+- 用 **Harness: Add a member** 添加 OpenCode 成员，本地模型也可以。另附 15 款 CLI 的桥接说明。
+- 每个标签页可以选择本页成员，以及谁接没有 @ 的消息、谁当组长、谁主持头脑风暴。
+- 成员面板显示上下文用量、模型和额度。`@claude /`、`@codex /` 会列出该 CLI 在这个文件夹可用的命令和 skill。
+
+**团队工作时**
+
+- 成员忙碌时发送的消息，可以进入队列，或插入（steer）他正在进行的这一轮（Claude、Codex，以及完全访问的 Gemini）。发送前就能看到会发给谁。
+- 可以只停止一位或全部停止，还没被读取的消息可以撤回。Claude 的后台任务在“Stop this turn only”之后继续运行，结果回报在同一个回复框里。
+- 命令会显示用哪个执行器、运行了什么；Claude 的工具会显示进度。
+- 成员可以用提问卡片问你，你在对话里回答：Claude、Codex、OpenCode、完全访问的 Gemini，本地模型用纯文本。Claude、Codex 和 OpenCode 成员（用纯文本的本地模型除外）也能在同一页互相提问。
+- 回复结束后，成员可能会建议你的下一句，按 Tab 填入。
+
+**文件与媒体**
+
+- 文件和图片可以拖拽或粘贴到消息里。回复里的文件链接可以点开（包括中文文件名和行号范围），也能用右键复制。
+- 回复提到的图片、GPT 和 Gemini 画的图都会直接显示在对话里，用缩略图上的回形针可以交给其他成员。
+- 消息提到的音频和视频可以在对话里播放。VS Code 能直接播放的格式直接播放，其余交给 `ffmpeg`（`harness.media.ffmpeg`）转码，能用显卡时用显卡。每个文件各自记住音量，没调过的从 `harness.media.defaultVolume` 开始。
+
+**底层**
+
+- Codex 改为通过共享的 `codex app-server` 运行，完全访问的 Gemini 通过 `agy acp` 运行，两者都能在当前这一轮插入消息。
+- 修补了原版只读模式仍能写入的漏洞，例如 Claude 通过 `git` 写文件。
+- 在 Windows 上无需额外设置就能找到并运行各家 CLI。Harness 为提问卡片和媒体开启的本地服务不会选到浏览器拒绝的端口，CLI 结束后也不会因为它留下的程序而一直等待。
+
+## 安装
+
+这个 fork 没有上架 VS Code Marketplace 或 Open VSX，请用 Node.js 20.18.1 及以上版本从源码打包：
+
+```bash
+npm install
+npm run package          # → harness.vsix
+code --install-extension harness.vsix
+```
+
+它沿用原版的扩展 ID，安装后会替换原版 Harness，设置和对话都会保留。
+
+`claude`、`codex`、`agy`（Antigravity CLI）装哪几个都可以，装了要先登录；OpenCode 需要时再装。没有哪一个是必装的，团队由能找到的成员组成。扩展会在 `PATH` 和 `~/.local/bin` 查找它们，也可以在 `harness.agents.*.path` 指定路径。
+
+开发：`npm run watch` 后按 F5（Extension Development Host）。`npm run typecheck` 和 `npm test` 运行检查。
+
+## Telegram
+
+团队的工作会同步到你的 Telegram，也可以从那里派发任务、下达命令，和在对话里一样。
+
+1. 用 [@BotFather](https://t.me/BotFather)（`/newbot`）创建 bot，复制它的 token。
+2. 在 VS Code 运行 **Harness: Connect Telegram**（或点击对话标题栏的手机图标），粘贴 token。token 保存在 VS Code 的 secret storage 中。
+3. 点击“Open Telegram”，在 bot 里点 Start。链接带有 10 分钟内有效的一次性代码，bot 只绑定你的私聊，不回应其他人。
+
+在 Telegram 里可以 @ 成员派发任务、回复某位成员的消息继续和他对话、使用回答下方的按钮（Retry／Hand over、Review、Fix、Another iteration、Another round、Stronger），以及 `/status`、`/stop`、`/new`、`/chats`、`/mode`、`/profile`、`/access`、`/autopilot`、`/model`。
+
+bot 只在 VS Code 打开时工作：扩展以 long polling 从 Telegram 获取消息，不需要公网地址。打开多个窗口时由其中一个负责（`/status` 能看到是哪个），要切换就运行 **Harness: Connect Telegram** → “Serve Telegram from this window”。受限模式下 bot 只显示对话，不运行成员。
+
+## 权限
+
+| | Claude Code | Codex | Antigravity | OpenCode |
+|---|---|---|---|---|
+| Read only | `dontAsk` 加读取工具；shell 只运行 Claude Code 认定为只读的命令 | `read-only` 沙箱，approval `never` | `agy -p` 加上禁止写入、shell 和 MCP 的规则 | `readonly` 对应的 agent；只能读取和搜索，不能读 `.env` |
+| Edits | `--permission-mode auto` | `workspace-write` 加网络 | `agy -p --dangerously-skip-permissions --sandbox` | `auto` 对应的 agent；可以在项目和成员自己的配置文件夹读取、搜索、编辑，但改不了它的 OpenCode 设置 |
+| Full access | `bypassPermissions` | `danger-full-access` | `agy acp --dangerously-skip-permissions` | `full` 对应的 agent；编辑工具改不了它的 OpenCode 设置 |
+
+**Edits 不是每位成员都有沙箱。** 2026 年 12 月在 Windows 上让每位成员在项目旁边写文件：Codex 拒绝（它还能写系统临时文件夹）；Claude 和 Antigravity 都写了。Claude 会视情况判断，并考虑你交代了什么；Antigravity 的 `--sandbox` 拦不住它的文件工具和 shell。
+
+审查和组长制定计划一律只读。每一轮结束时组长的检查用所选权限运行，开启 Autopilot 时可能会在同一次运行中制定下一轮计划。头脑风暴、讨论轮次和主持人总结按 `harness.brainstorm.autonomy`，默认只读。计划中的任务用所选权限运行。
+
+VS Code 受限模式下可以打开对话，但在文件夹被信任之前不会运行成员。
+
+## 设置
+
+- `harness.language`：界面和成员指令的语言：`auto`（跟随 VS Code）、`en`、`ru` 或 `zh-tw`。
+- `harness.agents.*`：开关 Claude、Codex、Gemini，指定路径，让 Claude 连接 Chrome。
+- `harness.extraAgents`：你添加的成员，例如 OpenCode；**Harness: Add a member** 会替你填好。
+- `harness.models`：每位成员在各复杂度下使用的模型和思考强度。
+- `harness.strengths`：每位成员擅长什么，评估和组长分配时会参考。
+- `harness.routing.classifier`：`llm`（更准，每条消息多一次便宜的调用）或 `heuristic`（不调用）。
+- `harness.routing.affinity`：各领域的成员偏好顺序。
+- `harness.team.maxIterations`：Autopilot 不等你最多运行几轮。
+- `harness.team.maxHandoffs`：成员连续互相交接几次后停下等你。
+- `harness.brainstorm.autonomy`：头脑风暴、讨论轮次和总结的权限。
+- `harness.sendMode`：团队忙碌时 Enter 的作用：`queue`（默认，进入队列）或 `steer`（插入当前这一轮）。发送按钮旁的菜单可以切换。
+- `harness.media.ffmpeg`：`ffmpeg` 的路径（`ffprobe` 放在同一位置），用于播放 VS Code 自己播放不了的音频和视频；留空则使用 `PATH` 中的。
+- `harness.media.defaultVolume`：音频或视频在你调整该文件之前的音量，以百分比表示（默认 50）。
+- `harness.telegram.enabled`：把对话同步到已连接的 Telegram bot，并接受从那里来的任务。
+- `harness.telegram.apiUrl`：Bot API 服务器（只能写在用户设置中，因为 token 会发送到那里）。只有自建 Bot API 服务器或可信的代理才需要修改。
+
+## 已知限制
+
+- Claude 的剩余额度是从 `/usage` 的文本读取的（该命令没有结构化输出）。文本格式变化时，仍会使用流中的 `rate_limit_event`。
+- 界面没有逐项确认操作，权限需要事先选好。
+- 团队的并行任务和各标签页共用同一个工作目录。组长会把计划任务拆成不重叠的范围（文件夹），但没有严格隔离。
+
+## 结构
+
+```
+src/core/          不依赖 VS Code
+  agents/          各 CLI 的适配层 → 统一的事件流
+  acp/             Agent Client Protocol 的连接、轮次与权限
+  prompts/         成员指令（en、ru、zh-TW）
+  router.ts        评估任务、选择成员／模型／思考强度、额度统计
+  orchestrator.ts  对话、上下文、头脑风暴、团队、审查、修正
+src/i18n/          界面文本（en、ru、zh-TW），扩展主机与面板共用
+src/host/          扩展控制器、对话存储、面板
+  telegram/        bot：Bot API、对话同步与命令、绑定
+src/webview/       React 对话界面
+src/test/          单元测试（npm test）与针对真实 CLI 的手动冒烟脚本
+docs/cli-bridges/  其他 CLI 的桥接说明
+```
+
+## 许可与致谢
+
+MIT。Harness 由 [Dimitriy Kuschel](https://github.com/DimitriyKuschel/harness) 创建，原有的版权声明保留在 [LICENSE](LICENSE)。这个 fork 的修改由 [C10H8Nai](https://github.com/C10H8Nai) 完成，以相同许可发布。
