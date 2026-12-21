@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import * as vscode from 'vscode';
 import { imagePreview, onAgentsHost, pickedImage, previewPath, promptPath, saveAttachment } from '../core/attach';
-import { MediaPlayback, ownVolume, rememberVolume, volumeKey, type Volume, type Volumes } from '../core/media';
+import { MediaPlayback, rememberVolume, startVolume, volumeKey, type Volume, type Volumes } from '../core/media';
 import { CONVERTED_IMAGE, fileLink, IMAGE_FILE, isMedia } from '../core/paths';
 import { findCliFiles, isWorkspaceFile, localLocations, listCliEntries, probeCli } from '../core/cliDetectors';
 import { ClaudeAdapter } from '../core/agents/claude';
@@ -459,7 +459,7 @@ export class Controller implements vscode.Disposable {
         this.media.close(webview);
       }
       if (m.type === 'closeMedia') return this.media.close(webview, m.id);
-      if (m.type === 'mediaVolume') return this.saveVolume(webview, m.path, m.volume, m.slid);
+      if (m.type === 'mediaVolume') return this.saveVolume(webview, m.path, m.volume);
       if (m.type === 'syncState') {
         const channel = this.channel(webview);
         if (!channel.matches(m.revision)) {
@@ -1138,7 +1138,7 @@ export class Controller implements vscode.Disposable {
       const look = file ? await this.media.look(file) : 'missing';
       const saved = this.context.globalState.get<Volumes>(VOLUMES);
       const key = file && volumeKey(file);
-      const volume = key ? { key, own: ownVolume(saved, key), level: saved?.level ?? 1 } : undefined;
+      const volume = key ? { key, ...startVolume(saved, key, vscode.workspace.getConfiguration('harness').get('media.defaultVolume')) } : undefined;
       await webview.postMessage({ type: 'mediaLook', path: m.path, look, volume } satisfies ToWebview);
       return;
     }
@@ -1147,12 +1147,12 @@ export class Controller implements vscode.Disposable {
   }
 
   /** Kept with VS Code rather than in the panel, so that every chat and window plays a file as loud as last time. */
-  private saveVolume(from: vscode.Webview, path: string, volume: Volume, slid: boolean): void {
+  private saveVolume(from: vscode.Webview, path: string, volume: Volume): void {
     const file = vscode.workspace.isTrusted ? previewPath(path, this.cwd()) : undefined;
     if (!file || !(volume.level >= 0 && volume.level <= 1)) return;
     const key = volumeKey(file);
     const own = { level: volume.level, muted: !!volume.muted };
-    void this.context.globalState.update(VOLUMES, rememberVolume(this.context.globalState.get<Volumes>(VOLUMES), key, own, !!slid));
+    void this.context.globalState.update(VOLUMES, rememberVolume(this.context.globalState.get<Volumes>(VOLUMES), key, own));
     // The view that made the change has it already: an echo would pull a slider being dragged back a step.
     for (const { webview } of this.sessions) {
       if (webview && webview !== from) void webview.postMessage({ type: 'mediaVolumes', key, volume: own } satisfies ToWebview);

@@ -445,6 +445,13 @@
           "default": "",
           "markdownDescription": "%config.media.ffmpeg%"
         },
+        "harness.media.defaultVolume": {
+          "type": "integer",
+          "default": 50,
+          "minimum": 0,
+          "maximum": 100,
+          "markdownDescription": "%config.media.defaultVolume%"
+        },
         "harness.telegram.enabled": {
           "type": "boolean",
           "default": true,

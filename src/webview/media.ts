@@ -31,7 +31,7 @@ window.addEventListener('message', ({ data }: MessageEvent<ToWebview>) => {
     if (data.volume) {
       const { key, own, level } = data.volume;
       const { keys, files } = volumes.get();
-      // A file never set takes the level last chosen once, when it shows up: setting another file later leaves it be.
+      // A file never set takes the default when it shows up: a new default is for the players after it.
       const next = own ? new Map(files).set(key, own) : files.has(key) ? files : new Map(files).set(key, { level, muted: false });
       volumes.set({ keys: new Map(keys).set(data.path, key), files: next });
     }
@@ -81,12 +81,11 @@ export function useVolume(path: string): Volume {
   return (key && files.get(key)) || LOUD;
 }
 
-/** `slid`: moved with the slider, so files showing up later start there. */
-export function setVolume(path: string, next: Volume, slid: boolean): void {
+export function setVolume(path: string, next: Volume): void {
   const { keys, files } = volumes.get();
   const key = keys.get(path);
   if (key) volumes.set({ keys, files: new Map(files).set(key, next) });
-  post({ type: 'mediaVolume', path, volume: next, slid });
+  post({ type: 'mediaVolume', path, volume: next });
 }
 
 // One player at a time: starting another releases the one before, in this chat or any other.

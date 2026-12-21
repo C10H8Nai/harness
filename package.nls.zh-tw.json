@@ -54,6 +54,7 @@
   "config.sendMode.queue": "排進序列：排到該對話的隊尾（預設）。",
   "config.sendMode.steer": "引導對話：忙碌的成員不排隊就讀，空閒的成員立刻唯讀回答。",
   "config.media.ffmpeg": "`ffmpeg` 的完整路徑，用來播放 VS Code 自己放不了的影音（多數 MP4 的聲音、WebM、MKV 等）。`ffprobe` 要放在同一個資料夾。留空時從 `PATH` 尋找。",
+  "config.media.defaultVolume": "沒調過音量的檔案，播放器從這個音量開始（百分比）。調過的檔案保留自己的音量；改了之後，只影響之後才出現的播放器。",
   "config.telegram.enabled": "連接 bot 之後（**Harness: 連接 Telegram**），把團隊對話同步到 Telegram，並從那裡接收任務。只服務你用一次性代碼連結的那個聊天；bot 只在 VS Code 開著時運作。",
   "config.telegram.apiUrl": "Telegram Bot API 伺服器。只有在使用自架的 Bot API 伺服器或你信任的 proxy 時才更改：bot token 會送到那裡。",
   "config.routing.classifier": "路由器如何評估任務的難度與領域。",
