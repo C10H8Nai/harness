@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { ATTACH_DIR, imagePreview, onAgentsHost, pickedImage, previewPath, promptPath, saveAttachment } from '../core/attach';
-import { MediaPlayback, playback, type MediaLook, type MediaSource, type Probe } from '../core/media';
+import { MediaPlayback, playback, ownVolume, rememberVolume, volumeKey, type MediaLook, type MediaSource, type Probe } from '../core/media';
 import { fileLink, splitAttachments } from '../core/paths';
 import { pinMedia, replyImages } from '../webview/replyImages';
 import type { ChatMessage } from '../core/types';
@@ -192,6 +192,22 @@ test('media: an address serves one version of one file, in ranges, until its pla
   } finally {
     media.dispose();
   }
+});
+
+test('media: each file keeps its own volume, a file never set starts at the level last slid to, and only so many are kept', () => {
+  let { saved } = rememberVolume(undefined, 'a', { level: 0.3, muted: false });
+  ({ saved } = rememberVolume(saved, 'a', { level: 0.3, muted: true }));
+  ({ saved } = rememberVolume(saved, 'b', { level: 0.8, muted: false }));
+  assert.deepEqual([ownVolume(saved, 'a'), ownVolume(saved, 'b'), ownVolume(saved, 'c'), saved.level], [
+    { level: 0.3, muted: true }, { level: 0.8, muted: false }, undefined, 0.8]);
+  // Unmuting a, or muting c that was never set, leaves where c starts.
+  ({ saved } = rememberVolume(saved, 'a', { level: 0.3, muted: false }));
+  ({ saved } = rememberVolume(saved, 'c', { level: 0.8, muted: true }));
+  assert.deepEqual([saved.files.map(([file]) => file), saved.level], [['b', 'a', 'c'], 0.8]);
+  for (let i = 0; i < 197; i++) ({ saved } = rememberVolume(saved, `f${i}`, { level: 0.5, muted: false }));
+  const last = rememberVolume(saved, 'g', { level: 0.5, muted: false });
+  assert.deepEqual([saved.files.length, last.saved.files.length, last.dropped, ownVolume(last.saved, 'b')], [200, 200, ['b'], undefined]);
+  assert.equal(volumeKey('H:/x/../A.mp4', true), volumeKey('h:\\a.mp4', true));
 });
 
 test('reply images: reject outside shares before I/O and accept only the project share', () => {

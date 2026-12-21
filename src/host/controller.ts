@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { basename, extname, isAbsolute, join } from 'node:path';
 import * as vscode from 'vscode';
 import { imagePreview, onAgentsHost, pickedImage, previewPath, promptPath, saveAttachment } from '../core/attach';
-import { MediaPlayback } from '../core/media';
+import { MediaPlayback, ownVolume, rememberVolume, volumeKey, type Volume, type Volumes } from '../core/media';
 import { CONVERTED_IMAGE, fileLink, IMAGE_FILE, isMedia } from '../core/paths';
 import { findCliFiles, isWorkspaceFile, localLocations, listCliEntries, probeCli } from '../core/cliDetectors';
 import { ClaudeAdapter } from '../core/agents/claude';
@@ -92,6 +92,8 @@ const PANEL_TITLE = 'AI Team';
 const TAB_NAME_CHARS = 24;
 /** How many closed team tabs "Reopen Closed Tab" remembers. */
 const MAX_CLOSED_TABS = 20;
+
+const VOLUMES = 'harness.media.volumes';
 
 export class Controller implements vscode.Disposable {
   private readonly adapters: Record<AgentId, AgentAdapter>;
@@ -457,6 +459,7 @@ export class Controller implements vscode.Disposable {
         this.media.close(webview);
       }
       if (m.type === 'closeMedia') return this.media.close(webview, m.id);
+      if (m.type === 'mediaVolume') return this.saveVolume(webview, m.path, m.volume);
       if (m.type === 'syncState') {
         const channel = this.channel(webview);
         if (!channel.matches(m.revision)) {
@@ -1132,11 +1135,29 @@ export class Controller implements vscode.Disposable {
       for (const { webview: other } of this.sessions) if (other !== webview) void other?.postMessage({ type: 'stopMedia' } satisfies ToWebview);
     }
     if (m.type === 'lookMedia') {
-      await webview.postMessage({ type: 'mediaLook', path: m.path, look: file ? await this.media.look(file) : 'missing' } satisfies ToWebview);
+      const look = file ? await this.media.look(file) : 'missing';
+      const saved = this.context.globalState.get<Volumes>(VOLUMES);
+      const key = file && volumeKey(file);
+      const volume = key ? { key, own: ownVolume(saved, key), level: saved?.level ?? 1 } : undefined;
+      await webview.postMessage({ type: 'mediaLook', path: m.path, look, volume } satisfies ToWebview);
       return;
     }
     const source = file ? await this.media.open(webview, m.id, file, m.request) : 'missing';
     if (source) await webview.postMessage({ type: 'mediaSource', id: m.id, source } satisfies ToWebview);
+  }
+
+  /** Kept with VS Code rather than in the panel, so that every chat and window plays a file as loud as last time. */
+  private saveVolume(from: vscode.Webview, path: string, volume: Volume): void {
+    const file = vscode.workspace.isTrusted ? previewPath(path, this.cwd()) : undefined;
+    if (!file || !(volume.level >= 0 && volume.level <= 1)) return;
+    const key = volumeKey(file);
+    const own = { level: volume.level, muted: !!volume.muted };
+    const { saved, dropped } = rememberVolume(this.context.globalState.get<Volumes>(VOLUMES), key, own);
+    void this.context.globalState.update(VOLUMES, saved);
+    // The view that made the change has it already: an echo would pull a slider being dragged back a step.
+    for (const { webview } of this.sessions) {
+      void webview?.postMessage({ type: 'mediaVolumes', set: webview === from ? undefined : [key, own], level: saved.level, dropped } satisfies ToWebview);
+    }
   }
 
   /** A member's commands for the workspace folder, read from its CLI each time: skills come and go. */
