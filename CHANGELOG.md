@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Claude's subagents on the member card.** When Claude starts subagents, a button on its card counts those running; open it to see each one's task, steps, text and final report, nested ones under the one that started them. The latest batch stays after a reload and until Claude starts another; stopping only the turn leaves background subagents running.
 - The README opens with a short scene of the team talking and a screenshot of the panel, and also comes in Simplified Chinese; the Russian one now describes this fork.
 
 ## 1.0.0 (2026-12-21)

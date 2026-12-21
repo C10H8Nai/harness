@@ -471,6 +471,9 @@ class StreamState {
   /** Background tasks seen, and those still running. Other tasks (a foreground sub-agent) aren't followed. */
   private backgroundSeen = new Set<string>();
   private backgroundLive = new Set<string>();
+  /** Sub-agents seen (P01S30), by task id, and the task each Agent tool call started. */
+  private subagentSeen = new Set<string>();
+  private subagentByTool = new Map<string, string>();
 
   constructor(
     private readonly cwd: string,
@@ -482,8 +485,8 @@ class StreamState {
 
   handle(ev: any): void {
     if (!ev || typeof ev !== 'object') return;
-    // Events from sub-agents (Task tool) carry a parent id; keep the top-level story only.
-    if (ev.parent_tool_use_id) return;
+    // Events from sub-agents (Agent tool) carry a parent id: they tell the sub-agent's story, not the reply's (P01S30).
+    if (ev.parent_tool_use_id) return this.handleSubagent(ev);
 
     switch (ev.type) {
       case 'system':
@@ -582,6 +585,7 @@ class StreamState {
   /** The CLI's task events (P01S14): started, updated, ended (notification), and the list still running. */
   private handleTask(ev: any): void {
     const id = typeof ev.task_id === 'string' ? ev.task_id : undefined;
+    if (id) this.subagentTask(id, ev);
     switch (ev.subtype) {
       case 'task_started':
         if (id && ev.is_backgrounded === true) {
@@ -601,6 +605,75 @@ class StreamState {
           }
         }
         break;
+    }
+  }
+
+  /** What a task event says about a sub-agent (P01S30). Other tasks (a command in the background) aren't sub-agents. */
+  private subagentTask(id: string, ev: any): void {
+    if (ev.subtype === 'task_started' && ev.task_type === 'local_agent') {
+      this.subagentSeen.add(id);
+      if (typeof ev.tool_use_id === 'string') this.subagentByTool.set(ev.tool_use_id, id);
+      return this.emit({
+        kind: 'subagent',
+        id,
+        update: {
+          type: 'start',
+          ...(typeof ev.tool_use_id === 'string' && { toolId: ev.tool_use_id }),
+          ...(typeof ev.parent_task_id === 'string' && ev.parent_task_id && { parent: ev.parent_task_id }),
+          ...(typeof ev.subagent_type === 'string' && ev.subagent_type && { agentType: ev.subagent_type }),
+          ...(typeof ev.description === 'string' && ev.description && { description: ev.description }),
+          ...(typeof ev.prompt === 'string' && ev.prompt && { prompt: ev.prompt }),
+          background: ev.is_backgrounded === true,
+          ...(epoch(ev.start_time) && { startedAt: epoch(ev.start_time) }),
+        },
+      });
+    }
+    if (!this.subagentSeen.has(id)) return;
+    const usage = { ...(count(ev.usage?.tool_uses) !== undefined && { tools: count(ev.usage.tool_uses) }), ...(count(ev.usage?.total_tokens) !== undefined && { tokens: count(ev.usage.total_tokens) }) };
+    if (ev.subtype === 'task_progress') {
+      this.emit({ kind: 'subagent', id, update: { type: 'progress', ...(typeof ev.description === 'string' && ev.description && { activity: ev.description }), ...usage } });
+    } else if (ev.subtype === 'task_updated' || ev.subtype === 'task_notification') {
+      const raw = ev.subtype === 'task_updated' ? ev.patch?.status : ev.status;
+      const status = typeof raw === 'string' && Object.hasOwn(TASK_STATUS, raw) ? TASK_STATUS[raw] : undefined;
+      if (!status || status === 'running') return;
+      // The report comes with the notification; the update before it only says how the task ended. A sub-agent that
+      // handed its report back with a tool (as under Harness, whose sessions take messages) leaves the summary a pointer
+      // to that call: the report is the handback's text.
+      const ids = Array.isArray(ev.report_message_uuids) ? ev.report_message_uuids.filter((x: unknown) => typeof x === 'string') : [];
+      const handback = typeof ev.handback_report?.text === 'string' && ev.handback_report.text ? ev.handback_report : undefined;
+      const report = handback?.text ?? (typeof ev.summary === 'string' && ev.summary ? ev.summary : undefined);
+      this.emit({
+        kind: 'subagent',
+        id,
+        update: {
+          type: 'end',
+          status,
+          ...(report && { report }),
+          ...(ids.length && { reportIds: ids }),
+          ...(typeof handback?.toolUseId === 'string' && { reportTool: handback.toolUseId }),
+          ...usage,
+        },
+      });
+    }
+  }
+
+  /** A sub-agent's own text, tool calls and tool results (P01S30). Its thinking comes as a signature only. */
+  private handleSubagent(ev: any): void {
+    const id = typeof ev.agent_id === 'string' && ev.agent_id ? ev.agent_id : this.subagentByTool.get(ev.parent_tool_use_id);
+    const content = ev.message?.content;
+    if (!id || !Array.isArray(content) || (ev.type !== 'assistant' && ev.type !== 'user')) return;
+    this.subagentSeen.add(id);
+    for (const block of content) {
+      if (ev.type === 'assistant' && block?.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+        this.emit({ kind: 'subagent', id, update: { type: 'text', text: block.text, ...(typeof ev.uuid === 'string' && { uuid: ev.uuid }) } });
+      } else if (ev.type === 'assistant' && block?.type === 'tool_use' && block.name === 'SubagentHandback' && typeof block.input?.message === 'string') {
+        // Handing the report back is no step of the work: the report shows on its own.
+        this.emit({ kind: 'subagent', id, update: { type: 'report', text: block.input.message } });
+      } else if (ev.type === 'assistant' && block?.type === 'tool_use' && typeof block.id === 'string') {
+        this.emit({ kind: 'subagent', id, update: { type: 'tool', toolId: block.id, ...toolLabel(String(block.name ?? ''), block.input, this.cwd) } });
+      } else if (ev.type === 'user' && block?.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+        this.emit({ kind: 'subagent', id, update: { type: 'tool_done', toolId: block.tool_use_id, ok: !block.is_error } });
+      }
     }
   }
 
@@ -692,6 +765,11 @@ const TASK_STATUS: Record<string, BackgroundTask['status']> = {
   killed: 'stopped',
   stopped: 'stopped',
 };
+
+/** A count the CLI gave, if it is one. */
+function count(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
+}
 
 /** A time the CLI gave, in milliseconds since the epoch (seconds are scaled up). */
 function epoch(v: unknown): number | undefined {

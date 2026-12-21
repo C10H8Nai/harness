@@ -736,6 +736,22 @@ export const en = {
     copyNote: 'This text is complete on its own: the files it mentions ship inside the Harness extension and may not be readable from where you are.',
     missing: (what: string) => `The guide isn't in this installation: ${what}`,
   },
+  /** The member card's sub-agents (P01S30). */
+  subagents: {
+    title: 'Subagents',
+    running: (n: number) => `${n} subagent${n === 1 ? '' : 's'} running`,
+    last: (n: number) => `Last subagents: ${n}`,
+    background: 'background',
+    tools: (n: number) => `${n} tool call${n === 1 ? '' : 's'}`,
+    tokens: (n: string) => `${n} tokens`,
+    prompt: 'Task',
+    report: 'Report',
+    waiting: 'No steps yet.',
+    noSteps: 'The CLI does not send the steps of a nested subagent.',
+    stepsCut: (n: number) => `${n} earlier step${n === 1 ? '' : 's'} left out`,
+    textCut: (n: number) => `${n} earlier character${n === 1 ? '' : 's'} of text left out`,
+    promptCut: (n: number) => `… ${n} more character${n === 1 ? '' : 's'} left out`,
+  },
 };
 
 export type Strings = typeof en;

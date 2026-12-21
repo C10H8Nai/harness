@@ -304,6 +304,227 @@ textarea:focus-visible {
   font-size: 11px;
 }
 
+/* P01S30: the member's latest sub-agents, a button of their own at the end of the capsule. */
+.agent-card-row:has(.agent-subagents) {
+  container: capsule / inline-size;
+  display: flex;
+  align-items: center;
+}
+
+.agent-card-row:has(.agent-subagents) .agent-card-face {
+  flex: 1 1 auto;
+  gap: 4px;
+  padding-right: 1px;
+}
+
+.agent-subagents {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 2px;
+  padding: 1px 3px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--vscode-foreground);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.agent-subagents.done {
+  color: var(--muted);
+  opacity: 0.75;
+}
+
+.agent-subagents:hover,
+.agent-subagents[aria-expanded='true'] {
+  border-color: var(--border);
+  opacity: 1;
+}
+
+.agent-subagents .codicon {
+  font-size: 11px;
+}
+
+/* The stop button shows over the capsule's end: next to the sub-agent button, not on it. */
+.agent-card-row:has(.agent-subagents) .agent-stop {
+  right: 32px;
+}
+
+/* The sub-agent button takes room from the face: what can wait folds away first, the quota figure, then its dial beside a
+   background count. The capsule's tooltip still says both. */
+@container (max-width: 76px) {
+  .agent-card-row:has(.agent-subagents) .quota-ring-value {
+    display: none;
+  }
+}
+
+@container (max-width: 64px) {
+  .agent-card-row:has(.agent-subagents) .agent-card-face:has(.bg-count) .quota-ring {
+    display: none;
+  }
+}
+
+@container (max-width: 48px) {
+  .agent-card-row:has(.agent-subagents) .bg-count {
+    gap: 1px;
+  }
+
+  .agent-card-row:has(.agent-subagents) .bg-count .codicon {
+    font-size: 9px;
+  }
+}
+
+/* The narrowest capsules: the button itself gives up its padding. */
+@container capsule (max-width: 84px) {
+  .agent-subagents {
+    gap: 1px;
+    margin-right: 1px;
+    padding: 1px;
+  }
+
+  .agent-subagents .codicon {
+    font-size: 9px;
+  }
+}
+
+.subagent-panel {
+  width: min(460px, calc(100vw - 16px));
+  max-width: none;
+  max-height: 65vh;
+  padding-bottom: 6px;
+  cursor: default;
+}
+
+.subagent + .subagent {
+  border-top: 1px solid var(--border);
+}
+
+.subagent-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  width: 100%;
+  padding: 5px 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.subagent-row:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.subagent-row > .codicon {
+  flex: none;
+  margin-top: 2px;
+  font-size: 12px;
+}
+
+.subagent.completed .subagent-status {
+  color: var(--ok);
+}
+
+.subagent.failed .subagent-status {
+  color: var(--bad);
+}
+
+.subagent-head {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.subagent-title {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.subagent-type {
+  flex: none;
+  color: var(--muted);
+}
+
+.subagent-desc {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subagent-bg {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.subagent-meta {
+  color: var(--muted);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subagent-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 8px 8px 24px;
+}
+
+.subagent-label {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.subagent-prompt {
+  max-height: 8em;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
+.subagent-cut {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-style: italic;
+}
+
+.subagent-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.subagent-text,
+.subagent-report {
+  overflow-wrap: anywhere;
+}
+
+.subagent-text .markdown > :first-child,
+.subagent-report .markdown > :first-child {
+  margin-top: 0;
+}
+
+.subagent-text .markdown > :last-child,
+.subagent-report .markdown > :last-child {
+  margin-bottom: 0;
+}
+
 /* Too narrow for the quota figure and the background count both: the dial stays, the tooltip has the figure. */
 @container (max-width: 105px) {
   .agent-card-face:has(.bg-count) .quota-ring-value {

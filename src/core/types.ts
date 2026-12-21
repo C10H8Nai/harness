@@ -313,6 +313,8 @@ export type AgentEvent =
    * CLI gave the time.
    */
   | { kind: 'background'; id: string; description?: string; startedAt?: number; status?: BackgroundTask['status']; toolId?: string }
+  /** What the CLI said about a sub-agent the run started (P01S30): one update at a time, by the CLI's task id. */
+  | { kind: 'subagent'; id: string; update: SubagentUpdate }
   /** The agent's turn ended (`ended`), or a new one began in the same process, e.g. woken by a background task (P01S14). */
   | { kind: 'turn'; ended: boolean }
   | { kind: 'usage'; usage: Usage }
@@ -422,6 +424,55 @@ export interface BackgroundTask {
   status: 'running' | 'completed' | 'failed' | 'stopped' | 'unknown';
   /** The tool call that started it. */
   toolId?: string;
+}
+/** One thing the CLI said about a sub-agent (P01S30). Fields it didn't give are left out. */
+export type SubagentUpdate =
+  | { type: 'start'; toolId?: string; parent?: string; agentType?: string; description?: string; prompt?: string; background?: boolean; startedAt?: number }
+  | { type: 'progress'; activity?: string; tools?: number; tokens?: number }
+  | { type: 'text'; text: string; uuid?: string }
+  /** The report the sub-agent handed back with a tool, before the notice that it ended repeats it. */
+  | { type: 'report'; text: string }
+  | { type: 'tool'; toolId: string; name: string; detail?: string }
+  | { type: 'tool_done'; toolId: string; ok: boolean }
+  /**
+   * `reportIds`: the sub-agent's own messages the report repeats; `reportTool`: the tool call that handed it back. Neither
+   * is shown again as a step.
+   */
+  | { type: 'end'; status: BackgroundTask['status']; report?: string; reportIds?: string[]; reportTool?: string; tools?: number; tokens?: number };
+
+/** A step a sub-agent took (P01S30): a tool, by its label, or text it wrote. Tool results aren't kept. */
+export type SubagentStep =
+  | { type: 'tool'; id: string; name: string; detail?: string; status: ToolPart['status'] }
+  | { type: 'text'; text: string; uuid?: string };
+
+/** A sub-agent a run started (Claude's Agent tool, P01S30), as the CLI reported it. */
+export interface Subagent {
+  /** The CLI's task id. */
+  id: string;
+  /** The Agent tool call that started it. */
+  toolId?: string;
+  /** The sub-agent that started this one, when nested. */
+  parent?: string;
+  /** Its kind, e.g. "Explore". */
+  agentType?: string;
+  description?: string;
+  /** What it was asked, cut to its start. `promptCut`: characters left out. */
+  prompt?: string;
+  promptCut?: number;
+  background?: boolean;
+  status: BackgroundTask['status'];
+  startedAt: number;
+  endedAt?: number;
+  /** What it is doing now, as the CLI words it. */
+  activity?: string;
+  tools?: number;
+  tokens?: number;
+  /** Its latest steps. `stepsCut`: earlier steps left out; `textCut`: characters of earlier text left out. */
+  steps?: SubagentStep[];
+  stepsCut?: number;
+  textCut?: number;
+  /** What it handed back at the end. */
+  report?: string;
 }
 export interface TextPart {
   type: 'text';
@@ -552,6 +603,8 @@ export interface ChatMessage {
   stopNotice?: string;
   /** Tasks this run left running in the background, and how each ended (P01S14). */
   background?: BackgroundTask[];
+  /** Sub-agents this run started, and what each did (P01S30). */
+  subagents?: Subagent[];
   /**
    * The agent's turn has ended while its process goes on, waiting for background tasks to wake it with how they ended
    * (P01S14).

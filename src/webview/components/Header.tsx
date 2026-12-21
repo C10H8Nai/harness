@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
 import { exhaustedUntil } from '../../core/quota';
-import { chatName, type AgentId, type AgentLimits, type AgentView, type ChatMessage, type ContextUsage, type Effort, type LimitWindow, type Prefs, type TelegramView, type ViewState } from '../../core/types';
+import { chatName, type AgentId, type AgentLimits, type AgentView, type ChatMessage, type ContextUsage, type Effort, type LimitWindow, type Prefs, type Subagent, type TelegramView, type ViewState } from '../../core/types';
 import { formatReset, t } from '../../i18n';
-import { contextText, cx, limitLevel, limitsTooltip, liveWindow, relativeTime } from '../util';
+import { contextText, cx, latestSubagents, limitLevel, limitsTooltip, liveWindow, relativeTime } from '../util';
 import { post } from '../vscode';
 import { HistoryMenu } from './HistoryMenu';
 import { geminiCard } from '../geminiCard';
 import { EffortSlider } from './EffortSlider';
 import { AvatarFace, LooksDialog } from './Looks';
 import { CliAgentMapping, ModelList, noQuota, useMenuPlacement } from './MemberMenu';
+import { SubagentPanel } from './SubagentPanel';
 
 interface Props {
   state: ViewState;
@@ -50,8 +51,9 @@ export function Header({ state, prefs, onPrefs, onStop }: Props) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [looksOpen, setLooksOpen] = useState(false);
   const closeLooks = useCallback(() => setLooksOpen(false), []);
-  // One capsule's panel at a time: opening another closes it.
+  // One capsule's panel at a time, its menu or its sub-agents (P01S30): opening another closes it.
   const [panel, setPanel] = useState<AgentId>();
+  const [subPanel, setSubPanel] = useState<AgentId>();
   const { conversation } = state;
   const s = t();
 
@@ -91,7 +93,16 @@ export function Header({ state, prefs, onPrefs, onStop }: Props) {
               onPin={(model) => onPrefs(card ? card.chooseFamily(model) : withModel(prefs, a, model))}
               onEffort={(effort) => onPrefs(card ? card.chooseEffort(effort) : { ...prefs, efforts: { ...prefs.efforts, [a.id]: effort } })}
               open={panel === a.id}
-              onOpen={(open) => setPanel((v) => (open ? a.id : v === a.id ? undefined : v))}
+              onOpen={(open) => {
+                setPanel((v) => (open ? a.id : v === a.id ? undefined : v));
+                if (open) setSubPanel(undefined);
+              }}
+              subagents={latestSubagents(conversation.messages, a.id)}
+              subagentsOpen={subPanel === a.id}
+              onSubagents={(open) => {
+                setSubPanel((v) => (open ? a.id : v === a.id ? undefined : v));
+                if (open) setPanel(undefined);
+              }}
               onLooks={() => setLooksOpen(true)}
               onStop={onStop && runs.length ? () => onStop(runs) : undefined}
             />
@@ -148,7 +159,15 @@ interface PinProps {
   onLooks: () => void;
 }
 
-function AgentPill({ agent, pinned, effort, levels, context, open, onOpen, onPin, onEffort, onLooks, onStop }: PinProps & { open: boolean; onOpen: (open: boolean) => void; onStop?: () => void }) {
+function AgentPill({ agent, pinned, effort, levels, context, open, onOpen, onPin, onEffort, onLooks, onStop, subagents, subagentsOpen, onSubagents }: PinProps & {
+  open: boolean;
+  onOpen: (open: boolean) => void;
+  onStop?: () => void;
+  /** The member's latest batch of sub-agents in this chat (P01S30), shown from a button of its own. */
+  subagents?: Subagent[];
+  subagentsOpen: boolean;
+  onSubagents: (open: boolean) => void;
+}) {
   const off = !agent.installed || !agent.enabled;
   const a = t().agents;
   // Left out of this chat: the capsule says so, its model and quota menu still work.
@@ -156,6 +175,9 @@ function AgentPill({ agent, pinned, effort, levels, context, open, onOpen, onPin
   const status = !agent.installed ? a.notInstalled : !agent.enabled ? a.disabled : agent.busy ? a.working : left ? a.notInChat : a.ready;
   const until = exhaustedUntil(agent.limits);
   const background = agent.background ? t().message.backgroundRunning(agent.background) : '';
+  const subRunning = subagents?.filter((x) => x.status === 'running').length ?? 0;
+  const subLabel = subagents ? (subRunning ? t().subagents.running(subRunning) : t().subagents.last(subagents.length)) : '';
+  const closeSubagents = useCallback(() => onSubagents(false), [onSubagents]);
   const tooltip = [
     `${agent.label}${agent.version ? ` ${agent.version}` : ''} — ${status}`,
     background,
@@ -199,12 +221,27 @@ function AgentPill({ agent, pinned, effort, levels, context, open, onOpen, onPin
             </span>
           ) : null}
         </button>
+        {subagents && (
+          <button
+            type="button"
+            className={cx('agent-subagents', subRunning ? 'running' : 'done')}
+            title={subagentsOpen ? undefined : subLabel}
+            aria-label={subLabel}
+            aria-haspopup="dialog"
+            aria-expanded={subagentsOpen}
+            onClick={() => onSubagents(!subagentsOpen)}
+          >
+            <i className="codicon codicon-type-hierarchy-sub" />
+            {subRunning || subagents.length}
+          </button>
+        )}
         {onStop && (
           <button type="button" className="icon-button agent-stop" title={t().message.stopMember(agent.label)} aria-label={t().message.stopMember(agent.label)} onClick={onStop}>
             <i className="codicon codicon-debug-stop" />
           </button>
         )}
       </div>
+      {subagentsOpen && subagents && <SubagentPanel list={subagents} onClose={closeSubagents} />}
       {open && <AgentMenu agent={agent} pinned={pinned} effort={effort} levels={levels} context={context} until={until} onPin={onPin} onEffort={onEffort} onLooks={onLooks} onClose={() => onOpen(false)} />}
     </div>
   );
