@@ -195,18 +195,18 @@ test('media: an address serves one version of one file, in ranges, until its pla
 });
 
 test('media: each file keeps its own volume, a file never set starts at the level last slid to, and only so many are kept', () => {
-  let { saved } = rememberVolume(undefined, 'a', { level: 0.3, muted: false });
-  ({ saved } = rememberVolume(saved, 'a', { level: 0.3, muted: true }));
-  ({ saved } = rememberVolume(saved, 'b', { level: 0.8, muted: false }));
+  let saved = rememberVolume(undefined, 'a', { level: 0.3, muted: false }, true);
+  saved = rememberVolume(saved, 'a', { level: 0.3, muted: true }, false);
+  saved = rememberVolume(saved, 'b', { level: 0.8, muted: false }, true);
   assert.deepEqual([ownVolume(saved, 'a'), ownVolume(saved, 'b'), ownVolume(saved, 'c'), saved.level], [
     { level: 0.3, muted: true }, { level: 0.8, muted: false }, undefined, 0.8]);
-  // Unmuting a, or muting c that was never set, leaves where c starts.
-  ({ saved } = rememberVolume(saved, 'a', { level: 0.3, muted: false }));
-  ({ saved } = rememberVolume(saved, 'c', { level: 0.8, muted: true }));
+  // Unmuting a, or muting c that showed up at 0.6 before b was set, leaves where the next file starts.
+  saved = rememberVolume(saved, 'a', { level: 0.3, muted: false }, false);
+  saved = rememberVolume(saved, 'c', { level: 0.6, muted: true }, false);
   assert.deepEqual([saved.files.map(([file]) => file), saved.level], [['b', 'a', 'c'], 0.8]);
-  for (let i = 0; i < 197; i++) ({ saved } = rememberVolume(saved, `f${i}`, { level: 0.5, muted: false }));
-  const last = rememberVolume(saved, 'g', { level: 0.5, muted: false });
-  assert.deepEqual([saved.files.length, last.saved.files.length, last.dropped, ownVolume(last.saved, 'b')], [200, 200, ['b'], undefined]);
+  for (let i = 0; i < 197; i++) saved = rememberVolume(saved, `f${i}`, { level: 0.5, muted: false }, true);
+  const last = rememberVolume(saved, 'g', { level: 0.5, muted: false }, true);
+  assert.deepEqual([saved.files.length, last.files.length, ownVolume(saved, 'b'), ownVolume(last, 'b')], [200, 200, { level: 0.8, muted: false }, undefined]);
   assert.equal(volumeKey('H:/x/../A.mp4', true), volumeKey('h:\\a.mp4', true));
 });
 
