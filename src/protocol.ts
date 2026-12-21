@@ -1,5 +1,5 @@
 import type { LookChange, LookOwner } from './core/appearance';
-import type { MediaLook, MediaProblem, MediaRequest, MediaSource } from './core/media';
+import type { MediaLook, MediaProblem, MediaRequest, MediaSource, Volume } from './core/media';
 import type { AgentId, Autonomy, QuestionReply, ComposerDraft, NativeCommand, PreferencePick, Prefs, SendMode, TurnStop } from './core/types';
 import type { StateFrame } from './viewSync';
 
@@ -71,6 +71,8 @@ export type ToHost =
   | { type: 'openMedia'; path: string; id: number; request: MediaRequest }
   /** Takes back an `openMedia`, answered or not. */
   | { type: 'closeMedia'; id: number }
+  /** The user set how loud a file plays. */
+  | { type: 'mediaVolume'; path: string; volume: Volume }
   /** A change to an agent's name, other names or color; the picture comes from pickAvatar. */
   | { type: 'look'; agent: LookOwner; change: LookChange }
   | { type: 'pickAvatar'; agent: LookOwner }
@@ -94,7 +96,9 @@ export type ToWebview =
   | { type: 'attached'; paths: string[] }
   /** The answer to `preview`: a data URL per path, empty when there is no picture to show. */
   | { type: 'previews'; items: { path: string; data: string }[] }
-  | { type: 'mediaLook'; path: string; look: MediaLook | MediaProblem }
+  | { type: 'mediaLook'; path: string; look: MediaLook | MediaProblem; volume?: { key: string; own?: Volume; level: number } }
+  /** The kept volumes changed. `set` goes to the views that didn't make the change: that one has it already. */
+  | { type: 'mediaVolumes'; set?: [string, Volume]; level: number; dropped: string[] }
   /** Another chat started playing. */
   | { type: 'stopMedia' }
   /** The answer to `openMedia`, by its id. */

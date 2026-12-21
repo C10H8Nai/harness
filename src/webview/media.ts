@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react';
-import type { MediaLook, MediaProblem, MediaRequest, MediaSource } from '../core/media';
+import type { MediaLook, MediaProblem, MediaRequest, MediaSource, Volume } from '../core/media';
 import type { ToWebview } from '../protocol';
 import { post } from './vscode';
 
@@ -26,7 +26,26 @@ const opening = new Map<number, (source: Opened) => void>();
 let requests = 0;
 
 window.addEventListener('message', ({ data }: MessageEvent<ToWebview>) => {
-  if (data?.type === 'mediaLook') looks.set(new Map(looks.get()).set(data.path, data.look));
+  if (data?.type === 'mediaLook') {
+    // Before the look, so the player never shows up at the wrong volume.
+    if (data.volume) {
+      const { key, own, level } = data.volume;
+      const { keys, files } = volumes.get();
+      const next = new Map(files);
+      // The host may have let it go since, from another window.
+      if (own) next.set(key, own);
+      else next.delete(key);
+      volumes.set({ keys: new Map(keys).set(data.path, key), files: next, level });
+    }
+    looks.set(new Map(looks.get()).set(data.path, data.look));
+  }
+  if (data?.type === 'mediaVolumes') {
+    const { keys, files } = volumes.get();
+    const next = new Map(files);
+    if (data.set) next.set(...data.set);
+    for (const key of data.dropped) next.delete(key);
+    volumes.set({ keys, files: next, level: data.level });
+  }
   if (data?.type === 'mediaSource') {
     opening.get(data.id)?.(data.source);
     opening.delete(data.id);
@@ -56,33 +75,21 @@ export function openMedia(path: string, request: MediaRequest): { id: number; an
   return { id, answer: new Promise((resolve) => opening.set(id, resolve)) };
 }
 
-export interface Volume {
-  level: number;
-  muted: boolean;
+/** As the host keeps them: the file each path names, the files the user set, and the level the others start at. */
+const volumes = shared<{ keys: ReadonlyMap<string, string>; files: ReadonlyMap<string, Volume>; level: number }>({ keys: new Map(), files: new Map(), level: 1 });
+
+export function useVolume(path: string): Volume {
+  const { keys, files, level } = volumes.use();
+  const key = keys.get(path);
+  return (key && files.get(key)) || { level, muted: false };
 }
 
-const VOLUME = 'harness.volume';
-
-function savedVolume(): Volume {
-  try {
-    const { level, muted } = JSON.parse(localStorage.getItem(VOLUME) ?? '') as Volume;
-    if (level >= 0 && level <= 1) return { level, muted: !!muted };
-  } catch {
-    // Nothing saved.
-  }
-  return { level: 1, muted: false };
-}
-
-const volume = shared(savedVolume());
-export const useVolume = volume.use;
-
-export function setVolume(next: Volume): void {
-  volume.set(next);
-  try {
-    localStorage.setItem(VOLUME, JSON.stringify(next));
-  } catch {
-    // It still holds for this panel.
-  }
+/** The host answers with where the files never set start now, and which files it no longer keeps. */
+export function setVolume(path: string, next: Volume): void {
+  const { keys, files, level } = volumes.get();
+  const key = keys.get(path);
+  if (key) volumes.set({ keys, files: new Map(files).set(key, next), level });
+  post({ type: 'mediaVolume', path, volume: next });
 }
 
 // One player at a time: starting another releases the one before, in this chat or any other.

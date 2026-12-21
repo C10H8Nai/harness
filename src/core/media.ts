@@ -5,7 +5,7 @@ import { mkdtemp, open, readdir, rm, stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { constants, setPriority, tmpdir } from 'node:os';
-import { basename, dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join, posix, win32 } from 'node:path';
 import type { Readable } from 'node:stream';
 import { VIDEO_FILE } from './paths';
 import type { Logger } from './proc';
@@ -26,6 +26,37 @@ export interface MediaLook {
 }
 
 export type MediaProblem = 'missing' | 'ffmpeg' | 'broken';
+
+export interface Volume {
+  level: number;
+  muted: boolean;
+}
+
+/** What the user set for each file, the latest last, and the level last set: a file never set starts there. */
+export interface Volumes {
+  files: [string, Volume][];
+  level: number;
+}
+
+/** Files whose volume is kept. Each is a path and two values: a few dozen KB at most. */
+const KEPT_VOLUMES = 200;
+
+/** One name per file however it is written: on Windows case and slashes don't count. */
+export const volumeKey = (file: string, windows = process.platform === 'win32'): string => (windows ? win32.resolve(file).toLowerCase() : posix.resolve(file));
+
+/** Only for a file the user set: the others follow the level set last, even one set after they showed up. */
+export const ownVolume = (saved: Volumes | undefined, key: string): Volume | undefined => saved?.files.find(([file]) => file === key)?.[1];
+
+/** `dropped`: the files no longer kept, which a panel has to forget as well. */
+export function rememberVolume(saved: Volumes | undefined, key: string, volume: Volume): { saved: Volumes; dropped: string[] } {
+  const level = saved?.level ?? 1;
+  const before = ownVolume(saved, key)?.level ?? level;
+  const files = (saved?.files ?? []).filter(([file]) => file !== key);
+  files.push([key, volume]);
+  const over = Math.max(0, files.length - KEPT_VOLUMES);
+  // Only the slider says how loud the next file should be: muting or unmuting one leaves its level as it was.
+  return { saved: { files: files.slice(over), level: volume.level === before ? level : volume.level }, dropped: files.slice(0, over).map(([file]) => file) };
+}
 
 /** Where a player gets its data. A live one is converted while it plays and can't seek: it starts over somewhere else. */
 export interface MediaSource {
