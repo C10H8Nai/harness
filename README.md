@@ -89,7 +89,7 @@ This is a fork of [Harness](https://github.com/DimitriyKuschel/harness) by Dimit
 
 - Messages sent while a member is busy either wait in the queue or steer the turn it is running (Claude, Codex, and Gemini at full access). The recipients show before you send.
 - Stop one member or everyone; take back a message that hasn't been read. Claude's background work keeps running after "Stop this turn only" and reports back in the same reply.
-- Ask Claude to check something every 20 minutes: its own timers wake it in the same reply, which shows the next time, and you can talk to it meanwhile. They end when the window closes or reloads.
+- Ask Claude to check something every 20 minutes: its own timers wake it in the same reply, which shows the next time, and you can talk to it meanwhile. They end when the window closes or reloads. When Codex or Gemini waits for a timer of its own, the reply shows it the same way.
 - Commands show which runner they use and what they run; Claude's tools show their progress.
 - Members ask you questions on a card you answer in the chat: Claude, Codex, OpenCode, Gemini at full access, and local models in plain text. Claude, Codex and OpenCode members, except local models in plain text, may also ask each other in the same tab.
 - After a reply, the member may suggest your next message: press Tab to take it.

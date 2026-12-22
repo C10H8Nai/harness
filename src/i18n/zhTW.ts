@@ -371,6 +371,7 @@ export const zhTW: Strings = {
     turnStopped: (n) => `這一輪已停止，背景工作 ${n} 個仍在執行`,
     timer: (what) => (what ? `計時器：${what}` : '計時器'),
     timerNext: (at) => (at ? `下次約 ${at}` : '等待中'),
+    timerIn: (at, h, m) => `${at}（${[h && `${h} 小時`, m && `${m} 分鐘`].filter(Boolean).join(' ')}後）`,
     timerWaiting: (at) => (at ? `等待計時器，下次約 ${at}` : '等待計時器'),
     timerTurnStopped: (at) => (at ? `這一輪已停止，計時器繼續，下次約 ${at}` : '這一輪已停止，計時器繼續'),
     timerWoke: (at) => `${at} 計時器叫醒`,

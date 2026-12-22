@@ -246,20 +246,25 @@ export type TurnStop = { ok: true } | { ok: false; reason: string };
 export interface StopWork {
   runs: string[];
   tasks: string[];
-  /** How many of `tasks` are timers waiting to go off (P01S31): the choice names them. */
+  /** How many of `tasks` are timers waiting to go off (P01S31): the choice names them. One the turn itself waits for ends with it. */
   timers: number;
   turn: boolean;
 }
 
 export function stopWork(messages: ChatMessage[]): StopWork {
   const live = messages.filter((m) => m.status === 'streaming' || m.status === 'routing');
-  const tasks = (m: ChatMessage) => (m.background ?? []).filter((x) => x.status === 'running');
+  const tasks = (m: ChatMessage) => (m.background ?? []).filter(outlivesTurn);
   return {
     runs: live.map((m) => m.id),
     tasks: live.flatMap(tasks).map((x) => x.id),
     timers: live.flatMap(tasks).filter((x) => x.timer).length,
     turn: live.some((m) => m.status === 'streaming' && !m.turnEnded && tasks(m).length > 0),
   };
+}
+
+/** A background task still running that goes on when its turn ends: not a timer the turn itself waits for (P01S31 D8). */
+export function outlivesTurn(task: BackgroundTask): boolean {
+  return task.status === 'running' && !task.timer?.turn;
 }
 
 /** The same runs and tasks: a choice made for one applies to the other. */
@@ -461,8 +466,13 @@ export interface BackgroundTask {
 
 /** A timer the agent set with its CLI's own tools (P01S31). */
 export interface TaskTimer {
-  /** Claude's `ScheduleWakeup`, which goes off once, or a `CronCreate` job. */
+  /** One that goes off once (Claude's `ScheduleWakeup`, a sleep of Codex's), or a job on a schedule (`CronCreate`). */
   kind: 'wakeup' | 'cron';
+  /**
+   * Set by a member whose turn stays open for it (Codex, Gemini; D8), so it ends with the turn: whether the member has
+   * nothing else to do until then, or still works. Claude's end the turn and wake it for another.
+   */
+  turn?: 'waits' | 'works';
   /** When it goes off next. Missing when that can't be told, as after the first run of a job with unequal gaps. */
   dueAt?: number;
   /** A job's schedule, whether it repeats, and how long after the scheduled minute the CLI runs it, if always the same. */

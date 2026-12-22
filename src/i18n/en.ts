@@ -378,6 +378,8 @@ export const en = {
     // `at`: when, as a time of day; empty when it can't be told (P01S31).
     timer: (what: string) => (what ? `Timer: ${what}` : 'Timer'),
     timerNext: (at: string) => (at ? `next about ${at}` : 'waiting'),
+    // `h`, `m`: how far off that is, never both 0.
+    timerIn: (at: string, h: number, m: number) => `${at} (in ${[h && `${h} h`, m && `${m} min`].filter(Boolean).join(' ')})`,
     timerWaiting: (at: string) => (at ? `Waiting for a timer, next about ${at}` : 'Waiting for a timer'),
     timerTurnStopped: (at: string) => (at ? `Turn stopped; the timer goes on, next about ${at}` : 'Turn stopped; the timer goes on'),
     timerWoke: (at: string) => `${at} woken by a timer`,

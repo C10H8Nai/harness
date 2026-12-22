@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { invalid } from './questions';
-import type { AgentId, ChatMessage, MemberFailure, MemberTool, Question, QuestionCard, QuestionReply, RunInbox } from './types';
+import { type AgentId, type ChatMessage, type MemberFailure, type MemberTool, outlivesTurn, type Question, type QuestionCard, type QuestionReply, type RunInbox } from './types';
 
 type Work = { agent: AgentId; owner: ChatMessage; inbox: RunInbox };
 type Receipt = (ok: boolean) => void;
@@ -126,7 +126,7 @@ export class MemberQuestions {
     if (busy) this.direct(to, prompt, (error) => {
       if (!error || ticket.result || !this.tickets.has(card.id)) return;
       if (error !== 'missed') return this.fail(ticket, error);
-      if (to.owner.background?.some((task) => task.status === 'running')) return this.fail(ticket, 'busy');
+      if (to.owner.background?.some(outlivesTurn)) return this.fail(ticket, 'busy');
       // The inbox settles before the adapter exits. Only end() can confirm it is safe to ask again.
       ticket.missed = setTimeout(() => this.fail(ticket, 'busy'), 1000).unref();
     });

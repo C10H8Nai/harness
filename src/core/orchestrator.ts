@@ -54,6 +54,7 @@ import {
   type TurnStop,
   sameStopWork,
   shownAutonomy,
+  outlivesTurn,
   stopWork,
 } from './types';
 
@@ -541,7 +542,7 @@ export class Orchestrator {
    */
   async stopTurn(only?: string[]): Promise<TurnStop> {
     const conv = this.conversation;
-    const targets = conv.messages.filter((m) => (!only || only.includes(m.id)) && m.status === 'streaming' && !m.turnEnded && (m.background ?? []).some((x) => x.status === 'running'));
+    const targets = conv.messages.filter((m) => (!only || only.includes(m.id)) && m.status === 'streaming' && !m.turnEnded && (m.background ?? []).some(outlivesTurn));
     if (!targets.length) return { ok: false, reason: t().cli.noTurn };
     const results = await Promise.all(
       targets.map(async (m): Promise<TurnStop> => {
