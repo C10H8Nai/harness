@@ -200,7 +200,8 @@ function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props)
       ? !text && !m.parts.some((p) => p.type === 'tool' && p.status === 'running')
       : !own.some((p) => (p.type === 'text' ? p.text.trim() : p.type === 'tool' && p.status === 'running')));
   // The turn is over but background tasks still run: the agent waits for them, it isn't thinking (P01S14).
-  const backgroundRunning = (m.background ?? []).filter((x) => x.status === 'running').length;
+  const left = (m.background ?? []).filter((x) => x.status === 'running');
+  const backgroundRunning = left.length;
   const awaitingBackground = m.status === 'streaming' && !!m.turnEnded && backgroundRunning > 0;
 
   return (
@@ -259,7 +260,11 @@ function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props)
         {tail && m.status === 'streaming' && m.reconnectNotice && <div className="thinking" role="status">{m.reconnectNotice}</div>}
         {tail && m.background?.length ? <BackgroundTasks tasks={m.background} /> : null}
         {tail && awaitingBackground && (
-          <div className="bg-waiting">{m.turnStopped ? s.turnStopped(backgroundRunning) : s.backgroundRunning(backgroundRunning)}</div>
+          <div className="bg-waiting">
+            {left.every((x) => x.timer)
+              ? (m.turnStopped ? s.timerTurnStopped : s.timerWaiting)(nextTimer(left))
+              : (m.turnStopped ? s.turnStopped : s.backgroundRunning)(backgroundRunning)}
+          </div>
         )}
         {tail && !asking && !m.reconnectNotice && !m.stopping && waiting && !awaitingBackground && (
           <div className="thinking">
@@ -322,13 +327,16 @@ function RouteReason({ route }: { route: RouteInfo }) {
 
 function Parts({ parts, live, start, images, message }: { parts: Part[]; live: boolean; start: number; images: Map<number, string[]>; message: string }) {
   // Between paragraphs of text, tool calls collapse into one group and the pictures they made share one row.
-  const blocks: ({ kind: 'text'; text: string; part: number } | { kind: 'tools'; tools: ToolPart[] } | { kind: 'images'; paths: string[] })[] = [];
+  const blocks: ({ kind: 'text'; text: string; part: number } | { kind: 'tools'; tools: ToolPart[] } | { kind: 'images'; paths: string[] } | { kind: 'wake'; at: number })[] = [];
   let tools: ToolPart[] | undefined;
   let paths: string[] | undefined;
   for (const [index, p] of parts.entries()) {
     if (p.type === 'text') {
       if (!p.text.trim()) continue;
       blocks.push({ kind: 'text', text: p.text, part: start + index });
+      tools = paths = undefined;
+    } else if (p.type === 'wake') {
+      blocks.push({ kind: 'wake', at: p.at });
       tools = paths = undefined;
     } else if (p.type === 'image') {
       if (!paths) blocks.push({ kind: 'images', paths: (paths = []) });
@@ -342,6 +350,7 @@ function Parts({ parts, live, start, images, message }: { parts: Part[]; live: b
     <>
       {blocks.map((b, i) => {
         if (b.kind === 'tools') return <ToolGroup key={i} tools={b.tools} live={live && b.tools === tools} />;
+        if (b.kind === 'wake') return <TimerWoke key={i} at={b.at} />;
         if (b.kind === 'images') return <ReplyImages key={i} paths={b.paths} named={[...images.values()].flat()} />;
         const paths = images.get(b.part);
         return (
@@ -574,12 +583,34 @@ const BACKGROUND_ICONS: Record<BackgroundTask['status'], string> = {
   unknown: 'codicon-question',
 };
 
-/** The tasks a run left in the background (P01S14): what each is, when it began and how it ended. */
+/** Where a timer the agent set woke it (P01S31): what follows is what it did then. */
+function TimerWoke({ at }: { at: number }) {
+  const { short, full } = messageTime(at);
+  return (
+    <div className="timer-woke" title={full}>
+      <i className="codicon codicon-clock" /> {t().message.timerWoke(short)}
+    </div>
+  );
+}
+
+/** When the first of these timers goes off, as the CLI said or Harness worked out; empty when one has no time and may come first. */
+function nextTimer(timers: BackgroundTask[]): string {
+  const due = timers.map((x) => x.timer?.dueAt ?? NaN);
+  return due.length && !due.some(Number.isNaN) ? messageTime(Math.min(...due)).short : '';
+}
+
+/** The tasks a run left in the background (P01S14): what each is, when it began and how it ended. A timer: when it goes off next. */
 function BackgroundTasks({ tasks }: { tasks: BackgroundTask[] }) {
   const s = t().message;
   return (
     <div className="bg-tasks" aria-label={s.background}>
-      {tasks.map((x) => (
+      {tasks.map((x) => x.timer ? (
+        <div key={x.id} className={cx('bg-task', 'timer', x.status)} data-id={x.id} data-status={x.status}>
+          <i className={cx('codicon', x.status === 'running' ? 'codicon-clock' : BACKGROUND_ICONS[x.status])} />
+          <span className="bg-desc">{s.timer(x.description ?? '')}</span>
+          <span className="bg-status">{x.status === 'running' ? s.timerNext(nextTimer([x])) : s.backgroundStatus[x.status]}</span>
+        </div>
+      ) : (
         <div key={x.id} className={cx('bg-task', x.status)} data-id={x.id} data-status={x.status}>
           <i className={cx('codicon', BACKGROUND_ICONS[x.status])} />
           <span className="bg-desc">{x.description ?? x.id}</span>

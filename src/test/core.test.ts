@@ -1,4 +1,5 @@
 import { ClaudeQuestions } from '../core/agents/claudeQuestions';
+import { ClaudeTimers, TIMER_WATCH } from '../core/agents/claudeTimers';
 import { acceptsQuestions, interruptQuestions, questionCuts, Questions } from '../core/questions';
 import { messageRows as coreRows } from '../core/messageOrder';
 import { waitingForUser, type QuestionReply } from '../core/types';
@@ -39,7 +40,7 @@ import { exhaustedUntil, quotaError } from '../core/quota';
 import { manualMembers, registerMembers } from '../core/roster';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
 import { appendDraft, contextText, latestSubagents, menuLeft, messageRows, subagentTime, toolIcon } from '../webview/util';
-import { AGENT_IDS, AGENT_LABELS, COMMAND_QUERY, commandName, messageText, parseNativeCommand, stopWork, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type AgentSession, type Autonomy, type ChatMessage, type Conversation, type NativeCommand, type Prefs, type RunInbox, type RunRequest, type ToolPart } from '../core/types';
+import { AGENT_IDS, AGENT_LABELS, COMMAND_QUERY, commandName, messageText, parseNativeCommand, stopWork, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type AgentSession, type Autonomy, type BackgroundTask, type ChatMessage, type Conversation, type NativeCommand, type Prefs, type RunInbox, type RunRequest, type ToolPart } from '../core/types';
 import { MemberQuestions } from '../core/memberQuestions';
 
 const pkg = require('../../package.json');
@@ -3556,6 +3557,292 @@ server.listen(port, '127.0.0.1', () => {
   const busyCompact = compact('busy-compact');
   assert.deepEqual(await busyCompact.out, { ok: false, error: t().commands.pending(label) });
   assert.deepEqual(busyCompact.trace().filter((x) => x.compact || x.agent || x.model), []);
+});
+
+test('claude adapter (P01S31): a timer Claude sets keeps the run going, wakes it in the same box, takes the CEO’s words meanwhile, and is given up when it never goes off', async (ctx) => {
+  // The stand-in answers the timer tools the way Claude Code 2.1.354 did. Its timers end with it once the input closes.
+  const dir = mkdtempSync(join(tmpdir(), 'harness-timers-'));
+  const bin = join(dir, 'cli');
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env node
+const out = (o) => console.log(JSON.stringify(o));
+const say = (t) => out({ type: 'assistant', message: { id: 'm-' + t, content: [{ type: 'text', text: t }] } });
+const done = (t) => out({ type: 'result', subtype: 'success', result: t });
+const init = () => out({ type: 'system', subtype: 'init', session_id: 'S1' });
+let n = 0, mode = '';
+const wakeup = (ms, reason) => {
+  const id = 'w' + ++n;
+  out({ type: 'assistant', message: { id: 'm-' + id, content: [{ type: 'tool_use', id, name: 'ScheduleWakeup', input: { delaySeconds: 1200, reason, prompt: 'check' } }] } });
+  out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'Next wakeup scheduled' }] }, tool_use_result: { scheduledFor: Date.now() + ms, clampedDelaySeconds: 1200, wasClamped: false } });
+};
+const wakes = (ms, turn) => setTimeout(() => { out({ type: 'command_lifecycle', command_uuid: 'c' + n, state: 'started', wakeup_source: 'loop_wakeup' }); init(); turn(); }, ms);
+const rl = require('node:readline').createInterface({ input: process.stdin });
+rl.on('close', () => process.exit(0));
+rl.on('line', (l) => {
+  const m = JSON.parse(l);
+  if (m.type !== 'user') return;
+  const text = m.message.content[0].text;
+  init();
+  if (!mode) {
+    mode = text;
+    wakeup(mode === 'lost' ? 1 : 300, 'Check the battery');
+    say('Set.'); done('Set.');
+    if (mode === 'loop') wakes(300, () => {
+      say('Check 1.'); wakeup(300, 'Check it again'); done('Check 1.');
+      wakes(300, () => { say('Check 2.'); done('Check 2.'); });
+    });
+    // Its woken turn takes in the first message written into it. It ends as the second comes, which the next turn reads.
+    if (mode === 'talk') wakes(400, () => say('Check 1.'));
+    return;
+  }
+  if (text === 'now') { out({ type: 'user', message: m.message, isReplay: true }); return say('Noted.'); }
+  const answer = () => { out({ type: 'user', message: m.message, isReplay: true }); say('Heard ' + text); done('Heard ' + text); };
+  if (text !== 'two') return answer();
+  done('Check 1.');
+  setTimeout(answer, 100);
+});
+`,
+  );
+  chmodSync(bin, 0o755);
+  if (process.platform === 'win32') writeFileSync(`${bin}.cmd`, '@node "%~dp0cli" %*\r\n');
+  const start = (mode: string) => {
+    const box: RunInbox = {};
+    const events: AgentEvent[] = [];
+    const out = new ClaudeAdapter(() => bin).run({ prompt: mode, cwd: dir, autonomy: 'full', inbox: box }, (e) => events.push(e), new AbortController().signal);
+    const msg = { background: [] } as unknown as ChatMessage;
+    const list = () => {
+      for (const e of events) if (e.kind === 'background') mergeBackground(msg, e);
+      return msg.background!.map((x) => [x.description, x.status]);
+    };
+    const story = () => events.flatMap((e) => (e.kind === 'text' ? [e.delta] : e.kind === 'wake' ? ['(woken)'] : e.kind === 'turn' ? [e.ended ? '|' : '>'] : []));
+    return { box, events, out, list, story };
+  };
+  const until = async (ok: () => boolean) => {
+    for (let i = 0; i < 300 && !ok(); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(ok());
+  };
+
+  const loop = start('loop');
+  await until(() => loop.events.some((e) => e.kind === 'turn' && e.ended));
+  assert.deepEqual(loop.list(), [['Check the battery', 'running']]);
+  const checked = await loop.out;
+  assert.deepEqual([checked.ok, checked.text], [true, 'Check 2.'], checked.error);
+  assert.deepEqual(loop.story(), ['Set.', '|', '>', '(woken)', 'Check 1.', '|', '>', '(woken)', 'Check 2.', '|']);
+  assert.deepEqual(loop.list(), [['Check it again', 'completed']], 'set again, it stays one line');
+  assert.deepEqual(new Set(loop.events.flatMap((e) => (e.kind === 'background' ? [e.id] : []))).size, 2, 'an ended timer isn’t started again');
+
+  // Waiting, Claude answers the CEO at once and the timer goes off as planned; a teammate's question finds it busy.
+  // Written while the woken turn runs, a message is read too, though no timer is left to keep the process for it.
+  const talk = start('talk');
+  await until(() => talk.events.some((e) => e.kind === 'turn' && e.ended));
+  assert.equal(await talk.box.writeMember!('From a teammate'), 'missed');
+  assert.equal(await talk.box.write!('one'), 'late');
+  await until(() => talk.story().includes('Check 1.'));
+  assert.equal(await talk.box.write!('now'), 'adopted', 'read in the very turn it was written into');
+  await until(() => talk.story().includes('Noted.'));
+  assert.equal(await talk.box.write!('two'), 'late');
+  assert.ok((await talk.out).ok);
+  assert.deepEqual(talk.story(), ['Set.', '|', '>', 'Heard one', '|', '>', '(woken)', 'Check 1.', 'Noted.', '|', '>', 'Heard two', '|']);
+
+  // Its time passes and the CLI says nothing more at all.
+  const { every, grace } = TIMER_WATCH;
+  ctx.after(() => Object.assign(TIMER_WATCH, { every, grace }));
+  Object.assign(TIMER_WATCH, { every: 50, grace: 200 });
+  const lost = start('lost');
+  assert.ok((await lost.out).ok);
+  assert.deepEqual(lost.list(), [['Check the battery', 'unknown']]);
+});
+
+test('claude timers (P01S31): a repeating job shows its next time only when it can be told, and one a resumed session brought back keeps nothing going', (ctx) => {
+  const at = (day: number, h: number, m: number, s = 0) => new Date(2026, 11, day, h, m, s).getTime();
+  const make = (restored?: BackgroundTask[]) => {
+    const events: AgentEvent[] = [];
+    const timers = new ClaudeTimers((e) => events.push(e), { session: () => 'S1', inTurn: () => false, lost: () => {} }, restored);
+    const call = (id: string, name: string, input: object, result: unknown, error = '') => {
+      timers.called(id, name, input);
+      timers.answered(id, result, !!error, error);
+    };
+    const said = () => events.splice(0).map((e) => (e.kind === 'background' ? [e.id, e.status, e.timer?.dueAt] : e.kind === 'timer_gone' ? [e.id, 'gone'] : e));
+    return { timers, call, said };
+  };
+  // Schedule, first time as the CLI gave it, next time. With equal gaps it keeps the delay of the first; with others the
+  // CLI may run it late by something else each time, so no time is shown. Every 5 minutes counts from the last run.
+  for (const [cron, first, next] of [
+    ['*/20 * * * *', at(22, 22, 5, 19), at(22, 22, 25, 19)],
+    ['4,24,44 * * * *', at(22, 23, 44, 2), at(23, 0, 4, 2)],
+    ['0 9 * * 1', at(28, 9, 12), at(35, 9, 12)],
+    ['*/5 * * * *', at(22, 22, 19, 10), at(22, 22, 23, 55) + 800],
+    ['0,15 * * * *', at(22, 22, 3), undefined],
+    ['7 3 * * 1-5', at(25, 3, 37), undefined],
+    ['0 9 24 * 1', at(24, 9, 0), undefined],
+    ['0 9 * * MON', at(28, 9, 0), undefined],
+  ] as const) {
+    const { timers, call, said } = make();
+    call('t', 'CronCreate', { cron, prompt: 'Check\nthe battery' }, { id: 'J', recurring: true, nextFireAt: first + 0.4 });
+    assert.deepEqual(said(), [['J', 'running', first]], cron);
+    assert.equal(timers.fired('schedule_wakeup', first + 800), first + 800);
+    assert.deepEqual(said(), [['J', undefined, next]], cron);
+    assert.equal(timers.waiting, true);
+    timers.close();
+  }
+
+  // Not told when a job goes off, Harness can't tell when it is over either: the run ends as without a timer.
+  const untold = make();
+  untold.call('t', 'CronCreate', { cron: '*/20 * * * *' }, { id: 'J', recurring: true });
+  assert.deepEqual([untold.said(), untold.timers.waiting], [[], false]);
+
+  // Next to another job, one with unequal gaps is still known when it may go off, and given up only once the latest
+  // of that has passed: by up to half the gap to the run after it.
+  ctx.mock.timers.enable({ apis: ['setInterval', 'Date'], now: at(22, 22, 0) });
+  const uneven = make();
+  uneven.call('a', 'CronCreate', { cron: '0,15 * * * *' }, { id: 'A', recurring: true, nextFireAt: at(22, 22, 3) });
+  uneven.call('b', 'CronCreate', { cron: '*/20 * * * *' }, { id: 'B', recurring: true, nextFireAt: at(22, 22, 5, 19) });
+  uneven.timers.fired('schedule_wakeup', at(22, 22, 3));
+  uneven.timers.fired('schedule_wakeup', at(22, 22, 5, 20));
+  uneven.said();
+  uneven.timers.fired('schedule_wakeup', at(22, 22, 16));
+  assert.deepEqual(uneven.said(), [['A', undefined, undefined]]);
+  uneven.timers.fired('schedule_wakeup', at(22, 22, 25, 20));
+  assert.deepEqual(uneven.said(), [['B', undefined, at(22, 22, 45, 19)]]);
+  uneven.call('c', 'CronDelete', { id: 'B' }, { id: 'B' });
+  uneven.said();
+  // Step by step: the clock already shows the end of a tick to whatever runs in it.
+  const until = (time: number) => { while (Date.now() < time) ctx.mock.timers.tick(TIMER_WATCH.every); };
+  until(at(22, 23, 12));
+  assert.deepEqual([uneven.said(), uneven.timers.waiting], [[], true], 'due at 23:00, up to 7.5 minutes late, then 5 more');
+  until(at(22, 23, 13));
+  assert.deepEqual([uneven.said(), uneven.timers.waiting], [[['A', 'unknown', undefined]], false]);
+  uneven.timers.close();
+
+  // Two jobs: the one due went off, once and for all; the other is deleted, then neither is left.
+  const two = make();
+  two.call('a', 'CronCreate', { cron: '0 9 24 12 *' }, { id: 'A', recurring: false, nextFireAt: at(24, 9, 0) });
+  two.call('b', 'CronCreate', { cron: '0 10 * * *' }, { id: 'B', recurring: true, nextFireAt: at(24, 10, 0) });
+  two.timers.fired('schedule_wakeup', at(24, 9, 0));
+  two.said();
+  assert.equal(two.timers.waiting, true);
+  assert.equal(two.timers.fired(undefined), undefined, 'a message of the CEO’s is no timer');
+  two.call('c', 'CronDelete', { id: 'B' }, undefined, 'permission denied');
+  assert.deepEqual([two.said(), two.timers.waiting], [[], true], 'only what the CLI did counts');
+  two.call('d', 'CronDelete', { id: 'B' }, { id: 'B' });
+  assert.deepEqual([two.said(), two.timers.waiting], [[['B', 'stopped', undefined], ['B', 'gone']], false]);
+  two.timers.close();
+
+  // Brought back by a resume: alone it is neither shown nor waited for; it shows once the process stays for another.
+  // Its times go on from now (23:13): those it missed neither show nor pass for the job that went off.
+  const task = (id: string, cron = '*/20 * * * *', offset?: number): BackgroundTask => ({ id, startedAt: 1, status: 'stopped', timer: { kind: 'cron', cron, recurring: true, dueAt: at(22, 22, 5, 19), offset, session: 'S1' } });
+  const back = make([task('X', undefined, 319_000), task('Y', undefined, 319_000), task('U', '0,15 * * * *')]);
+  back.timers.turnEnded(false);
+  assert.deepEqual([back.said(), back.timers.waiting], [[], false]);
+  back.call('x', 'CronDelete', { id: 'X' }, undefined, "<tool_use_error>No scheduled job with id 'X'</tool_use_error>");
+  assert.deepEqual(back.said(), [['X', 'gone']]);
+  back.timers.turnEnded(true);
+  assert.deepEqual(back.said(), [['Y', 'running', at(22, 23, 25, 19)], ['U', 'running', undefined]]);
+  back.call('z', 'CronCreate', { cron: '15 23 * * *' }, { id: 'Z', recurring: false, nextFireAt: at(22, 23, 15) });
+  back.said();
+  back.timers.fired('schedule_wakeup', at(22, 23, 15));
+  assert.deepEqual([back.said(), back.timers.waiting], [[['Z', 'completed', undefined]], false]);
+  back.timers.close();
+});
+
+test('timers of a session (P01S31): jobs stopped with their run are cancelled on the next turn, asked again until the CLI has, and the reply shows where a timer woke it', async () => {
+  const asked: RunRequest[] = [];
+  const job = (id: string, due: number, recurring = false) => ({ kind: 'background', id, description: id, status: 'running', timer: { kind: 'cron', dueAt: Date.now() + due, session: 'S1', ...(recurring && { recurring }) } }) as const;
+  const claude = {
+    id: 'claude',
+    detect: async () => ({ id: 'claude', installed: true }),
+    async run(req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal) {
+      asked.push(req);
+      onEvent({ kind: 'session', id: 'S1' });
+      if (asked.length === 1) {
+        onEvent({ kind: 'text', delta: 'Set.\n\n<!-- next: How is it? -->' });
+        for (const e of [job('every', 1000, true), job('once', 60_000), job('past', -1000), job('gone', 1000, true)]) onEvent(e);
+        onEvent({ kind: 'background', id: 'w1', status: 'running', timer: { kind: 'wakeup', dueAt: Date.now() + 1000 } });
+        onEvent({ kind: 'turn', ended: true });
+        onEvent({ kind: 'turn', ended: false });
+        onEvent({ kind: 'wake', at: 5 });
+        onEvent({ kind: 'text', delta: 'Checked.', newBlock: true });
+        onEvent({ kind: 'timer_gone', id: 'gone' });
+        onEvent({ kind: 'turn', ended: true });
+        await new Promise<void>((r) => signal.addEventListener('abort', () => r()));
+        return { ok: false, text: '', sessionId: 'S1' };
+      }
+      if (asked.length === 3) for (const id of ['every', 'once']) onEvent({ kind: 'timer_gone', id });
+      onEvent({ kind: 'text', delta: 'Yes.' });
+      return { ok: true, text: 'Yes.', sessionId: 'S1' };
+    },
+  } as unknown as AgentAdapter;
+  const adapters = { claude, codex: claude, gemini: claude } as Record<AgentId, AgentAdapter>;
+  const orch = new Orchestrator({
+    adapters,
+    router: new Router(() => ({ classifier: 'heuristic', affinity: {}, models: {}, strengths: {} }), adapters, () => tmpdir()),
+    log: { info: () => {}, error: () => {} },
+    cwd: () => tmpdir(),
+    available: () => ['claude'],
+    limits: () => ({}),
+    onLimits: () => {},
+    onExhausted: () => {},
+    onRunEnd: () => {},
+    onChange: () => {},
+    onSettled: () => {},
+    maxIterations: () => 1,
+    hasQueued: () => false,
+    maxHandoffs: () => 0,
+  });
+  const prefs = { mode: 'auto', profile: 'balanced', autonomy: 'readonly', autopilot: false } as const;
+  const first = orch.send('@claude check every 20 minutes', prefs);
+  for (let i = 0; i < 300 && stopWork(orch.conversation.messages).timers !== 5; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(stopWork(orch.conversation.messages).tasks, ['every', 'once', 'past', 'gone', 'w1']);
+  orch.stop();
+  await first;
+  const run = orch.conversation.messages.find((m) => m.agent === 'claude')!;
+  assert.deepEqual(run.parts, [{ type: 'text', text: 'Set.' }, { type: 'wake', at: 5 }, { type: 'text', text: 'Checked.' }], 'a suggestion in the middle of the reply is none');
+  const told = () => [asked.at(-1)!.restoredTimers?.map((x) => x.id), asked.at(-1)!.prompt.includes(prompts().timersBack(['every', 'once']))];
+  await orch.send('@claude hello', prefs);
+  assert.deepEqual(told(), [['every', 'once'], true]);
+  await orch.send('@claude hello', prefs);
+  assert.deepEqual(told(), [['every', 'once'], true], 'not cancelled yet: asked again');
+  await orch.send('@claude hello', prefs);
+  assert.deepEqual(told(), [undefined, false]);
+});
+
+test('a side answer of a CLI with timers (P01S31): it keeps its input, read-only, takes in what the CEO says while it waits, and the chat’s own session hears of that too', async () => {
+  const { adapters, calls, conv, send, session } = memberSession('full');
+  Object.assign(adapters.claude, { inputKeepsTimers: true });
+  conv.sessions.claude = { id: 'main', seen: 0 };
+  const job = send('@codex work');
+  const other = send('@gemini aside', true);
+  await eventually(() => calls.length === 2, 'side question');
+  assert.equal(calls[1].req.inbox, undefined, 'the others as before');
+  calls[1].finish('aside');
+  await other;
+
+  const side = send('@claude check every 20 minutes', true);
+  await eventually(() => calls.length === 3, 'side question with a timer');
+  const { req, emit, inputs, finish } = calls[2];
+  assert.deepEqual([!!req.inbox, req.autonomy, req.sessionId, req.askUser, req.memberTool], [true, 'readonly', undefined, undefined, undefined]);
+  emit({ kind: 'background', id: 'w1', status: 'running', timer: { kind: 'wakeup', dueAt: Date.now() + 1000 } });
+  emit({ kind: 'turn', ended: true });
+  await send('@claude VOLTAGE', true);
+  await eventually(() => conv.messages.some((m) => m.steered), 'taken in while it waits');
+  assert.equal(inputs.length, 1);
+  assert.ok(inputs[0].includes('VOLTAGE') && inputs[0].startsWith(prompts().waitNote.trim()));
+  // Read after it, in the same session, which has that message already.
+  assert.ok(session.orch.hang('later', 'LATER', 'claude', Date.now()));
+  finish('3.7 V');
+  await eventually(() => calls.length === 4, 'read after it');
+  assert.deepEqual([calls[3].req.sessionId, calls[3].req.prompt.includes('VOLTAGE')], ['claude-session', false]);
+  calls[3].finish();
+  await side;
+  assert.equal(conv.sessions.claude!.id, 'main');
+  calls[0].finish();
+  await job;
+  const next = send('@claude and here?');
+  await eventually(() => calls.length === 5, 'the chat’s own session');
+  assert.deepEqual([calls[4].req.sessionId, calls[4].req.prompt.includes('VOLTAGE')], ['main', true]);
+  calls[4].finish();
+  await next;
 });
 
 test('claude adapter (P01S14C02): "stop this turn only" interrupts the turn in progress, the first or one a task woke, and keeps the input open until the tasks report; refused, repeated, between turns or broken off later, it says so', async () => {

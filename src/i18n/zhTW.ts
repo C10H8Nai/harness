@@ -3,6 +3,10 @@ import { kTokens, type Strings } from './en';
 
 /** Traditional Chinese (Taiwan). Mirrors the shape of `en.ts`. */
 
+function workLeft(n: number, timers: number): string {
+  return timers === n ? `計時器 ${n} 個等待中` : timers ? `背景工作與計時器共 ${n} 個` : `背景工作 ${n} 個執行中`;
+}
+
 /**
  * The user in Harness's Chinese: CEO until they pick a title, then the title (or their name), else 使用者. `pad` asks
  * for the space Chinese leaves between Han characters and a Latin word, on the left (l) or the right (r): only a title
@@ -223,13 +227,13 @@ export const zhTW: Strings = {
     },
     stopAll: '全部停止（Esc）',
     stopChoice: {
-      title: (n) => `背景工作 ${n} 個執行中，要停到哪裡？`,
-      noTurn: (n) => `背景工作 ${n} 個執行中，所屬的回合已經結束，沒有可以單獨停的回合。`,
+      title: (n, timers) => `${workLeft(n, timers)}，要停到哪裡？`,
+      noTurn: (n, timers) => `${workLeft(n, timers)}，所屬的回合已經結束，沒有可以單獨停的回合。`,
       failed: (why) => `沒能只停這一輪：${why}。`,
       turn: '只停這一輪',
-      turnHint: '背景工作繼續執行，完成後在原框回報',
+      turnHint: '背景工作與計時器繼續，之後在原框回報',
       all: '全部結束',
-      allHint: '背景工作也一起結束',
+      allHint: '背景工作與計時器也一起結束',
       cancel: '繼續執行（Esc）',
     },
     queue: '加入佇列（Enter）',
@@ -365,6 +369,11 @@ export const zhTW: Strings = {
     background: '背景工作',
     backgroundRunning: (n) => `背景工作 ${n} 個執行中`,
     turnStopped: (n) => `這一輪已停止，背景工作 ${n} 個仍在執行`,
+    timer: (what) => (what ? `計時器：${what}` : '計時器'),
+    timerNext: (at) => (at ? `下次約 ${at}` : '等待中'),
+    timerWaiting: (at) => (at ? `等待計時器，下次約 ${at}` : '等待計時器'),
+    timerTurnStopped: (at) => (at ? `這一輪已停止，計時器繼續，下次約 ${at}` : '這一輪已停止，計時器繼續'),
+    timerWoke: (at) => `${at} 計時器叫醒`,
     backgroundStatus: { running: '執行中', completed: '完成', failed: '失敗', stopped: '已停止', unknown: '狀態未確認' },
     route: {
       defaultModel: '預設',

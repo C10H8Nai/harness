@@ -15,7 +15,7 @@ import type { Logger } from './proc';
 import { truncate } from './proc';
 import { exhaustedUntil, quotaError, spentUntil } from './quota';
 import { ROLE_OF_MODE, pickedFor, roleBlocked } from './roles';
-import { finishSuggestion, PREDICT_TRIGGER, withoutSuggestions } from './suggestion';
+import { finishSuggestion, PREDICT_TRIGGER, splitSuggestion, withoutSuggestions } from './suggestion';
 import { type Router, bumpTier, effectiveUsage, heuristicAssessment, quotaPenalty, shiftTier, type RouteContext } from './router';
 import {
   AGENT_IDS,
@@ -27,6 +27,7 @@ import {
   type AgentLimits,
   type Autonomy,
   type AgentSession,
+  type BackgroundTask,
   type ChatMessage,
   type ContextUsage,
   type Conversation,
@@ -179,6 +180,11 @@ export function mergeBackground(msg: ChatMessage, ev: Extract<AgentEvent, { kind
   if (ev.description && !task.description) task.description = ev.description;
   if (ev.toolId && !task.toolId) task.toolId = ev.toolId;
   if (ev.startedAt) task.startedAt = ev.startedAt;
+  if (ev.timer && task.status === 'running') {
+    // Set again, a wakeup takes the place of the one before it: a check every 20 minutes stays one line (P01S31 D2).
+    if (ev.timer.kind === 'wakeup' && !task.timer) msg.background = list.filter((x) => x === task || x.timer?.kind !== 'wakeup' || x.status === 'running');
+    task.timer = { ...ev.timer };
+  }
   if (ev.status && task.status === 'running') task.status = ev.status;
 }
 
@@ -429,6 +435,20 @@ export class Orchestrator {
       if (n) counts[m.agent!] = (counts[m.agent!] ?? 0) + n;
     }
     return counts;
+  }
+
+  /**
+   * The jobs `agent` set in this session that ended with their process rather than by the CLI (P01S31 D7): the CLI keeps
+   * them with the session and starts them again when it is resumed. One that only had one time to go off, now past, doesn't.
+   */
+  private restoredTimers(agent: AgentId, session: string): BackgroundTask[] {
+    const jobs = new Map<string, BackgroundTask>();
+    for (const m of this.conversation.messages) {
+      if (m.agent !== agent) continue;
+      for (const x of m.background ?? []) if (x.timer?.kind === 'cron' && x.timer.session === session) jobs.set(x.id, x);
+    }
+    return [...jobs.values()].filter(({ status, timer }) =>
+      (status === 'stopped' || status === 'unknown') && !timer!.gone && (timer!.recurring || (timer!.dueAt ?? 0) > Date.now()));
   }
 
   private preview = false;
@@ -959,7 +979,8 @@ export class Orchestrator {
       return true;
     };
     // What Harness says about it comes first, the user's words last (P01S27 D1).
-    const how = await write(`${prompts().steerNote.trim()}\n${ceoTask(f.text)}`, take, claim);
+    const note = work?.turnEnded ? prompts().waitNote : prompts().steerNote;
+    const how = await write(`${note.trim()}\n${ceoTask(f.text)}`, take, claim);
     if (how === 'adopted' || how === 'late') take(how === 'late');
     else if (conv.followups?.includes(f)) {
       delete f.steering;
@@ -1717,11 +1738,11 @@ export class Orchestrator {
     const ac = this.track(msg.id);
     // The CLI session this run went on with or started: the follow-up to a side answer goes on with it.
     let ran: string | undefined;
-    // A turn in this chat's own session can take what is sent ahead mid-turn (P01S04C03); a side answer or a one-shot
-    // call reads it after, as before.
-    const inbox: RunInbox | undefined = o.ephemeral || o.side ? undefined : {};
-    if (inbox) this.inboxes.set(msg.id, inbox);
     const adapter = this.deps.adapters[route.agent];
+    // A turn in this chat's own session can take what is sent ahead mid-turn (P01S04C03); a one-shot call or a side
+    // answer reads it after, as before. Not a side answer that may wait for its timers for hours (P01S31).
+    const inbox: RunInbox | undefined = o.ephemeral || (o.side && !adapter.inputKeepsTimers) ? undefined : {};
+    if (inbox) this.inboxes.set(msg.id, inbox);
     const eligible = acceptsQuestions(o) && !this.deps.fromPhone?.() && inbox;
     const asks = eligible ? adapter.userQuestions?.(route.autonomy) : undefined;
     // A teammate waits for this answer, so it can't turn into a question to the user.
@@ -1754,7 +1775,8 @@ export class Orchestrator {
         // rules hears how to write one only along with the turn that asks.
         const predict = !o.predict ? '' : standing.ruleInTurn ? `${PREDICT_TRIGGER}\n${prompts().predictRule}` : PREDICT_TRIGGER;
         // Worded now, so a run that waits for its CLI says them in the language of the moment it was sent.
-        const notes = [o.side && prompts().sideNote, o.parallel && prompts().parallelNote, o.followup && prompts().followupNote]
+        const timers = session ? this.restoredTimers(route.agent, session.id) : [];
+        const notes = [timers.length && prompts().timersBack(timers.map((x) => x.id)), o.side && prompts().sideNote, o.parallel && prompts().parallelNote, o.followup && prompts().followupNote]
           .filter((n): n is string => !!n);
         const turn: TurnParts = { renamed, news, context, notes, predict, task: o.task };
         const req: RunRequest = {
@@ -1775,6 +1797,7 @@ export class Orchestrator {
           memberTool: member?.tool,
           answering: o.answering,
           native: o.native,
+          ...(timers.length && { restoredTimers: timers }),
         };
         // A command goes to the CLI as typed, without anything told along with it. One that opens the session tells it
         // the standing rules only where the CLI takes them apart from the conversation (P01S16C02 D3).
@@ -2118,6 +2141,15 @@ export class Orchestrator {
       case 'background':
         mergeBackground(msg, ev);
         break;
+      case 'timer_gone':
+        // Often set in an earlier run of the session: none of them comes back.
+        for (const m of this.conversation.messages) {
+          if (m.agent === msg.agent) for (const x of m.background ?? []) if (x.id === ev.id && x.timer) x.timer.gone = true;
+        }
+        break;
+      case 'wake':
+        msg.parts.push({ type: 'wake', at: ev.at });
+        break;
       case 'subagent':
         if (!msg.subagents?.length && this.conversation.messages.includes(msg)) pruneSubagents(this.conversation, msg);
         mergeSubagent(msg, ev);
@@ -2128,6 +2160,9 @@ export class Orchestrator {
           delete msg.turnEnded;
           // A turn a background task woke isn't the one the CEO stopped.
           delete msg.turnStopped;
+          // The turn before may have ended in a suggestion, which only the end of the whole reply can carry.
+          const last = msg.parts.at(-1);
+          if (last?.type === 'text') last.text = splitSuggestion(last.text).text;
         }
         break;
       case 'usage':
@@ -2189,7 +2224,8 @@ export class Orchestrator {
       // keep those). A new one, first or after the old one was lost, holds nothing: they go in like everyone else's.
       if (m.agent === agent && m.kind !== 'synthesis' && !m.side && !side && seen >= 0) continue;
       // So does what it took in mid-turn (P01S04C03); a session started afresh (the old one gone) is shown it again.
-      if (m.steered?.includes(agent) && !side && seen >= 0) continue;
+      // A side answer took it into a session of its own (P01S31): only that one has it.
+      if (m.steered?.includes(agent) && !!side === msgs.some((x) => x.side && x.agent === agent && x.splits?.some((s) => s.message === m.id)) && seen >= 0) continue;
       const [entry] = formatForContext(m, live);
       if (!entry) continue;
       if (i > until) ahead.add(i);

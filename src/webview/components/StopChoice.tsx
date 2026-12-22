@@ -20,14 +20,14 @@ export interface StopChoosing {
  */
 export function StopChoice({ work, who, chat, choosing, onChoosing }: { work: StopWork; who?: string; chat: string; choosing: StopChoosing; onChoosing: (c: StopChoosing | null) => void }) {
   const s = t().composer.stopChoice;
-  const n = work.tasks.length;
-  const text = choosing.note ? s.failed(choosing.note) : work.turn ? s.title(n) : s.noTurn(n);
+  const [n, timers] = [work.tasks.length, work.timers];
+  const text = choosing.note ? s.failed(choosing.note) : work.turn ? s.title(n, timers) : s.noTurn(n, timers);
   const send = (turn: boolean) => {
     post({ type: 'stop', only: choosing.only, turn, chat, runs: choosing.runs, tasks: choosing.tasks });
     onChoosing({ ...choosing, sent: true, note: undefined });
   };
   return (
-    <div className="composer-note stop-choice" role="group" aria-label={s.title(n)} onKeyDown={(e) => e.key === 'Escape' && onChoosing(null)}>
+    <div className="composer-note stop-choice" role="group" aria-label={s.title(n, timers)} onKeyDown={(e) => e.key === 'Escape' && onChoosing(null)}>
       <i className="codicon codicon-debug-stop" />
       <span className="stop-choice-text">{who && <b>{t().message.stopMember(who)}</b>} {text}</span>
       <button className="stop-choice-turn" title={s.turnHint} disabled={choosing.sent || !work.turn} onClick={() => send(true)}>
