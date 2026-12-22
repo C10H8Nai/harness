@@ -6,13 +6,15 @@ import { t } from '../../i18n';
 import { IMAGE_FILE } from '../paths';
 import { prompts } from '../prompts';
 import { briefed, turnText } from '../prompts/assemble';
-import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, Autonomy, CompactOutcome, ContextUsage, LimitWindow, ModelChoice, ModelRequest, NativeCommand, NativeCommandKind, RunOutcome, RunRequest, Usage } from '../types';
+import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, Autonomy, CompactOutcome, ContextUsage, LimitWindow, ModelChoice, ModelRequest, NativeCommand, NativeCommandKind, RunOutcome, RunRequest, TaskTimer, Usage } from '../types';
 import { acceptsQuestions } from '../questions';
 import { type JsonlRun, type Logger, nullLogger, resolveBinary, runJsonl, runText, truncate, tryParseJson } from '../proc';
 import { AcpInbox } from '../acp/inbox';
 import { insideWorkspace, refuseAll } from '../acp/permission';
 import { type ConfigOption, readAcpCommands, runAcpTurn } from '../acp/run';
 import { shortPath } from './claude';
+import { line } from './claudeTimers';
+import { TurnTimers } from './turnTimers';
 
 /** Linux caps a single argv string at 128 KiB, and `agy -p` only takes the prompt as an argument. */
 const MAX_PROMPT_BYTES = 120_000;
@@ -51,6 +53,11 @@ const GEMINI_COMMANDS = new Map<string, NativeCommandKind>([['compact', 'compact
 const LIST_TIMEOUT_MS = 15_000;
 /** Thought levels a model slug may end with, when the CLI doesn't list its own. */
 const LEVEL_IN_SLUG = /-(low|medium|high|xhigh|max)$/;
+/**
+ * Print mode reports steps in order and holds back those after a timer until it is over (agy 1.6.2, seen live), then
+ * sends them all at once: what comes this soon after the end of one happened earlier.
+ */
+const HELD_BACK_MS = 500;
 
 /**
  * Drives the official Antigravity CLI: `agy -p <prompt> --output-format stream-json`.
@@ -191,6 +198,10 @@ export class GeminiAdapter implements AgentAdapter {
           }),
           log: this.log,
           onSteerable: inbox?.use,
+          timer: (u) => {
+            const args = u.args ?? u.rawInput;
+            return u.name === 'manage_task' && args?.Action === 'kill' ? 'cancels' : scheduled(u.name, args);
+          },
         },
         emit,
         signal,
@@ -479,12 +490,20 @@ class GeminiStream {
   private steps?: Usage;
   /** From the latest model call (P01S12 T2): agy gives no context figure and no window. */
   context?: ContextUsage;
+  private readonly timers: TurnTimers;
+  /** When the last timer was over, and when those went off whose notice to the model is still to come, if that is known. */
+  private released = 0;
+  private readonly fired: (number | undefined)[] = [];
+  /** A repeating job was set: its notices look like the others', so none can be told from another any more. */
+  private repeats = false;
 
   constructor(
     private readonly cwd: string,
     private readonly emit: (e: AgentEvent) => void,
     private readonly resumed: boolean,
-  ) {}
+  ) {
+    this.timers = new TurnTimers(emit);
+  }
 
   handle(ev: any): void {
     if (!ev || typeof ev !== 'object') return;
@@ -528,11 +547,55 @@ class GeminiStream {
     } else if (b.step_type === 'tool') {
       if (!this.tools.has(id)) {
         this.tools.add(id);
-        this.emit({ kind: 'tool', id, name: b.tool_name ?? b.tool_info?.name ?? 'tool', detail: describe(b.tool_info?.parameters, this.cwd) });
+        const name = b.tool_name ?? b.tool_info?.name ?? 'tool';
+        const set = scheduled(name, b.tool_info?.parameters);
+        this.emit({ kind: 'tool', id, name, detail: set ? set.description : describe(b.tool_info?.parameters, this.cwd) });
+        if (set) {
+          // Set, the tool has done its part: what goes on is the timer.
+          this.emit({ kind: 'tool_done', id, ok: true });
+          this.repeats ||= set.timer.kind === 'cron';
+          this.timers.set(id, this.heldBack ? { ...set.timer, dueAt: undefined } : set.timer, set.description);
+        }
       }
-      if (b.state && b.state !== 'ACTIVE') this.emit({ kind: 'tool_done', id, ok: b.state === 'DONE' });
+      if (!b.state || b.state === 'ACTIVE') return;
+      if (this.timers.has(id)) this.timerOver(id, b);
+      else this.emit({ kind: 'tool_done', id, ok: b.state === 'DONE' });
+    } else if (b.step_type === 'system_message') {
+      // The notice that woke the model: what it says from here on is about that timer.
+      const at = this.fired.shift();
+      if (at && !this.repeats) this.emit({ kind: 'wake', at });
     }
   }
+
+  private get heldBack(): boolean {
+    return Date.now() - this.released < HELD_BACK_MS;
+  }
+
+  private timerOver(id: string, b: any): void {
+    const seconds = Number(b.tool_info?.parameters?.DurationSeconds);
+    const ok = b.state === 'DONE';
+    // It says how long it ran, less than it was set for when cancelled, and of a job that it was ("Cron schedule
+    // cancelled after 0 iterations.").
+    const went = ok && (seconds ? !(Number(b.duration_seconds) < seconds) : !/\bcancell?ed\b/i.test(String(b.tool_info?.output ?? '')));
+    this.timers.end(id, went ? 'completed' : ok ? 'stopped' : 'failed');
+    if (!ok) this.emit({ kind: 'tool_done', id, ok });
+    // Of a repeating job only the end is heard, not when it went off.
+    if (went && seconds) {
+      if (this.heldBack) this.fired.unshift(undefined);
+      else this.fired.push(Date.now());
+    }
+    this.released = Date.now();
+  }
+}
+
+/** The timer agy's `schedule` tool sets (P01S31 D8): once after some seconds, or a job on a schedule, whose first time it doesn't tell. */
+function scheduled(name: unknown, args: any): { timer: TaskTimer; description?: string } | undefined {
+  if (name !== 'schedule') return undefined;
+  const seconds = Number(args?.DurationSeconds);
+  const cron = args?.CronExpression;
+  const description = line(args?.Prompt);
+  if (seconds > 0) return { timer: { kind: 'wakeup', dueAt: Date.now() + seconds * 1000 }, description };
+  return typeof cron === 'string' && cron ? { timer: { kind: 'cron', cron, recurring: true }, description } : undefined;
 }
 
 function finalResponse(s: GeminiStream): string {

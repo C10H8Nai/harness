@@ -101,7 +101,7 @@ export class ClaudeTimers {
       const cron = typeof input?.cron === 'string' ? input.cron.trim().replace(/\s+/g, ' ') : undefined;
       const dueAt = time(result.nextFireAt);
       if (!dueAt) return;
-      const slot = cron && cron !== EVERY_FIVE && evenly(cron) ? lastCron(cron, dueAt) : undefined;
+      const slot = cron && cron !== EVERY_FIVE && evenGap(cron) ? lastCron(cron, dueAt) : undefined;
       this.add(result.id, {
         kind: 'cron',
         dueAt,
@@ -270,13 +270,13 @@ function onDay({ fields, eitherDay }: Cron, d: Date): boolean {
   return fields[3].has(d.getMonth() + 1) && (eitherDay ? day || weekday : day && weekday);
 }
 
-/** Whether the same time passes between any two runs: only then does the CLI keep a job's delay the same. */
-function evenly(expression: string): boolean {
+/** The time between any two runs, when it is always the same: only then does the CLI keep a job's delay the same. */
+export function evenGap(expression: string): number | undefined {
   const cron = parseCron(expression);
-  if (!cron) return false;
+  if (!cron) return undefined;
   const [minutes, hours, days, months, weekdays] = cron.fields;
   // Every day of the month and every month; which days of the week repeats by itself.
-  if (days.size < 31 || months.size < 12) return false;
+  if (days.size < 31 || months.size < 12) return undefined;
   const week: number[] = [];
   for (let day = 0; day < 7; day++) {
     for (let hour = 0; weekdays.has(day) && hour < 24; hour++) {
@@ -284,7 +284,7 @@ function evenly(expression: string): boolean {
     }
   }
   const gap = (7 * 24 * 60) / week.length;
-  return week.every((at, i) => at === week[0] + i * gap);
+  return week.every((at, i) => at === week[0] + i * gap) ? gap * MINUTE : undefined;
 }
 
 /** The first minute after `after` the expression matches. */
@@ -322,7 +322,7 @@ function time(v: unknown): number | undefined {
 }
 
 /** The first line of what a timer is for. */
-function line(v: unknown): string | undefined {
+export function line(v: unknown): string | undefined {
   const first = typeof v === 'string' ? v.trim().split('\n')[0].trim() : '';
   return first ? truncate(first, 140) : undefined;
 }

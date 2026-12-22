@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { createInterface } from 'node:readline';
-import { t } from '../../i18n';
+import { formatDuration, t } from '../../i18n';
 import type { AgentEvent, Autonomy, RunInbox, RunOutcome, RunRequest, SteerResult, TurnParts, Usage } from '../types';
 import { turnText } from '../prompts/assemble';
 import { type Logger, launcher, nullLogger, truncate, tryParseJson, whenGone } from '../proc';
@@ -12,6 +12,7 @@ import { acceptsQuestions } from '../questions';
 import { CodexQuestions } from './codexQuestions';
 import { fastshLabel, shellLabel, type ToolLabel } from './commandLabel';
 import { memberName } from './memberTools';
+import { TurnTimers } from './turnTimers';
 
 /** An error reply from the app server, or (code `GONE`) no reply: the server went away, was closed or kept silent. */
 export class CodexRpcError extends Error {
@@ -559,6 +560,7 @@ class CodexTurn implements ThreadListener {
   private plan?: string;
   cards?: CodexQuestions;
   private readonly forms = new Map<string, () => void>();
+  private readonly timers = new TurnTimers((e) => this.emit(e));
 
   closeForms(): void {
     for (const close of this.forms.values()) close();
@@ -736,6 +738,22 @@ class CodexTurn implements ThreadListener {
         if (ok && typeof item.savedPath === 'string' && item.savedPath) this.emit({ kind: 'image', path: item.savedPath });
         break;
       }
+      // Its `clock.sleep` tool, which a message to the turn cuts short (P01S31 D8). Set, the tool has done its part.
+      case 'sleep':
+        if (!completed) {
+          if (this.startedTools.has(id)) break;
+          const ms = Number(item.durationMs) || 0;
+          this.tool(id, 'sleep', formatDuration(ms));
+          this.emit({ kind: 'tool_done', id, ok: true });
+          this.timers.set(id, { kind: 'wakeup', dueAt: (Number(item.startedAtMs) || Date.now()) + ms });
+        } else {
+          const at = Number(item.completedAtMs) || Date.now();
+          // One cut short ends the same way, only sooner. Both times are the server's own.
+          const woke = this.timers.has(id) && at >= (Number(item.startedAtMs) || 0) + (Number(item.durationMs) || 0);
+          this.timers.end(id, woke ? 'completed' : 'stopped');
+          if (woke) this.emit({ kind: 'wake', at });
+        }
+        break;
     }
   }
 

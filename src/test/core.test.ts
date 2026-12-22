@@ -3746,6 +3746,98 @@ test('claude timers (P01S31): a repeating job shows its next time only when it c
   back.timers.close();
 });
 
+test('timers inside a turn (P01S31 D8): Codex and Gemini show what they wait for, and only one that went off says it woke them', async () => {
+  const seen: AgentEvent[] = [];
+  const now = Date.now();
+  /** What the reply shows, in order. A time as minutes from now, `?` when it isn't known; the turn's part only when `turns`. */
+  const shown = (turns = false) => seen.splice(0).flatMap((e) =>
+    e.kind === 'text' ? [e.delta.trim()]
+      : e.kind === 'tool' ? [`${e.name}(${e.detail})`]
+        : e.kind === 'wake' ? ['woke']
+          : e.kind !== 'background' ? []
+            : e.status && e.status !== 'running' ? [e.status]
+              : !e.status && !turns ? []
+                : [[e.timer!.dueAt ? Math.round((e.timer!.dueAt - now) / 60_000) : '?', ...(turns ? [e.timer!.turn] : [])].join(' ')]);
+  const run = async (adapter: AgentAdapter, autonomy: Autonomy, inbox?: RunInbox) => {
+    let steered = !inbox;
+    const out = await adapter.run({ prompt: 'x', cwd: tmpdir(), autonomy, inbox }, (e) => {
+      seen.push(e);
+      if (steered || e.kind !== 'background' || e.timer?.turn !== 'waits') return;
+      steered = true;
+      void inbox!.write!('psst');
+    }, new AbortController().signal);
+    assert.ok(out.ok, out.error);
+    return out.text;
+  };
+
+  // The items as codex 0.177.3 sent them: a sleep that ran out, and one a message cut short.
+  const sleep = (durationMs: number, startedAtMs: number, completedAtMs: number) => ({ item: { type: 'sleep', durationMs, startedAtMs, completedAtMs } });
+  const codex = fakeCodex({ scripts: { x: [sleep(180_000, now, now + 180_011), { say: 'one' }, sleep(1_200_000, now + 180_000, now + 1_379_000), { say: 'two' }, { done: true }] } });
+  await run(new CodexAdapter(() => codex.bin), 'full');
+  assert.deepEqual(shown(true), ['sleep(3m)', '3 waits', 'completed', 'woke', 'one', 'sleep(20m)', '23 waits', 'stopped', 'two']);
+
+  // agy 1.6.2 over ACP: a call's end comes before the tools it asked for, and a cancelled timer ends as a finished one does.
+  const call = (toolCallId: string, name: string, args: object) => ({ update: { sessionUpdate: 'tool_call', toolCallId, name, args, status: 'in_progress', kind: 'other', title: `Run ${name}` } });
+  const over = (toolCallId: string, status = 'completed') => ({ update: { sessionUpdate: 'tool_call_update', toolCallId, status } });
+  const ended = { update: { sessionUpdate: 'usage_update', used: 1, size: 2 } };
+  const end = { reply: { stopReason: 'end_turn' } };
+  const acp = fakeAcp({
+    turns: [
+      [ended, call('a', 'schedule', { DurationSeconds: 1, Prompt: 'Look\nagain' }), call('b', 'schedule', { DurationSeconds: 300, Prompt: 'Late' }), ended,
+        call('k', 'manage_task', { Action: 'kill' }), over('b'), over('k'), said('Set.'), ended, over('a'), said('Woke.'), ended,
+        call('c', 'schedule', { DurationSeconds: 60, Prompt: 'Bad' }), over('c', 'failed'), ended,
+        call('d', 'schedule', { DurationSeconds: 600, Prompt: 'Long' }), call('e', 'run_command', {}), ended, over('e'), ended, over('d'), end],
+      // A repeating job says nothing when it goes off but for the last time: the model just goes on, or its call ends.
+      [ended, call('j', 'schedule', { CronExpression: '*/20 * * * *', Prompt: 'Look' }), said('Set.'), ended, said('First.'), ended, ended, call('r', 'read', {}), over('r'), said('Second.'), ended, over('j'), said('Third.'), ended, end],
+      // Its last time may come while the model works; one the model cancels is over just before or after the call that did it.
+      [ended, call('l', 'schedule', { CronExpression: '*/20 * * * *', Prompt: 'Last' }), ended, call('s', 'read', {}), over('l'), over('s'), ended,
+        call('m', 'schedule', { CronExpression: '*/20 * * * *', Prompt: 'Off' }), ended, call('n', 'manage_task', { Action: 'kill' }), over('n'), over('m'), said('Off it is.'), ended, end],
+      // What the CEO says is no timer going off. Refused, it changes nothing: the model still waits, and the next time counts.
+      ...[{ refuse: { code: -32603, message: "Can't add this prompt" } }, end].map((answer) =>
+        [ended, call('q', 'schedule', { CronExpression: '*/20 * * * *', Prompt: 'Look' }), said('Set.'), ended, { waitPrompt: true as const }, answer, said('Then.'), ended, end]),
+    ],
+  });
+  const gemini = new GeminiAdapter(() => acp.bin);
+  assert.equal(await run(gemini, 'full'), 'Set.\n\nWoke.');
+  assert.deepEqual(shown(true), [
+    'schedule(Look)', '0 works', 'schedule(Late)', '5 works', '0 waits', '5 waits', '0 works', '5 works', 'other(Run manage_task)', 'stopped', 'Set.', '0 waits', 'completed', 'woke', 'Woke.',
+    'schedule(Bad)', '1 works', 'failed', 'schedule(Long)', '10 works', 'other(Run run_command)', '10 waits', 'stopped',
+  ]);
+  assert.equal(await run(gemini, 'full'), 'Set.\n\nFirst.\n\nSecond.\n\nThird.');
+  assert.ok(seen.some((e) => e.kind === 'background' && Math.round(((e.timer?.dueAt ?? 0) - now) / 60_000) === 20), 'once it went off, the next time is known');
+  assert.deepEqual(shown(), ['schedule(Look)', '?', 'Set.', 'woke', 'First.', 'woke', 'other(Run read)', 'Second.', 'completed', 'woke', 'Third.']);
+
+  await run(gemini, 'full');
+  assert.deepEqual(shown(), ['schedule(Last)', '?', 'other(Run read)', 'completed', 'woke', 'schedule(Off)', '?', 'other(Run manage_task)', 'stopped', 'Off it is.']);
+  await run(gemini, 'full', {});
+  assert.deepEqual(shown(true), ['schedule(Look)', '? works', 'Set.', '? waits', '20 works', 'woke', 'Then.', '20 waits']);
+  await run(gemini, 'full', {});
+  assert.deepEqual(shown(true), ['schedule(Look)', '? works', 'Set.', '? waits', '? works', 'Then.', '? waits']);
+
+  // Its print mode holds back what follows a timer until that is over: the next one was set earlier, nobody knows when.
+  const dir = mkdtempSync(join(tmpdir(), 'harness-timers-'));
+  const step = (step_index: number, state: string, step_type: string, rest: object = {}) => ({ event: 'step_update', conversation_id: 'P', step_update: { step_index, state, step_type, ...rest } });
+  const timer = (i: number, state: string, DurationSeconds: number, ran?: number) => step(i, state, 'tool', { tool_name: 'schedule', duration_seconds: ran, tool_info: { parameters: { DurationSeconds, Prompt: 'Look' } } });
+  const text = (i: number, text_delta: string) => step(i, 'DONE', 'agent_response', { text_delta });
+  const lines = [
+    timer(1, 'ACTIVE', 120), 'wait', timer(1, 'DONE', 120, 120.7), timer(2, 'ACTIVE', 240), 'wait', timer(2, 'DONE', 240, 241), text(3, 'Set.'),
+    step(4, 'DONE', 'system_message'), text(5, 'First.'), step(6, 'DONE', 'system_message'), 'wait', text(7, 'Second.'), timer(8, 'ACTIVE', 600), 'wait', timer(8, 'DONE', 600, 4), text(9, 'Cancelled.'),
+    { event: 'result', result: { status: 'SUCCESS', response: '' } },
+  ];
+  // A cancelled job says so. With one about, a notice can't be told from another's: no time is given.
+  const job = (state: string, output?: string) => step(10, state, 'tool', { tool_name: 'schedule', duration_seconds: 7.3, tool_info: { parameters: { CronExpression: '*/20 * * * *', Prompt: 'Job' }, output } });
+  lines.splice(-1, 0, job('ACTIVE'), job('DONE', 'Duration: 5s\nCron schedule cancelled after 0 iterations.'), timer(11, 'ACTIVE', 60), 'wait', timer(11, 'DONE', 60, 61), step(12, 'DONE', 'system_message'), text(13, 'Either.'));
+  writeFileSync(join(dir, 'cli'), `#!/usr/bin/env node\n(async () => { for (const l of ${JSON.stringify(lines)}) l === 'wait' ? await new Promise((r) => setTimeout(r, 700)) : console.log(JSON.stringify(l)); })();`);
+  chmodSync(join(dir, 'cli'), 0o755);
+  if (process.platform === 'win32') writeFileSync(join(dir, 'cli.cmd'), '@node "%~dp0\\cli" %*\r\n');
+  await run(new GeminiAdapter(() => join(dir, 'cli')), 'readonly');
+  assert.deepEqual(shown(), ['schedule(Look)', '2', 'completed', 'schedule(Look)', '?', 'completed', 'Set.', 'woke', 'First.', 'woke', 'Second.', 'schedule(Look)', '10', 'stopped', 'Cancelled.', 'schedule(Job)', '?', 'stopped', 'schedule(Look)', '?', 'completed', 'Either.']);
+
+  // Such a timer ends with its turn: Stop asks nothing about it.
+  const waiting = { id: 'm', agent: 'codex', status: 'streaming', background: [{ id: 't', startedAt: now, status: 'running', timer: { kind: 'wakeup', dueAt: now, turn: 'waits' } }] } as unknown as ChatMessage;
+  assert.deepEqual(stopWork([waiting]), { runs: ['m'], tasks: [], timers: 0, turn: false });
+});
+
 test('timers of a session (P01S31): jobs stopped with their run are cancelled on the next turn, asked again until the CLI has, and the reply shows where a timer woke it', async () => {
   const asked: RunRequest[] = [];
   const job = (id: string, due: number, recurring = false) => ({ kind: 'background', id, description: id, status: 'running', timer: { kind: 'cron', dueAt: Date.now() + due, session: 'S1', ...(recurring && { recurring }) } }) as const;

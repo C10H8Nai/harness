@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Codex and Gemini show what they wait for too.** When Codex sleeps or Gemini sets a timer, the reply lists it like Claude's: when it goes off, how many minutes are left, and the time it woke them. Woken early or cancelled, it just goes. How they wait, and what Stop does, hasn't changed. At read-only access Gemini's CLI sends what it wrote meanwhile only once the timer is over.
 - **Claude's own timers go off.** Ask Claude to look at something every 20 minutes and it does: a timer it sets keeps its run open, wakes it in the same reply with the time, and is listed with when it goes off next. Before, the timer was set and died with the turn. Steer Claude while it waits, for a timer or a background task, and it answers at once. Stop asks about timers too, and a schedule you stopped does not come back with your next message. Timers end when the window closes or reloads.
 - **Slash commands for Gemini and OpenCode members too.** Name one and type `/` to see what its CLI offers at the access this tab shows; the command runs in this tab's own conversation, and `/compact` shortens only that one. Commands that cannot run from here are listed with the reason. Command names in other scripts, such as `/摘要`, work for every member.
 - **Stopping one member moved to its menu.** The see-through stop at the end of a member's card is gone: a click there could stop the member when you meant to open its menu. Stop it from the last item of that menu, shown while it works.

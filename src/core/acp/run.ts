@@ -1,8 +1,9 @@
 import { t } from '../../i18n';
 import { shortPath } from '../agents/claude';
+import { TurnTimers } from '../agents/turnTimers';
 import { type Logger, truncate } from '../proc';
 import { quotaError } from '../quota';
-import type { AgentEvent, AskUser, RunOutcome, Usage } from '../types';
+import type { AgentEvent, AskUser, RunOutcome, TaskTimer, Usage } from '../types';
 import { AcpConnection, AcpError } from './connection';
 import { AcpForms } from './forms';
 import type { Steer, Steered } from './inbox';
@@ -43,6 +44,11 @@ export interface AcpTurnSpec {
    * normally with nothing said. An answer means the CLI took it for a prompt (P01S16C02 D2).
    */
   silent?: boolean;
+  /**
+   * The timer a tool call sets, if that is what it does: the turn goes on until it is over (P01S31 D8). 'cancels': the
+   * call ends one, or some other work in the background.
+   */
+  timer?: (toolCall: any) => { timer: TaskTimer; description?: string } | 'cancels' | undefined;
 }
 
 export interface ConfigOption {
@@ -220,11 +226,16 @@ class TurnState {
   private readonly tools = new Map<string, boolean>();
   private readonly unknown = new Set<string>();
   private window?: { used: number; size: number };
+  private readonly timers: TurnTimers;
+  /** The model just asked to cancel a timer: that one ends as if it had gone off, before or after the call that did it. */
+  private cancelling = false;
 
   constructor(
     private readonly spec: AcpTurnSpec,
     private readonly emit: (e: AgentEvent) => void,
-  ) {}
+  ) {
+    this.timers = new TurnTimers(emit, 'works');
+  }
 
   open(id: string, fresh: boolean): void {
     this.sessionId = id;
@@ -264,6 +275,8 @@ class TurnState {
       if (!p.read) p.settled?.('confirmed');
       p.read = true;
     }
+    // Taken in, the next prompt is what the model works on. One refused leaves it waiting for its timers.
+    if (more) this.works();
     // While a tool runs, the next call begins with the prompt too.
     if (this.callOver || [...this.tools.values()].includes(false)) this.cut();
   }
@@ -275,8 +288,25 @@ class TurnState {
 
   /** The model says or thinks something. */
   private speaks(): void {
+    this.works(true);
     if (this.callOver) this.cut();
     this.callOver = false;
+  }
+
+  /**
+   * The model works again. `alone`: nothing told it to that we heard of. While it waited, that was a repeating job: agy
+   * reports only the last time one goes off.
+   */
+  private works(alone = false): void {
+    this.cancelling = false;
+    if (this.timers.works(alone)) this.woken();
+  }
+
+  private woken(): void {
+    this.flush();
+    this.emit({ kind: 'wake', at: Date.now() });
+    // What the agent says next starts a new paragraph.
+    this.toolsSinceText = true;
   }
 
   /** The model has begun to work on the prompt, which a quota notice is not: the turn can take more. */
@@ -343,6 +373,9 @@ class TurnState {
       case 'tool_call_update':
         return this.tool(u);
       case 'usage_update':
+        // A call that said nothing is known only by its end.
+        this.works(true);
+        if (![...this.tools].some(([id, over]) => !over && !this.timers.has(id))) this.timers.waits();
         this.callOver = true;
         if (typeof u.used === 'number' && typeof u.size === 'number') this.window = { used: u.used, size: u.size };
         return;
@@ -426,7 +459,15 @@ class TurnState {
     if (!this.tools.has(id)) {
       this.tools.set(id, false);
       this.toolsSinceText = true;
-      this.emit({ kind: 'tool', id, name: String(u.kind ?? 'tool'), detail: this.describe(u) });
+      this.works();
+      const set = this.spec.timer?.(u);
+      if (set === 'cancels') this.cancelling = true;
+      if (typeof set === 'object') {
+        // Set, the tool has done its part: what goes on is the timer.
+        this.emit({ kind: 'tool', id, name: String(u.name ?? u.kind), detail: set.description });
+        this.emit({ kind: 'tool_done', id, ok: true });
+        this.timers.set(id, set.timer, set.description);
+      } else this.emit({ kind: 'tool', id, name: String(u.kind ?? 'tool'), detail: this.describe(u) });
       // The call that asked for this tool is over, and the next one begins with the prompts taken in.
       this.cut();
       this.callOver = false;
@@ -436,7 +477,18 @@ class TurnState {
       this.tools.set(id, true);
       const delivered = this.forms?.end(id, u.status);
       if (delivered !== undefined) this.offer();
-      this.emit({ kind: 'tool_done', id, ok: u.status === 'completed' || !!delivered });
+      const ok = u.status === 'completed';
+      if (this.timers.has(id)) {
+        const woke = ok && !this.cancelling && this.timers.due(id);
+        this.timers.end(id, woke ? 'completed' : ok ? 'stopped' : 'failed');
+        if (woke) this.woken();
+        if (!ok) this.emit({ kind: 'tool_done', id, ok });
+        this.works();
+      } else {
+        this.emit({ kind: 'tool_done', id, ok: ok || !!delivered });
+        // The call that cancels a timer may be over before the timer is.
+        if (!this.cancelling) this.works();
+      }
     }
   }
 

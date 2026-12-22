@@ -202,7 +202,9 @@ function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props)
   // The turn is over but background tasks still run: the agent waits for them, it isn't thinking (P01S14).
   const left = (m.background ?? []).filter((x) => x.status === 'running');
   const backgroundRunning = left.length;
-  const awaitingBackground = m.status === 'streaming' && !!m.turnEnded && backgroundRunning > 0;
+  // Codex and Gemini wait for a timer without ending the turn (P01S31 D8).
+  const awaitingTimer = !m.stopping && !asking && left.some((x) => x.timer?.turn === 'waits');
+  const awaitingBackground = m.status === 'streaming' && backgroundRunning > 0 && (!!m.turnEnded || awaitingTimer);
 
   return (
     <div className={cx('msg', 'agent', agent && `agent-${agent}`, m.kind === 'synthesis' && 'synthesis', m.status === 'error' && 'failed')}>
@@ -222,11 +224,11 @@ function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props)
         {head && m.route && (m.route.via === 'llm' || m.route.via === 'heuristic') && <RouteReason route={m.route} />}
 
         <div className={cx('msg-content', collapsible && !expanded && 'collapsed')}>
-          {/* The turn over and only background tasks left (P01S14): its tools show as done, none is still going. */}
+          {/* The turn over and only background tasks left (P01S14), or only a timer to wait for: its tools show as done, none is still going. */}
           <Parts
             start={piece && own.length ? m.parts.indexOf(own[0]) : 0}
             parts={live && tail ? hideStreamingSuggestion(parts) : parts}
-            live={live && tail && !asking && !m.turnEnded}
+            live={live && tail && !asking && !m.turnEnded && !awaitingTimer}
             images={images}
             message={m.id}
           />
@@ -262,7 +264,7 @@ function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props)
         {tail && awaitingBackground && (
           <div className="bg-waiting">
             {left.every((x) => x.timer)
-              ? (m.turnStopped ? s.timerTurnStopped : s.timerWaiting)(nextTimer(left))
+              ? <TimerWaiting timers={left} stopped={m.turnStopped} />
               : (m.turnStopped ? s.turnStopped : s.backgroundRunning)(backgroundRunning)}
           </div>
         )}
@@ -593,10 +595,26 @@ function TimerWoke({ at }: { at: number }) {
   );
 }
 
-/** When the first of these timers goes off, as the CLI said or Harness worked out; empty when one has no time and may come first. */
-function nextTimer(timers: BackgroundTask[]): string {
-  const due = timers.map((x) => x.timer?.dueAt ?? NaN);
-  return due.length && !due.some(Number.isNaN) ? messageTime(Math.min(...due)).short : '';
+/** When the first of these timers goes off, as the CLI said or Harness worked out; none when one has no time and may come first. */
+function nextTimer(timers: BackgroundTask[]): number | undefined {
+  const due = Math.min(...timers.map((x) => x.timer?.dueAt ?? NaN));
+  return Number.isNaN(due) ? undefined : due;
+}
+
+const timerTime = (at: number | undefined) => (at === undefined ? '' : messageTime(at).short);
+
+/** Only timers are left: when the next one goes off, and how far off that is. */
+function TimerWaiting({ timers, stopped }: { timers: BackgroundTask[]; stopped?: boolean }) {
+  const now = useNow();
+  const s = t().message;
+  const at = nextTimer(timers);
+  const minutes = at === undefined ? 0 : Math.ceil((at - now) / 60_000);
+  return (
+    <>
+      <i className="codicon codicon-clock" />{' '}
+      {(stopped ? s.timerTurnStopped : s.timerWaiting)(minutes > 0 ? s.timerIn(timerTime(at), Math.floor(minutes / 60), minutes % 60) : timerTime(at))}
+    </>
+  );
 }
 
 /** The tasks a run left in the background (P01S14): what each is, when it began and how it ended. A timer: when it goes off next. */
@@ -608,7 +626,7 @@ function BackgroundTasks({ tasks }: { tasks: BackgroundTask[] }) {
         <div key={x.id} className={cx('bg-task', 'timer', x.status)} data-id={x.id} data-status={x.status}>
           <i className={cx('codicon', x.status === 'running' ? 'codicon-clock' : BACKGROUND_ICONS[x.status])} />
           <span className="bg-desc">{s.timer(x.description ?? '')}</span>
-          <span className="bg-status">{x.status === 'running' ? s.timerNext(nextTimer([x])) : s.backgroundStatus[x.status]}</span>
+          <span className="bg-status">{x.status === 'running' ? s.timerNext(timerTime(x.timer.dueAt)) : s.backgroundStatus[x.status]}</span>
         </div>
       ) : (
         <div key={x.id} className={cx('bg-task', x.status)} data-id={x.id} data-status={x.status}>
@@ -662,12 +680,18 @@ function Stopping({ m }: { m: ChatMessage }) {
   );
 }
 
-function Elapsed({ since }: { since: number }) {
+/** The time, every second. */
+function useNow(): number {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
+  return now;
+}
+
+function Elapsed({ since }: { since: number }) {
+  const now = useNow();
   return <div className="elapsed">{formatDuration(now - since)}</div>;
 }
 

@@ -1399,6 +1399,10 @@ textarea:focus-visible {
   margin-top: 4px;
 }
 
+.bg-waiting .codicon {
+  vertical-align: text-bottom;
+}
+
 /* P01S31: where a timer the agent set woke it. */
 .timer-woke {
   display: flex;
