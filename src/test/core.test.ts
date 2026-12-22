@@ -3421,6 +3421,9 @@ const session = { id, agent: 'maid', model: { providerID: 'lm', id: 'a' }, locat
 if (mode === 'compact-perm') session.permissions = [{ action: 'bash', resource: '*', effect: 'allow' }];
 // Newest first, as the server answers order=desc. An earlier turn has ended.
 const messages = [{ type: 'idle', id: 'm0', outcome: 'succeeded' }];
+// 2.6.6, seen live: a stopped turn leaves its message without an idle, and a model change is noted after one.
+if (mode.startsWith('stopped')) messages.unshift({ type: 'user', id: 'u0', text: 'cut short' });
+if (mode.startsWith('noted')) messages.unshift({ type: 'model-switched', id: 'n0' });
 const server = http.createServer(async (req, res) => {
   let raw = '';
   for await (const c of req) raw += c;
@@ -3431,6 +3434,7 @@ const server = http.createServer(async (req, res) => {
   // 2.6.6 fills the list in after it starts.
   if (path === 'command') return send(++lists < 2 ? [] : lists < 4 ? [{ name: 'init' }] : [{ name: 'init', description: 'guided AGENTS.md setup' }, { name: 'one', description: 'From command' }]);
   if (path === 'agent') return send([{ id: 'maid' }, { id: 'plan' }]);
+  if (path === 'session/active') return send(mode.startsWith('running') ? { [id]: { type: 'running' } } : {});
   if (path === 'session/' + id) return send(session);
   const url = path.slice(('session/' + id + '/').length);
   if (url === 'inbox') return send(mode.startsWith('busy') ? [{ id: 'queued' }] : []);
@@ -3442,7 +3446,7 @@ const server = http.createServer(async (req, res) => {
   if (url === 'form' || url === 'permission') return send([]);
   if (url === 'message') {
     // The answer and the end of the work turn up one poll after what started them.
-    if (messages[0].type === 'user' && mode !== 'two') messages.unshift({ type: 'idle', id: 'm2', outcome: 'succeeded' }, { type: 'assistant', id: 'a1', time: { completed: 1 }, content: [{ type: 'text', text: 'ONE done' }] });
+    if (messages[0].id === 'u1' && mode !== 'two') messages.unshift({ type: 'idle', id: 'm2', outcome: 'succeeded' }, { type: 'assistant', id: 'a1', time: { completed: 1 }, content: [{ type: 'text', text: 'ONE done' }] });
     // 2.6.6 records how the compaction went on it; the work after it may still end well (compact-fail).
     else if (messages[0].type === 'compaction') {
       const c = messages[0];
@@ -3525,6 +3529,9 @@ server.listen(port, '127.0.0.1', () => {
   const busy = run('busy', 'one', planned, 'lm/b');
   assert.equal((await busy.out).error, t().commands.pending(label));
   assert.deepEqual(busy.trace().filter((x) => x.command || x.agent || x.model), []);
+  assert.equal((await run('running', 'one').out).error, t().commands.pending(label));
+  // A stopped turn or a model change at the end of the list isn't work: the command runs, and its reply is its own.
+  for (const name of ['stopped', 'noted']) assert.equal((await run(name, 'one').out).text, 'ONE done', name);
   const switched = run('switched', 'one', planned, 'lm/b');
   assert.ok((await switched.out).ok);
   assert.deepEqual(switched.trace().filter((x) => x.command || x.agent || x.model).map((x) => Object.keys(x)[0]), ['agent', 'model', 'command'], 'set, then run');
@@ -3542,6 +3549,7 @@ server.listen(port, '127.0.0.1', () => {
   assert.deepEqual(compacted.trace().filter((x) => x.compact || x.agent || x.model), [{ agent: 'plan' }, { model: { providerID: 'lm', id: 'b' } }, { compact: true }]);
   assert.deepEqual(await compact('compact-fail').out, { ok: false, error: t().commands.compactFailed(label, 'too small to compact') }, 'failed, though the work after it ended well');
   assert.deepEqual(await compact('compact-end').out, { ok: false, error: t().commands.compactFailed(label, 'interrupted') });
+  for (const name of ['stopped-compact', 'noted-compact']) assert.deepEqual(await compact(name).out, { ok: true }, name);
   const own = compact('compact-perm');
   assert.deepEqual(await own.out, { ok: false, error: t().commands.serverUnavailable(label) });
   assert.deepEqual(own.trace().filter((x) => x.compact), []);

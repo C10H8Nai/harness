@@ -120,14 +120,16 @@ const COMPACT_MS = 180_000;
 type Api = (path: string, body?: object, method?: string) => Promise<any>;
 
 /**
- * Nothing waits in the session's inbox and its last work has ended (P01S16C02 D5): what turns up next is ours. The
- * last message's ID, if any.
+ * Nothing waits in the session's inbox and nothing runs in it (P01S16C02 D5): what turns up next is ours. The last
+ * message's ID, if any. That message says nothing about it: a stopped turn leaves no idle, and a model change comes
+ * after one (2.6.6, seen live).
  */
-async function quiet(api: Api, path: string, label: string): Promise<string | undefined> {
-  const { data: inbox } = await api(path + 'inbox');
-  const { data: last } = await api(path + 'message?order=desc&limit=1');
-  if (!Array.isArray(inbox) || inbox.length || !Array.isArray(last) || (last[0] && last[0].type !== 'idle')) throw Error(t().commands.pending(label));
-  return last[0]?.id;
+async function quiet(api: Api, id: string, label: string): Promise<string | undefined> {
+  const { data: active } = await api('session/active');
+  const { data: inbox } = await api('session/' + id + '/inbox');
+  if (!active || !Array.isArray(inbox)) throw unavailable();
+  if (Object.hasOwn(active, id) || inbox.length) throw Error(t().commands.pending(label));
+  return (await api('session/' + id + '/message?order=desc&limit=1')).data[0]?.id;
 }
 
 /** The one user message after `before`, else `unclaimed`: never a guess, never sent again. */
@@ -249,7 +251,7 @@ async function prepare(api: Api, signal: AbortSignal, o: {
     if (i >= 50) throw unavailable();
     await sleep(100, undefined, { signal });
   }
-  const before = o.exclusive ? await quiet(api, path, o.label) : undefined;
+  const before = o.exclusive ? await quiet(api, session.id, o.label) : undefined;
   if ((await api(path + 'form')).data.length) throw unavailable();
   if (o.agent && session.agent !== o.agent) await api(path + 'agent', { agent: o.agent });
   if (!matches(session.model)) await api(path + 'model', { model: selected });
