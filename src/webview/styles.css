@@ -1399,6 +1399,17 @@ textarea:focus-visible {
   margin-top: 4px;
 }
 
+/* P01S31: where a timer the agent set woke it. */
+.timer-woke {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
 .tool.ok .tool-status {
   color: var(--ok);
 }

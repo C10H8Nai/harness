@@ -1,6 +1,10 @@
 import { addressed } from '../core/appearance';
 import { kTokens, type Strings } from './en';
 
+function workLeft(n: number, timers: number): string {
+  return timers === n ? `Таймеров ожидает: ${n}` : timers ? `Фоновых задач и таймеров: ${n}` : `Фоновых задач выполняется: ${n}`;
+}
+
 /**
  * The user in Harness's own words: CEO until they pick a title. CEO doesn't decline; a title or a name would, so in
  * the genitive it follows «пользователя» in quotes, as written.
@@ -216,13 +220,13 @@ export const ru: Strings = {
     },
     stopAll: 'Остановить всех (Esc)',
     stopChoice: {
-      title: (n) => `Фоновых задач выполняется: ${n}. Что остановить?`,
-      noTurn: (n) => `Фоновых задач выполняется: ${n}; их ход уже закончился, отдельно останавливать нечего.`,
+      title: (n, timers) => `${workLeft(n, timers)}. Что остановить?`,
+      noTurn: (n, timers) => `${workLeft(n, timers)}; их ход уже закончился, отдельно останавливать нечего.`,
       failed: (why) => `Не удалось остановить только этот ход: ${why}.`,
       turn: 'Только этот ход',
-      turnHint: 'Фоновые задачи продолжатся и отчитаются в том же блоке',
+      turnHint: 'Фоновые задачи и таймеры продолжатся и отчитаются в том же блоке',
       all: 'Завершить всё',
-      allHint: 'Фоновые задачи тоже завершатся',
+      allHint: 'Фоновые задачи и таймеры тоже завершатся',
       cancel: 'Продолжить (Esc)',
     },
     queue: 'Поставить в очередь (Enter)',
@@ -358,6 +362,11 @@ export const ru: Strings = {
     background: 'Фоновые задачи',
     backgroundRunning: (n) => `Фоновых задач выполняется: ${n}`,
     turnStopped: (n) => `Ход остановлен; фоновых задач выполняется: ${n}`,
+    timer: (what) => (what ? `Таймер: ${what}` : 'Таймер'),
+    timerNext: (at) => (at ? `следующий раз около ${at}` : 'ожидает'),
+    timerWaiting: (at) => (at ? `Ждёт таймер, следующий раз около ${at}` : 'Ждёт таймер'),
+    timerTurnStopped: (at) => (at ? `Ход остановлен; таймер продолжает, следующий раз около ${at}` : 'Ход остановлен; таймер продолжает'),
+    timerWoke: (at) => `${at} разбудил таймер`,
     backgroundStatus: { running: 'выполняется', completed: 'завершена', failed: 'ошибка', stopped: 'остановлена', unknown: 'статус неизвестен' },
     route: {
       defaultModel: 'по умолчанию',

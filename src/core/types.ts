@@ -201,6 +201,8 @@ export interface RunRequest {
   inbox?: RunInbox;
   /** Runs one of the CLI's own commands as is: the adapter writes it in the CLI's syntax and adds nothing to it. */
   native?: { name: string; args: string };
+  /** Timers of this session that ended with their process: resuming it brings them back (P01S31 D7). */
+  restoredTimers?: BackgroundTask[];
 }
 
 export type SteerResult = 'adopted' | 'late' | 'missed' | 'unconfirmed';
@@ -216,7 +218,10 @@ export type SteerResult = 'adopted' | 'late' | 'missed' | 'unconfirmed';
 export interface RunInbox {
   /** A running CLI can accept ordinary steering before its private return channel is ready. */
   memberReady?: Promise<boolean>;
-  /** Directed input is separate from user steering for members that only implement questions. */
+  /**
+   * A teammate's question or answer, apart from the user's steering: some members take only these, and Claude takes them
+   * only in the turn the run was started for, while the user may also break its wait for a timer (P01S31 D4).
+   */
   writeMember?: (text: string) => Promise<SteerResult>;
   write?: (text: string, taken?: (late: boolean) => void, claim?: () => boolean) => Promise<SteerResult>;
   /**
@@ -241,15 +246,18 @@ export type TurnStop = { ok: true } | { ok: false; reason: string };
 export interface StopWork {
   runs: string[];
   tasks: string[];
+  /** How many of `tasks` are timers waiting to go off (P01S31): the choice names them. */
+  timers: number;
   turn: boolean;
 }
 
 export function stopWork(messages: ChatMessage[]): StopWork {
   const live = messages.filter((m) => m.status === 'streaming' || m.status === 'routing');
-  const tasks = (m: ChatMessage) => (m.background ?? []).filter((x) => x.status === 'running').map((x) => x.id);
+  const tasks = (m: ChatMessage) => (m.background ?? []).filter((x) => x.status === 'running');
   return {
     runs: live.map((m) => m.id),
-    tasks: live.flatMap(tasks),
+    tasks: live.flatMap(tasks).map((x) => x.id),
+    timers: live.flatMap(tasks).filter((x) => x.timer).length,
     turn: live.some((m) => m.status === 'streaming' && !m.turnEnded && tasks(m).length > 0),
   };
 }
@@ -323,7 +331,11 @@ export type AgentEvent =
    * What the CLI said about a background task (P01S14): fields it didn't give are left out. `startedAt` only when the
    * CLI gave the time.
    */
-  | { kind: 'background'; id: string; description?: string; startedAt?: number; status?: BackgroundTask['status']; toolId?: string }
+  | { kind: 'background'; id: string; description?: string; startedAt?: number; status?: BackgroundTask['status']; toolId?: string; timer?: TaskTimer }
+  /** The CLI no longer has this repeating or one-off job, so resuming the session can't bring it back (P01S31 D7). */
+  | { kind: 'timer_gone'; id: string }
+  /** A timer the agent set started the turn (P01S31). */
+  | { kind: 'wake'; at: number }
   /** What the CLI said about a sub-agent the run started (P01S30): one update at a time, by the CLI's task id. */
   | { kind: 'subagent'; id: string; update: SubagentUpdate }
   /** The agent's turn ended (`ended`), or a new one began in the same process, e.g. woken by a background task (P01S14). */
@@ -389,6 +401,11 @@ export interface AgentAdapter {
   readonly standing?: { live?: boolean; tools?: string };
   /** The CLI tells the model its working directory itself, so the standing rules leave it out (P01S27 D2 A10). */
   readonly tellsCwd?: boolean;
+  /**
+   * Timers the member sets live in its CLI's process and end once its input closes (P01S31): a side answer keeps its
+   * input too, so they go off there as well.
+   */
+  readonly inputKeepsTimers?: boolean;
   /** Can ask teammates and answer them during a run. Apart from `userQuestions`: a CLI may only reach the user. */
   readonly memberQuestions?: boolean;
   /** Picks the model and effort together, for a CLI whose models need more than the usual order (`usualModel`). */
@@ -438,6 +455,23 @@ export interface BackgroundTask {
   status: 'running' | 'completed' | 'failed' | 'stopped' | 'unknown';
   /** The tool call that started it. */
   toolId?: string;
+  /** Set when it is a timer the agent set for itself (P01S31): it runs until it has gone off for the last time. */
+  timer?: TaskTimer;
+}
+
+/** A timer the agent set with its CLI's own tools (P01S31). */
+export interface TaskTimer {
+  /** Claude's `ScheduleWakeup`, which goes off once, or a `CronCreate` job. */
+  kind: 'wakeup' | 'cron';
+  /** When it goes off next. Missing when that can't be told, as after the first run of a job with unequal gaps. */
+  dueAt?: number;
+  /** A job's schedule, whether it repeats, and how long after the scheduled minute the CLI runs it, if always the same. */
+  cron?: string;
+  recurring?: boolean;
+  offset?: number;
+  /** The session a job belongs to: resuming it brings the job back, unless the CLI no longer has it (`gone`). */
+  session?: string;
+  gone?: boolean;
 }
 /** One thing the CLI said about a sub-agent (P01S30). Fields it didn't give are left out. */
 export type SubagentUpdate =
@@ -498,7 +532,13 @@ export interface ImagePart {
   type: 'image';
   path: string;
 }
-export type Part = TextPart | ToolPart | ImagePart;
+
+/** A timer the agent set woke it here (P01S31). */
+export interface WakePart {
+  type: 'wake';
+  at: number;
+}
+export type Part = TextPart | ToolPart | ImagePart | WakePart;
 
 export interface RouteInfo {
   agent: AgentId;

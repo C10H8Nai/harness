@@ -7,6 +7,12 @@ function ceo(): string {
   return a.kind === 'default' ? 'the CEO' : a.kind === 'named' ? a.text : 'the user';
 }
 
+/** What Stop would end besides the turn: background tasks, timers waiting to go off (P01S31), or both. */
+function workLeft(n: number, timers: number): string {
+  const s = n === 1 ? '' : 's';
+  return timers === n ? `${n} timer${s} waiting` : timers ? `${n} background tasks and timers` : `${n} background task${s} running`;
+}
+
 type Labeled = { label: string; title: string };
 
 /** Token counts as the CLIs show them: 27283 → 27.3k. */
@@ -220,13 +226,14 @@ export const en = {
     } as Record<Exclude<Mode, 'auto'>, string>,
     stopAll: 'Stop everyone (Esc)',
     stopChoice: {
-      title: (n: number) => `${n} background task${n === 1 ? '' : 's'} running. What should stop?`,
-      noTurn: (n: number) => `${n} background task${n === 1 ? '' : 's'} running; the turn ${n === 1 ? 'it' : 'they'} came from is over, so there is no turn to stop on its own.`,
+      // `timers`: how many of the `n` are timers waiting to go off (P01S31).
+      title: (n: number, timers: number) => `${workLeft(n, timers)}. What should stop?`,
+      noTurn: (n: number, timers: number) => `${workLeft(n, timers)}; the turn ${n === 1 ? 'it' : 'they'} came from is over, so there is no turn to stop on its own.`,
       failed: (why: string) => `Couldn't stop only this turn: ${why}.`,
       turn: 'Stop this turn only',
-      turnHint: 'Background tasks go on and report back in the same box',
+      turnHint: 'Background tasks and timers go on and report back in the same box',
       all: 'End everything',
-      allHint: 'Background tasks end too',
+      allHint: 'Background tasks and timers end too',
       cancel: 'Keep going (Esc)',
     },
     queue: 'Add to the queue (Enter)',
@@ -368,6 +375,12 @@ export const en = {
     background: 'Background tasks',
     backgroundRunning: (n: number) => `${n} background task${n === 1 ? '' : 's'} running`,
     turnStopped: (n: number) => `Turn stopped; ${n} background task${n === 1 ? '' : 's'} still running`,
+    // `at`: when, as a time of day; empty when it can't be told (P01S31).
+    timer: (what: string) => (what ? `Timer: ${what}` : 'Timer'),
+    timerNext: (at: string) => (at ? `next about ${at}` : 'waiting'),
+    timerWaiting: (at: string) => (at ? `Waiting for a timer, next about ${at}` : 'Waiting for a timer'),
+    timerTurnStopped: (at: string) => (at ? `Turn stopped; the timer goes on, next about ${at}` : 'Turn stopped; the timer goes on'),
+    timerWoke: (at: string) => `${at} woken by a timer`,
     backgroundStatus: { running: 'running', completed: 'completed', failed: 'failed', stopped: 'stopped', unknown: 'status unknown' } as Record<
       'running' | 'completed' | 'failed' | 'stopped' | 'unknown',
       string

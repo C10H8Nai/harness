@@ -70,6 +70,12 @@ export const zhTW: Prompts = {
   namesChanged: (roster) =>
     `（這個對話裡的名字改了。現在是：${roster}。同事的訊息用這些名字標示，用其中任何一個 @ 名字都能叫到那位同事。）`,
 
+  get waitNote() {
+    return `\n（這是你在等背景工作或計時器時${ceo('lr')}送來的，現在就回應。除非這則訊息要求改變，原本等的工作或計時器照舊。）`;
+  },
+  timersBack: (ids) =>
+    `[Harness] 你的計時器已經隨上一次執行結束，但接回這個 session 時，下列排程又恢復了：${ids.join('、')}。先用 CronDelete 逐一取消，再做其他事。下面的訊息有要求時才重新設定計時器。回覆裡不必提到這件事。`,
+
   sideNote: '\n\n[Harness] 這是唯讀旁答。在這裡點名不會通知同事，請勿聲稱已交棒或會替對方執行。',
 
   handoff: (single, quoted) =>

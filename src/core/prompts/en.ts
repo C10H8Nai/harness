@@ -104,6 +104,15 @@ export const en = {
     return `\n(${ceo(true)} sent this while you are working on this reply. Take it into account from your next step on, in this same reply.)`;
   },
 
+  /** After a CEO message that reaches an agent between turns, waiting for a background task or a timer (P01S31 D4). */
+  get waitNote() {
+    return `\n(${ceo(true)} sent this while you are waiting for a background task or a timer. Answer it now. What you are waiting for goes on, unless this message asks to change it.)`;
+  },
+
+  /** Resuming the session brought back jobs that were stopped with its last run (P01S31 D7). */
+  timersBack: (ids: string[]) =>
+    `[Harness] Your timers ended with your previous run, but resuming this session brought these jobs back: ${ids.join(', ')}. Before anything else, cancel each of them with CronDelete. Set a timer again only if the message below asks for it. Don't mention this in your reply.`,
+
   sideNote: '\n\n[Harness] This is a read-only side answer. Mentions here do not contact teammates. Do not promise or report a handoff.',
 
   handoff: (single: string | undefined, quoted: string) =>
