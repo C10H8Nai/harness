@@ -1016,15 +1016,15 @@ export class Controller implements vscode.Disposable {
       case 'send': case 'stop': case 'review': case 'fix': case 'rerun': case 'debate': case 'continueTeam': case 'unqueue': case 'sendQueued': case 'retract':
         return session.run(m, phone);
       case 'listCommands':
-        return this.postCommands(session, m.agent);
+        return this.postCommands(session, m.agent, (['readonly', 'auto', 'full'] as const).find((a) => a === m.autonomy) ?? 'readonly');
       case 'nativeCommand': {
         session.usePrefs(m.prefs);
         // Typed in a chat this tab no longer shows (e.g. switched from the phone): it goes nowhere.
         if (m.chat !== session.orch.conversation.id) return void vscode.window.showWarningMessage(t().commands.otherChat);
         // Not queued behind other work: the orchestrator refuses it while this member is busy. The list is read
         // again now, so a command or skill removed since the menu opened is not sent as a prompt.
-        const lookup = () =>
-          this.commandsOf(m.agent).then(
+        const lookup = (autonomy: Autonomy) =>
+          this.commandsOf(m.agent, autonomy).then(
             (list) => ({ command: list.find((c) => c.name === m.name) }),
             (e) => ({ error: e instanceof Error ? e.message : String(e) }),
           );
@@ -1160,17 +1160,20 @@ export class Controller implements vscode.Disposable {
   }
 
   /** A member's commands for the workspace folder, read from its CLI each time: skills come and go. */
-  private commandsOf(agent: AgentId): Promise<NativeCommand[]> {
+  private commandsOf(agent: AgentId, autonomy: Autonomy): Promise<NativeCommand[]> {
     const adapter = this.adapters[agent];
     if (!adapter?.listCommands) return Promise.reject(new Error(t().commands.unsupported(agentName(agent))));
-    return adapter.listCommands(this.cwd());
+    return adapter.listCommands(this.cwd(), autonomy);
   }
 
-  /** Only the tab that opened the menu gets the list: another may be in another member's menu. */
-  private async postCommands(session: ChatSession, agent: AgentId): Promise<void> {
-    const msg: ToWebview = await this.commandsOf(agent).then(
-      (commands) => ({ type: 'commands', agent, commands }),
-      (e) => ({ type: 'commands', agent, error: e instanceof Error ? e.message : String(e) }),
+  /**
+   * Only the tab that opened the menu gets the list: another may be in another member's menu. It is for the access
+   * asked with: a list for another one is not used there (P01S16C02 D0).
+   */
+  private async postCommands(session: ChatSession, agent: AgentId, autonomy: Autonomy): Promise<void> {
+    const msg: ToWebview = await this.commandsOf(agent, autonomy).then(
+      (commands) => ({ type: 'commands', agent, autonomy, commands }),
+      (e) => ({ type: 'commands', agent, autonomy, error: e instanceof Error ? e.message : String(e) }),
     );
     void session.webview?.postMessage(msg);
   }

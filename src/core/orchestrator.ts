@@ -52,6 +52,7 @@ import {
   type StopWork,
   type TurnStop,
   sameStopWork,
+  shownAutonomy,
   stopWork,
 } from './types';
 
@@ -728,7 +729,7 @@ export class Orchestrator {
     agent: AgentId,
     name: string,
     args: string,
-    lookup: () => Promise<{ command?: NativeCommand; error?: string }>,
+    lookup: (autonomy: Autonomy) => Promise<{ command?: NativeCommand; error?: string }>,
     prefs: Prefs,
   ): Promise<void> {
     // The chat the CEO typed in: the CLI's list takes a while, and the panel may show another chat by then.
@@ -738,12 +739,15 @@ export class Orchestrator {
     const userIdx = conv.messages.indexOf(user);
     const line = `/${name}${args ? ' ' + args : ''}`;
     const msg = this.add({ role: 'agent', agent, parts: [], status: 'streaming', replyTo: user.id, subtitle: line, command: line });
-    const choose = () => this.deps.router.forAgent(agent, text, this.routeContext(prefs, userIdx), undefined, this.lastTier(agent, userIdx));
+    // The access the picker shows, which in brainstorm mode is the brainstorm setting: the list, the run and a
+    // compaction all use this one (P01S16C02 D0).
+    const autonomy = shownAutonomy(prefs, this.discussionAutonomy());
+    const choose = () => this.deps.router.forAgent(agent, text, { ...this.routeContext(prefs, userIdx), autonomy }, undefined, this.lastTier(agent, userIdx));
     try {
       const ac = this.track(msg.id);
       let listed: { command?: NativeCommand; error?: string };
       try {
-        listed = await lookup();
+        listed = await lookup(autonomy);
       } finally {
         this.controllers.delete(ac);
       }
@@ -763,7 +767,7 @@ export class Orchestrator {
         return await this.readHung(conv, msg, choose);
       }
       if (command!.kind === 'compact') {
-        await this.compactSession(agent, route.model, args, msg);
+        await this.compactSession(agent, route.model, route.autonomy, args, msg);
         return await this.readHung(conv, msg, choose);
       }
       // A query on a chat the member hasn't joined yet stays out of its sessions.
@@ -796,18 +800,24 @@ export class Orchestrator {
   }
 
   /** Compacts this chat's session of the member; the next message carries on in the same session. */
-  private async compactSession(agent: AgentId, model: string | undefined, instructions: string, msg: ChatMessage): Promise<void> {
+  private async compactSession(agent: AgentId, model: string | undefined, autonomy: Autonomy, instructions: string, msg: ChatMessage): Promise<void> {
     const conv = this.conversation;
     const session = conv.sessions[agent]!;
     const ac = this.track(msg.id);
     try {
       const standing = this.standingInput(agent);
-      const out = await this.deps.adapters[agent].compact!({ sessionId: session.id, cwd: this.deps.cwd(), model, instructions: instructions || undefined, systemPrompt: standingRules(standing) }, ac.signal);
+      const adapter = this.deps.adapters[agent];
+      const out = await adapter.compact!({ sessionId: session.id, cwd: this.deps.cwd(), autonomy, model, instructions: instructions || undefined, systemPrompt: standingRules(standing) }, ac.signal);
       if (ac.signal.aborted) msg.status = 'stopped';
       else if (out.ok) {
         msg.status = 'done';
         // A compacted session goes on with the standing rules it was given: no need to tell it them again (P01S27 D3).
-        Object.assign(session, { rules: rulesVersion(standing), teammates: teamKey(standing.team) });
+        // A CLI that has them only in the conversation may keep no more than a summary: the next turn tells them again.
+        if (adapter.standing) Object.assign(session, { rules: rulesVersion(standing), teammates: teamKey(standing.team) });
+        else {
+          delete session.rules;
+          delete session.teammates;
+        }
         // The member card shows the size the CLI reports after compacting, against the window it already knew (P01S12).
         if (out.after !== undefined) session.context = { used: out.after, ...(session.context?.limit && { limit: session.context.limit }) };
         const c = t().commands;
@@ -1766,8 +1776,11 @@ export class Orchestrator {
           answering: o.answering,
           native: o.native,
         };
-        // A command goes to the CLI as typed, without anything told along with it.
-        const told = o.native && session ? { names: session.names, teammates: session.teammates, rules: session.rules } : { names, teammates, rules };
+        // A command goes to the CLI as typed, without anything told along with it. One that opens the session tells it
+        // the standing rules only where the CLI takes them apart from the conversation (P01S16C02 D3).
+        const told = !o.native ? { names, teammates, rules }
+          : session ? { names: session.names, teammates: session.teammates, rules: session.rules }
+          : adapter.standing ? { names, teammates, rules } : { names };
         // Whether the CLI took the prompt in. One that failed before that told its session nothing: the session stays as
         // it was, so the next turn brings the same messages again.
         let reached = false;

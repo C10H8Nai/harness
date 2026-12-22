@@ -5,11 +5,11 @@ import { exhaustedUntil, spentUntil } from '../core/quota';
 import { agentName, setLooks } from '../core/appearance';
 import { panelMemory } from '../core/restore';
 import { registerMembers } from '../core/roster';
-import { waitingForUser, sameStopWork, stopWork, type QuestionCard, type AgentId, type ChatMessage, type Mode, type PreferencePick, type Prefs, type ViewState } from '../core/types';
+import { waitingForUser, sameStopWork, stopWork, type QuestionCard, type ChatMessage, type Mode, type PreferencePick, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
 import { ViewReceiver } from '../viewSync';
-import { Composer, type ComposerHandle, type CommandLists } from './components/Composer';
+import { Composer, commandKey, type ComposerHandle, type CommandLists } from './components/Composer';
 import { EmptyState } from './components/EmptyState';
 import { QueueList } from './components/QueueList';
 import { Header } from './components/Header';
@@ -104,8 +104,8 @@ export function App() {
       if (e.data?.type === 'mention') setMention(e.data.name);
       if (e.data?.type === 'draft') setDraft(e.data.text);
       if (e.data?.type === 'commands') {
-        const { agent, commands: list, error } = e.data;
-        setCommands((c) => ({ ...c, [agent as AgentId]: { list, error } }));
+        const { agent, autonomy, commands: list, error } = e.data;
+        setCommands((c) => ({ ...c, [commandKey(agent, autonomy)]: { list, error } }));
       }
     };
     const refreshHistory = () => post({ type: 'syncHistory' });

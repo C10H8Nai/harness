@@ -1412,16 +1412,17 @@ process.stdin.on('end', () => {
       webview.send({ type: 'nativeCommand', text: `@${agent} /${name}${args ? ' ' + args : ''}`, agent, name, args, prefs: p, chat: last()!.conversation.id });
     webview.send({ type: 'ready' });
     await until(() => last()?.agents.find((a) => a.id === 'codex')?.installed, 'agents detected');
-    assert.deepEqual(last()!.agents.filter((a) => a.commands).map((a) => a.id), ['claude', 'codex']);
+    assert.deepEqual(last()!.agents.filter((a) => a.commands).map((a) => a.id), ['claude', 'codex', 'gemini']);
 
-    // The menu: each member's own list.
-    webview.send({ type: 'listCommands', agent: 'claude' });
-    webview.send({ type: 'listCommands', agent: 'codex' });
+    // The menu: each member's own list, for the access asked with (P01S16C02 D0).
+    webview.send({ type: 'listCommands', agent: 'claude', autonomy: 'auto' });
+    webview.send({ type: 'listCommands', agent: 'codex', autonomy: 'auto' });
     const lists = await until(() => {
       const got = webview.posted.filter((m) => m.type === 'commands');
       return got.length >= 2 ? got : undefined;
     }, 'command lists');
     const names = (agent: string) => lists.find((m) => m.agent === agent).commands.map((c: any) => `${c.name}:${c.kind}`);
+    assert.deepEqual(lists.map((m) => m.autonomy), ['auto', 'auto']);
     assert.deepEqual(names('claude'), ['compact:compact', 'clear:reset', 'model:builtin', 'greet:prompt']);
     assert.deepEqual(names('codex'), ['compact:compact', 'agents-echo:prompt']);
 

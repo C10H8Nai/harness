@@ -3,7 +3,7 @@ import { agentName, lookOf, mentionLabel, mentionTarget } from '../../core/appea
 import { usable } from '../../core/members';
 import { acceptDraft, appendDraft, chatMissingNote, draftOf } from '../../core/restore';
 import { pickedFor, ROLE_OF_MODE } from '../../core/roles';
-import { AGENT_LABELS, parseNativeCommand, type AgentId, type AgentSession, type AgentView, type Autonomy, type ComposerDraft, type Mode, type NativeCommand, type PreferencePick, type Prefs, type Profile, type SendMode } from '../../core/types';
+import { AGENT_LABELS, COMMAND_QUERY, commandName, parseNativeCommand, shownAutonomy, type AgentId, type AgentSession, type AgentView, type Autonomy, type ComposerDraft, type Mode, type NativeCommand, type PreferencePick, type Prefs, type Profile, type SendMode } from '../../core/types';
 import { t } from '../../i18n';
 import { IMAGE_FILE, isMedia } from '../../core/paths';
 import type { ToWebview } from '../../protocol';
@@ -29,7 +29,9 @@ export interface ComposerHandle {
 }
 
 /** Each member's commands as the host last read them; `error` when its CLI couldn't list them. */
-export type CommandLists = Partial<Record<AgentId, { list?: NativeCommand[]; error?: string }>>;
+/** A member's commands for one access, under `commandKey`: an OpenCode list depends on the access (P01S16C02 D0). */
+export type CommandLists = Partial<Record<string, { list?: NativeCommand[]; error?: string }>>;
+export const commandKey = (agent: AgentId, autonomy: Autonomy): string => `${agent}|${autonomy}`;
 
 interface Props {
   blocked?: boolean;
@@ -322,7 +324,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   const c = s.composer;
   // In brainstorm mode the access picker shows and sets the brainstorm setting, the one those runs use.
   const brainstorm = prefs.mode === 'brainstorm';
-  const access = brainstorm ? (discussionAutonomy ?? 'readonly') : prefs.autonomy;
+  const access = shownAutonomy(prefs, discussionAutonomy);
   // Attachments are part of the draft too: with any of them the CEO is already writing their own message.
   const offer = attachments.length || attaching > 0 ? undefined : offeredSuggestion(suggestion, text);
   const autoMode = owner
@@ -371,14 +373,18 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
 
   // `@member /query` at the start, up to the caret: the member's commands. The list is re-read each time it opens.
   const updateSlash = (value: string, caret: number) => {
-    const m = /^@([\p{L}\p{N}_-]+)\s+\/([\w.:-]*)$/u.exec(value.slice(0, caret));
+    const m = COMMAND_QUERY.exec(value.slice(0, caret));
     const member = m && commandMember(m[1]);
     if (!m || !member) return setSlash(null);
-    if (slash?.agent !== member.id) post({ type: 'listCommands', agent: member.id });
+    if (slash?.agent !== member.id) post({ type: 'listCommands', agent: member.id, autonomy: access });
     setSlash({ agent: member.id, query: m[2], start: caret - m[2].length - 1 });
     setActive(0);
   };
-  const slashList = slash ? commands[slash.agent] : undefined;
+  // The access changed under an open menu: another access may list other commands (OpenCode's project ones).
+  useEffect(() => {
+    if (slash && !commands[commandKey(slash.agent, access)]) post({ type: 'listCommands', agent: slash.agent, autonomy: access });
+  }, [access]);
+  const slashList = slash ? commands[commandKey(slash.agent, access)] : undefined;
   const slashOptions = (() => {
     if (!slash || !slashList?.list) return [];
     const q = slash.query.toLowerCase();
@@ -387,8 +393,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     return [...hits.filter((o) => o.name.toLowerCase().startsWith(q)), ...hits.filter((o) => !o.name.toLowerCase().startsWith(q))].slice(0, MENU_SIZE);
   })();
   const slashLabel = slash ? (agents.find((a) => a.id === slash.agent)?.label ?? slash.agent) : '';
+  // A name the composer couldn't read back would go out as a prompt: offered, but not to pick.
   const blockedReason = (o: NativeCommand, label: string) =>
-    o.kind === 'builtin' ? s.commands.builtin(label, o.name) : o.kind === 'reset' ? s.commands.reset(o.name) : undefined;
+    o.kind === 'builtin' ? s.commands.builtin(label, o.name) : o.kind === 'reset' ? s.commands.reset(o.name)
+      : !commandName(o.name) ? s.commands.unreadableName(label, o.name) : undefined;
 
   const insertCommand = (o: NativeCommand) => {
     if (!slash || blockedReason(o, slashLabel)) return;
@@ -403,9 +411,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   /** Why `@member /name` can't be sent now; undefined when it can. Nothing unlisted goes out as a prompt. */
   const commandProblem = (member: AgentView, name: string, args: string): string | undefined => {
     const cm = s.commands;
-    const listed = commands[member.id];
+    const listed = commands[commandKey(member.id, access)];
     if (!listed || (!listed.list && !listed.error)) {
-      post({ type: 'listCommands', agent: member.id });
+      post({ type: 'listCommands', agent: member.id, autonomy: access });
       return cm.loading(member.label);
     }
     if (listed.error) return cm.failed(member.label, listed.error);

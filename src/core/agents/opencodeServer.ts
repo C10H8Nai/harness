@@ -10,6 +10,8 @@ import { turnText } from '../prompts/assemble';
 import { OpenCodeMembers, openCodeForm, type OpenCodeTimers } from './opencodeQuestions';
 
 type Options = {
+  /** The member's name, in what the panel says about its commands. */
+  label: string;
   binary: string;
   config: (tools: string[]) => string;
   env: NodeJS.ProcessEnv;
@@ -23,8 +25,12 @@ type Options = {
   handle(event: object): void;
 };
 
-const unavailable = () => Error(t().question.opencodeUnavailable);
-const lost = () => Error(t().question.opencodeLost);
+/** Nothing reached the server. */
+class Unavailable extends Error {}
+/** The connection broke: what was sent may or may not have arrived. */
+class Lost extends Error {}
+const unavailable = () => new Unavailable(t().question.opencodeUnavailable);
+const lost = () => new Lost(t().question.opencodeLost);
 const safeId = (s: unknown): s is string => typeof s === 'string' && /^[A-Za-z0-9_-]+$/.test(s);
 
 /** Do not attach to a desktop instance, inherit a server credential, or follow redirects. */
@@ -67,12 +73,17 @@ class PrivateServer {
     if (denied.status !== 401) throw unavailable();
   }
 
-  async api(path: string, body?: object, method = body ? 'POST' : 'GET'): Promise<any> {
-    const response = await fetch(this.base + '/api/' + path, {
+  /** The response as it came, for a caller that tells some failures apart. */
+  raw(path: string, body?: object, method = body ? 'POST' : 'GET'): Promise<Response> {
+    return fetch(this.base + '/api/' + path, {
       method, redirect: 'error', signal: AbortSignal.any([this.signal, AbortSignal.timeout(10000)]),
       headers: { Authorization: this.auth, 'Content-Type': 'application/json' },
       body: body && JSON.stringify(body),
     });
+  }
+
+  async api(path: string, body?: object, method = body ? 'POST' : 'GET'): Promise<any> {
+    const response = await this.raw(path, body, method);
     if (!response.ok) {
       await response.body?.cancel();
       throw lost();
@@ -101,11 +112,180 @@ class PrivateServer {
   }
 }
 
+/** How long a command's user message may take to turn up. */
+const CLAIM_MS = 15_000;
+/** How long a compaction may take. */
+const COMPACT_MS = 180_000;
+
+type Api = (path: string, body?: object, method?: string) => Promise<any>;
+
+/**
+ * Nothing waits in the session's inbox and nothing runs in it (P01S16C02 D5): what turns up next is ours. The last
+ * message's ID, if any. That message says nothing about it: a stopped turn leaves no idle, and a model change comes
+ * after one (2.6.6, seen live).
+ */
+async function quiet(api: Api, id: string, label: string): Promise<string | undefined> {
+  const { data: active } = await api('session/active');
+  const { data: inbox } = await api('session/' + id + '/inbox');
+  if (!active || !Array.isArray(inbox)) throw unavailable();
+  if (Object.hasOwn(active, id) || inbox.length) throw Error(t().commands.pending(label));
+  return (await api('session/' + id + '/message?order=desc&limit=1')).data[0]?.id;
+}
+
+/** The one user message after `before`, else `unclaimed`: never a guess, never sent again. */
+async function claim(api: Api, path: string, before: string | undefined, unclaimed: () => Error, signal: AbortSignal): Promise<string> {
+  const deadline = Date.now() + CLAIM_MS;
+  for (;;) {
+    const { data } = await api(path + 'message?order=desc&limit=32');
+    const at = before ? data.findIndex((m: any) => m.id === before) : data.length;
+    if (at < 0) throw unclaimed();
+    const users = data.slice(0, at).filter((m: any) => m.type === 'user');
+    if (users.length > 1 || (users.length === 1 && !safeId(users[0].id))) throw unclaimed();
+    if (users.length === 1) return users[0].id;
+    if (Date.now() > deadline) throw unclaimed();
+    await sleep(200, undefined, { signal });
+  }
+}
+
+/**
+ * The CLI's commands for `cwd` (P01S16C02 D4), from a private server that runs nothing. Right after it starts the list
+ * is still filling in (2.6.6, seen live): it counts once it has stayed the same for a second.
+ */
+export async function serverCommands(o: { binary: string; cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal; timeoutMs?: number }): Promise<{ name: string; description: string }[]> {
+  const server = new PrivateServer(o.signal ?? new AbortController().signal);
+  try {
+    await server.start(o.binary, o.cwd, o.env);
+    const deadline = Date.now() + (o.timeoutMs ?? 10_000);
+    let last = '';
+    let since = Date.now();
+    for (;;) {
+      const { data } = await server.api('command?location[directory]=' + encodeURIComponent(o.cwd));
+      if (!Array.isArray(data)) throw unavailable();
+      const list = data.filter((c: any) => typeof c?.name === 'string' && c.name)
+        .map((c: any) => ({ name: String(c.name), description: typeof c.description === 'string' ? c.description : '' }));
+      const key = JSON.stringify(list);
+      if (key !== last) [last, since] = [key, Date.now()];
+      else if (list.length && Date.now() - since >= 1000) return list;
+      if (Date.now() > deadline) throw unavailable();
+      await sleep(250, undefined, { signal: server.signal });
+    }
+  } catch (e) {
+    // Said under "can't read the commands": nothing about question cards.
+    throw e instanceof Unavailable || e instanceof Lost || e instanceof TypeError || server.signal.aborted ? Error(t().cli.timedOut('OpenCode')) : e;
+  } finally {
+    await server.close();
+  }
+}
+
+/**
+ * Compacts the session (P01S16C02 D5) with the agent and model this chat runs it with now. The compaction's own record
+ * says how it went: the end of the work after it only says it is over.
+ */
+export async function compactSession(o: {
+  label: string; binary: string; cwd: string; env: NodeJS.ProcessEnv; sessionId: string; agent?: string; agents: string[]; model?: string; signal: AbortSignal;
+}): Promise<{ ok: boolean; error?: string }> {
+  const server = new PrivateServer(o.signal);
+  let sent = false;
+  try {
+    // Never a new session in its place.
+    if (!safeId(o.sessionId)) throw unavailable();
+    await server.start(o.binary, o.cwd, o.env);
+    const api = server.api.bind(server);
+    const { session } = await prepare(api, server.signal, { ...o, exclusive: true });
+    const path = 'session/' + session.id + '/';
+    sent = true;
+    const { data: entry } = await api(path + 'compact', {});
+    if (entry?.type !== 'compaction' || !safeId(entry.id)) throw lost();
+    const deadline = Date.now() + COMPACT_MS;
+    for (;;) {
+      const { data } = await api(path + 'message?order=desc&limit=32');
+      const at = data.findIndex((m: any) => m.id === entry.id);
+      const own = data[at];
+      // 2.6.6: running, completed or failed.
+      if (own?.status === 'completed') return { ok: true };
+      if (own?.status === 'failed') return { ok: false, error: t().commands.compactFailed(o.label, own.error?.message || own.error?.type || '?') };
+      // Work that ended badly after it, with the compaction never finished: it won't be.
+      const end = at > 0 ? data.slice(0, at).filter((m: any) => m.type === 'idle').at(-1) : undefined;
+      if (end && end.outcome !== 'succeeded') return { ok: false, error: t().commands.compactFailed(o.label, end.error?.message || end.outcome) };
+      if (Date.now() > deadline) return { ok: false, error: t().commands.compactFailed(o.label, t().cli.timedOut('OpenCode')) };
+      await sleep(500, undefined, { signal: server.signal });
+    }
+  } catch (e) {
+    if (o.signal.aborted) return { ok: false, error: t().cli.stopped };
+    return { ok: false, error: commandError(server.signal.aborted ? lost() : e, o.label, sent).message };
+  } finally {
+    await server.close();
+  }
+}
+
+/**
+ * The chat's session on this server, checked and set to the agent and model of this run. A command or a compaction
+ * (`exclusive`) first finds the session with nothing going on, before anything in it changes (P01S16C02 D5); `before`
+ * is its last message then.
+ */
+async function prepare(api: Api, signal: AbortSignal, o: {
+  label: string; cwd: string; sessionId?: string; title?: string; agent?: string; agents: string[]; model?: string;
+  /** The member tools' MCP server, which must be connected first. */
+  mcp?: string;
+  exclusive?: boolean;
+}): Promise<{ session: any; before?: string }> {
+  const model = o.model?.match(/^([^/]+)\/([^#]+)(?:#(.+))?$/);
+  if (o.model && !model) throw unavailable();
+  const selected = model && { providerID: model[1], id: model[2], variant: model[3] };
+  const matches = (actual: any) => !selected || (actual?.providerID === selected.providerID &&
+    actual.id === selected.id && (!selected.variant || selected.variant === actual.variant));
+  if (o.sessionId && !safeId(o.sessionId)) throw unavailable();
+  const { data: session } = o.sessionId ? await api('session/' + o.sessionId) :
+    // The automatic title request forces reasoning_effort=none, which some LM Studio templates reject.
+    await api('session', { location: { directory: o.cwd }, agent: o.agent, model: selected ?? undefined,
+      title: o.title?.trim() || 'Harness ' + new Date().toISOString() });
+  if (!safeId(session.id) || (o.sessionId && session.id !== o.sessionId) ||
+      !session.location?.directory || resolve(session.location.directory) !== resolve(o.cwd) || session.permissions?.length) throw unavailable();
+  const root = 'session/' + session.id;
+  const path = root + '/';
+  // The server registers built-ins before loading the location's config and MCP servers.
+  for (let i = 0; ; i++) {
+    const { data } = await api('agent');
+    const connected = !o.mcp || (await api('mcp')).data.some((x: any) => x.name === o.mcp && x.status?.status === 'connected');
+    if (connected && o.agents.every((id) => data.some((x: any) => x.id === id))) break;
+    if (i >= 50) throw unavailable();
+    await sleep(100, undefined, { signal });
+  }
+  const before = o.exclusive ? await quiet(api, session.id, o.label) : undefined;
+  if ((await api(path + 'form')).data.length) throw unavailable();
+  if (o.agent && session.agent !== o.agent) await api(path + 'agent', { agent: o.agent });
+  if (!matches(session.model)) await api(path + 'model', { model: selected });
+  const checked = (await api(root)).data;
+  if (checked.id !== session.id || (o.agent && checked.agent !== o.agent) || !matches(checked.model)) throw unavailable();
+  return { session, before };
+}
+
+/** Why the server turned a command down, by its error's tag (2.6.6): no such command, no such session, or its words. */
+async function refusal(response: Response, label: string, name: string): Promise<Error> {
+  const body = await response.json().catch(() => undefined);
+  if (body?._tag === 'CommandNotFoundError') return Error(t().commands.missing(label, name));
+  if (body?._tag === 'SessionNotFoundError') return Error(t().commands.sessionGone(label));
+  return typeof body?.message === 'string' && body.message ? Error(t().commands.refused(label, name, body.message)) : lost();
+}
+
+/**
+ * A command's or a compaction's failure in its own words: the question-card wording is about something it doesn't do.
+ * `sent`: whether it may have reached the server.
+ */
+function commandError(e: unknown, label: string, sent: boolean): Error {
+  const broken = e instanceof Lost || e instanceof TypeError;
+  if (e instanceof Unavailable || (broken && !sent)) return Error(t().commands.serverUnavailable(label));
+  if (broken) return Error(t().commands.serverLost(label));
+  return e instanceof Error ? e : Error(String(e));
+}
+
 /** Only return false before the first input is attempted. A missing receipt is never a reason to replay. */
 export async function runInteractive(o: Options): Promise<boolean> {
   const { req, timers, handle } = o;
   const server = new PrivateServer(o.signal);
-  const mcp = req.memberTool && new OpenCodeMembers(req.memberTool, req.cwd);
+  // A command of the CLI's own asks neither the user nor a teammate (agent-capabilities spec, P01S16C02 D5).
+  const mcp = req.memberTool && !req.native ? new OpenCodeMembers(req.memberTool, req.cwd) : undefined;
+  const asks = !req.textTurn && !req.native;
   const forms = new Map<string, (ok: boolean) => void>();
   const acknowledge = (id: string, ok: boolean) => {
     const finish = forms.get(id);
@@ -118,8 +298,8 @@ export async function runInteractive(o: Options): Promise<boolean> {
   let attempted = false;
   let writable = false;
   try {
-    const config = JSON.parse(o.config(req.textTurn ? [] : ['question', ...(mcp?.names ?? [])]));
-    if (req.textTurn) {
+    const config = JSON.parse(o.config(asks ? ['question', ...(mcp?.names ?? [])] : []));
+    if (!asks) {
       // Even full-access agents can have the question tool enabled in their own config.
       const deny = { action: 'question', resource: '*', effect: 'deny' };
       config.permissions.push(deny);
@@ -128,47 +308,34 @@ export async function runInteractive(o: Options): Promise<boolean> {
     if (mcp) config.mcp = await mcp.listen();
     await server.start(o.binary, req.cwd, { ...o.env, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) });
     const api = server.api.bind(server);
-    const model = req.model?.match(/^([^/]+)\/([^#]+)(?:#(.+))?$/);
-    if (req.model && !model) throw unavailable();
-    const selected = model && { providerID: model[1], id: model[2], variant: model[3] };
-    const matches = (actual: any) => !selected || (actual?.providerID === selected.providerID &&
-      actual.id === selected.id && (!selected.variant || selected.variant === actual.variant));
-    if (req.sessionId && !safeId(req.sessionId)) throw unavailable();
-    const { data: session } = req.sessionId ? await api('session/' + req.sessionId) :
-      // The automatic title request forces reasoning_effort=none, which some LM Studio templates reject.
-      await api('session', { location: { directory: req.cwd }, agent: o.agent, model: selected ?? undefined,
-        title: req.sessionTitle?.trim() || 'Harness ' + new Date().toISOString() });
-    if (!safeId(session.id) || (req.sessionId && session.id !== req.sessionId) ||
-        !session.location?.directory || resolve(session.location.directory) !== resolve(req.cwd) || session.permissions?.length) throw unavailable();
-    const root = 'session/' + session.id;
-    const path = root + '/';
-    // The server registers built-ins before loading the location's config and MCP servers.
-    for (let i = 0; ; i++) {
-      const { data } = await api('agent');
-      const connected = !mcp || (await api('mcp')).data.some((x: any) => x.name === mcp.name && x.status?.status === 'connected');
-      if (connected && o.agents.every((id) => data.some((x: any) => x.id === id))) break;
-      if (i >= 50) throw unavailable();
-      await sleep(100, undefined, { signal: server.signal });
-    }
-    if ((await api(path + 'form')).data.length) throw unavailable();
-    if (o.agent && session.agent !== o.agent) await api(path + 'agent', { agent: o.agent });
-    if (!matches(session.model)) {
-      await api(path + 'model', { model: selected });
-    }
-    const checked = (await api(root)).data;
-    if (checked.id !== session.id || (o.agent && checked.agent !== o.agent) ||
-        !matches(checked.model)) throw unavailable();
+    const { session, before } = await prepare(api, server.signal, {
+      label: o.label, cwd: req.cwd, sessionId: req.sessionId, title: req.sessionTitle, agent: o.agent, agents: o.agents,
+      model: req.model, mcp: mcp?.name, exclusive: !!req.native,
+    });
+    const path = 'session/' + session.id + '/';
 
     async function prompt(text: string): Promise<string> {
       const { data } = await api(path + 'prompt', { text, delivery: 'steer' });
       if (data?.sessionID !== session.id || data.type !== 'user' || !safeId(data.id)) throw lost();
       return data.id;
     }
+
+    /**
+     * The CLI's own command (P01S16C02 D5). The server answers 204 without the message it starts: the session had
+     * nothing else going on (`prepare`), so the one user message that turns up after it is the command's.
+     */
+    async function command(native: { name: string; args: string }): Promise<string> {
+      const response = await server.raw(path + 'command', { name: native.name, text: native.args });
+      if (!response.ok) throw await refusal(response, o.label, native.name);
+      await response.body?.cancel();
+      return claim(api, path, before, () => Error(t().commands.unclaimed(o.label, native.name)), server.signal);
+    }
     attempted = true;
     let cancelled = false;
     if (req.textTurn && !req.textTurn()) throw Error(t().question.localUnavailable);
     // How to use them is in the standing rules. Named here too, or a local model at times answers as if it had none.
-    let first = await prompt(req.textTurn ? o.prompt : turnText(req.turn ?? o.prompt, { tools: ['question', ...(mcp?.names ?? [])] }));
+    let first = req.native ? await command(req.native)
+      : await prompt(req.textTurn ? o.prompt : turnText(req.turn ?? o.prompt, { tools: ['question', ...(mcp?.names ?? [])] }));
     handle({ sessionID: session.id });
     if (req.inbox && mcp) {
       writable = true;
@@ -244,7 +411,7 @@ export async function runInteractive(o: Options): Promise<boolean> {
           continue;
         }
         writable = false;
-        if (idle.outcome !== 'succeeded') throw Error(idle.error?.message || t().question.opencodeLost);
+        if (idle.outcome !== 'succeeded') throw idle.error?.message ? Error(idle.error.message) : lost();
         return true;
       }
 
@@ -290,6 +457,8 @@ export async function runInteractive(o: Options): Promise<boolean> {
       await sleep(waiting.size ? 800 : 200, undefined, { signal: server.signal });
     }
   } catch (e) {
+    // A command has nothing to fall back on (P01S16C02 D5).
+    if (req.native && !o.signal.aborted) throw commandError(server.signal.aborted ? lost() : e, o.label, attempted);
     if (!attempted && !o.signal.aborted) return false;
     throw server.signal.aborted || e instanceof TypeError ? lost() : e;
   } finally {
