@@ -288,6 +288,8 @@ class TurnState {
   private text = '';
   /** Whether the agent itself said anything: Harness's own notices don't make an answer. */
   private said = false;
+  /** A CLI held to its access was refused something and has said nothing since. */
+  private refused = false;
   /** The start of a reply while it still reads like the quota notice: held back until it either is one or isn't. */
   private held?: string;
   private toolsSinceText = false;
@@ -440,7 +442,10 @@ class TurnState {
     // Never "always": every request is judged on its own.
     const pick = d.allow ? kinds.find((o) => o.kind === 'allow_once') : (kinds.find((o) => o.kind === 'reject_once') ?? kinds.find((o) => /reject/.test(o.kind ?? '')));
     // Shown where it happened (D8), so a refusal stays visible even when the agent goes on talking.
-    if (!d.allow) this.notice(t().cli.blocked(d.what));
+    if (!d.allow) {
+      this.notice(t().cli.blocked(d.what));
+      this.refused = !!this.spec.askMode;
+    }
     this.spec.log.info(`${this.spec.cli}: permission ${tc.kind ?? '?'} "${truncate(String(tc.title ?? ''), 80)}" → ${d.allow ? 'allowed' : 'refused'}`);
     return { outcome: pick ? { outcome: 'selected', optionId: pick.optionId } : { outcome: 'cancelled' } };
   }
@@ -538,6 +543,8 @@ class TurnState {
     // A cut-off answer keeps its text but is not a finished one to hand on.
     if (stop === 'max_tokens') return { ...base, ok: false, error: t().cli.maxTokens(this.spec.cli) };
     if (stop === 'max_turn_requests') return { ...base, ok: false, error: t().cli.maxTurns(this.spec.cli) };
+    // Qwen Code 0.31.0 ends its turn at a refusal without another word, seen live: what it said before is no answer.
+    if (this.refused) return { ...base, ok: false, error: t().cli.quitAtRefusal(this.spec.cli) };
     if (this.said && stop !== 'refusal' && stop !== 'cancelled') return { ...base, ok: true };
     return { ...base, ok: false, error: stop === 'cancelled' ? t().cli.stopped : t().cli.noAnswer(this.spec.cli) };
   }
@@ -564,6 +571,7 @@ class TurnState {
     this.text += (newBlock ? '\n\n' : '') + delta;
     this.toolsSinceText = false;
     this.said = true;
+    if (delta.trim()) this.refused = false;
     if (messageId) this.lastMessage = messageId;
     this.emit({ kind: 'text', delta, newBlock });
     this.begins();

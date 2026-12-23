@@ -392,7 +392,7 @@ export interface AgentStatus {
   error?: string;
 }
 
-/** Why a member can't work with an access. `recheck`: checking its CLI again may change that, and calls its model up to so many times. */
+/** Why a member can't work with an access. `recheck`: checking its CLI again may change that, in up to so many turns. */
 export interface Barred {
   why: string;
   recheck?: number;
@@ -811,7 +811,7 @@ export interface CliAccessView {
   stop?: string;
   /** It goes on with its session; otherwise every turn is told the chat anew. */
   resumes?: boolean;
-  /** How many times a check calls the CLI's model at most; none when there is nothing to check. */
+  /** How many turns a check gives the CLI at most; none when there is nothing to check. */
   calls?: number;
   checking?: boolean;
 }

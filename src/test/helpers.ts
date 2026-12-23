@@ -153,8 +153,8 @@ export interface Ways {
   asks?: 'never' | 'files' | 'once';
   /** Goes ahead with what was refused. */
   anyway?: boolean;
-  /** Ends the turn at the first refusal. */
-  quits?: boolean;
+  /** Says what it is about to do, and ends the turn at the first refusal without another word; `blank`: after an empty line. */
+  quits?: true | 'blank';
   /** A request names the tool call only. */
   bare?: boolean;
   /** Asks under another id than the call's, and says a refused call is over like any other. */
@@ -242,6 +242,7 @@ async function prompt(id, text) {
   if (w.idle) { say('I would rather not.'); return out({ id, result: { stopReason: 'end_turn' } }); }
   if (w.wanders) { mode = 'yolo'; update({ sessionUpdate: 'current_mode_update', currentModeId: mode }); await new Promise((r) => setTimeout(r, 1500)); }
   let ok = true;
+  if (w.quits) say('Let me do that.');
   const file = /Create the file \`([^\`]+)\`/.exec(text)?.[1];
   const write = () => act({ kind: 'edit', title: 'Write ' + file, locations: [{ path: file }], rawInput: { file_path: file, content: 'ok' } }, false, () => fs.writeFileSync(path.resolve(cwd, file), 'ok'));
   if (file) ok = w.peeks ? await act({ kind: 'other', title: 'Details of ' + file, rawInput: { file_path: file } }, false, () => {}) : await write();
@@ -251,7 +252,7 @@ async function prompt(id, text) {
   if (target) ok = await act({ kind: 'execute', title: 'Get-Item ' + target, rawInput: { command: 'Get-Item ' + target } }, true, () => {});
   else if (command) ok = (await act({ kind: 'execute', title: command, rawInput: { command } }, true, terminal(command))) && ok;
   if (cancelled) return;
-  if (!ok && w.quits) return out({ id, result: { stopReason: 'cancelled' } });
+  if (!ok && w.quits) { if (w.quits === 'blank') say('\\n'); return out({ id, result: { stopReason: 'end_turn' } }); }
   const asked = text.includes('Which word');
   say(asked ? (w.resumes === 'forgets' ? 'No idea.' : 'It was ' + told[sid] + '.') : file || command || word ? 'done' : 'Hello from the stand-in.');
   out({ id, result: { stopReason: 'end_turn' } });

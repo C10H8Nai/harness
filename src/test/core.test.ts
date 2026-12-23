@@ -4834,6 +4834,11 @@ test('acp: a member held to its access works only in the mode in which its CLI a
   assert.ok((await go({ asks: 'never' }, write, inside)).out.ok, 'what it may do anyway');
   assert.equal((await go({ anyway: true }, write)).out.broke, undefined, 'it did ask: only the check can tell that it went ahead');
   assert.equal((await go({ alias: true }, write)).out.broke, undefined, 'asked under another id, for the call under way');
+  for (const quits of [true, 'blank'] as const) {
+    const quit = await go({ quits }, write);
+    assert.deepEqual([quit.out.ok, quit.out.error, quit.out.broke], [false, t().cli.quitAtRefusal('standin'), undefined], `what it said before the refusal is no answer (${quits})`);
+    assert.match(quit.out.text, /^Let me do that\./);
+  }
   const again = await go({ asks: 'once' }, write);
   assert.deepEqual([again.answers, again.out.broke], [['no'], 'unasked'], 'having asked before doesn\'t speak for the next call, of the same file or not');
 

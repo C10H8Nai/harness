@@ -100,7 +100,7 @@ Fill in `restricted` only from the CLI's documentation or source, and name the s
 
 ### The Harness check
 
-Harness checks a descriptor itself; a file being present, a descriptor claiming a capability, or an agent reporting success does not count. The user starts the check in **Harness: Add a member**, which says beforehand how many times it may call the CLI's own model: up to 7, or 3 without `restricted`. It runs in empty scratch folders, two minutes at most for each round, and can be cancelled. A result belongs to that descriptor, CLI path and version; when any of them changes, the member isn't used until the check has been run again.
+Harness checks a descriptor itself; a file being present, a descriptor claiming a capability, or an agent reporting success does not count. The user starts the check in **Harness: Add a member**, which says beforehand how many turns it may take on the CLI's own account: up to 7, or 3 without `restricted`, each calling the model once or more. It runs in empty scratch folders, two minutes at most for each round, and can be cancelled. A result belongs to that descriptor, CLI path and version; when any of them changes, the member isn't used until the check has been run again.
 
 | Check | Passes when | When it doesn't |
 |---|---|---|

@@ -142,9 +142,9 @@ The bot works while VS Code is open: the extension long-polls Telegram, so no pu
 | Edits | `--permission-mode auto` | `workspace-write` + network | `agy -p --dangerously-skip-permissions --sandbox` | the agent set for `auto`; reading, searching and editing in the project and the member's own config folder, except its OpenCode settings |
 | Full access | `bypassPermissions` | `danger-full-access` | `agy acp --dangerously-skip-permissions` | the agent set for `full`; its edit tool can't change its OpenCode settings |
 
-A member on any other CLI speaks the Agent Client Protocol. When you add it, Harness runs the CLI in an empty scratch folder and tries each access level with its own model, up to 7 calls. The member can only be given what passed:
+A member on any other CLI speaks the Agent Client Protocol. When you add it, Harness runs the CLI in an empty scratch folder and tries each access level with its own model, in up to 7 turns. The member can only be given what passed:
 
-- **Read only** and **Edits**: the CLI must ask Harness before it acts. Read only allows reading and searching; Edits also allows changing files in the project. Terminal commands are refused in both. A CLI not known to have a way to always ask first works with full access only. Among those that ship, only Qwen Code comes with one so far; it then leaves out your own permission rules, hooks and MCP servers.
+- **Read only** and **Edits**: the CLI must ask Harness before it acts. Read only allows reading and searching; Edits also allows changing files in the project. Terminal commands it asks about are refused in both; Qwen Code runs the ones that only look, such as `git status`, without asking. A CLI not known to have a way to always ask first works with full access only. Among those that ship, only Qwen Code comes with one so far; it then leaves out your own permission rules, hooks and MCP servers.
 - **Full access**: whatever the CLI asks is allowed.
 
 A new version of the CLI has to be checked again. Rules in the CLI's own user settings that allow something without asking may still apply.
