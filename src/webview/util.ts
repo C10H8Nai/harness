@@ -2,7 +2,8 @@ import { messageRows as orderedRows, messageStretches } from '../core/messageOrd
 import { usable } from '../core/members';
 import { exhaustedUntil } from '../core/quota';
 import { parseMentions } from '../core/mentions';
-import { pickedFor } from '../core/roles';
+import { pickedFor, roleBlocked } from '../core/roles';
+import { manualMembers } from '../core/roster';
 import type { AgentId, AgentLimits, AgentView, ChatMessage, ContextUsage, Followup, LimitWindow, Prefs, QueuedView, Subagent } from '../core/types';
 import { formatReset, formatTokens, t } from '../i18n';
 
@@ -169,8 +170,14 @@ export interface DraftRecipients {
   groups: { how: 'to' | 'guide' | 'aside'; agents: AgentId[] }[];
   /** The member talked to last, who gets it because it names nobody. Sent along, so that what was shown is what happens. */
   follow?: AgentId;
-  /** Team mode with one member named: the team doesn't start. */
+  /** Team mode with one member named, or with only one there: the team doesn't start. */
   alone?: boolean;
+  /**
+   * Several members start: under a lead who plans, or in a discussion the moderator sums up. `groups` then tells who, when
+   * named. `agent`: the one picked for the role; `among`: the members it must be one of, which for a moderator are those
+   * the text names, here or not.
+   */
+  starts?: { role: 'lead' | 'moderator'; agent?: AgentId; among?: AgentId[] };
 }
 
 /**
@@ -185,9 +192,31 @@ export function draftRecipients(text: string, prefs: Prefs, agents: AgentView[],
   const healthy = guiding ? [] : members.filter((a) => !exhaustedUntil(a.limits));
   const everyone = healthy.length ? healthy : members;
   const called = (command ? members.filter((a) => a.id === command) : all ? everyone : members.filter((a) => named.includes(a.id))).map((a) => a.id);
-  if (prefs.mode === 'team' && called.length === 1) return { groups: [{ how: 'to', agents: called }], alone: true };
-  if (prefs.mode !== 'auto' || (!called.length && named.length)) return undefined;
-  const owner = pickedFor(prefs, 'owner');
+  if (!called.length && named.length) return undefined;
+  if (prefs.mode !== 'auto') {
+    // What is sent ahead, and a CLI command, go to members one by one whatever the mode; "@all" is a discussion in team mode too.
+    const role = guiding || command ? undefined : prefs.mode === 'team' && !all ? 'lead' : 'moderator';
+    const agent = role && pickedFor(prefs, role);
+    const here = members.map((a) => a.id);
+    // The one named answers whoever leads; otherwise a lead who can't take it holds the message, even with one member here.
+    const lead = role === 'lead' && !called.length ? agent : undefined;
+    const refused = lead && roleBlocked(lead, here, [], agents.find((a) => a.id === lead)?.limits);
+    if (!called.length && here.length && !refused && !(lead && here.length > 1)) {
+      // Everyone here waits to be named and nobody is: nobody gets it, unless the lead has a team.
+      const waiting = manualMembers(here, prefs.agents, agents.filter((a) => a.installed && a.enabled).map((a) => a.id));
+      if (waiting.length === here.length) return undefined;
+    }
+    const one = called.length ? called : here;
+    if (role === 'lead' && one.length === 1 && !refused) return { groups: [{ how: 'to', agents: one }], alone: true };
+    if (role) {
+      // One name doesn't narrow a discussion down: the others join as well.
+      const listed = all || called.length > 1;
+      const among = role === 'lead' ? called : all ? [] : named;
+      return { groups: listed && called.length ? [{ how: 'to', agents: called }] : [], starts: { role, ...(agent && { agent }), ...(among.length > 1 && { among }) } };
+    }
+    follow = undefined;
+  }
+  const owner = prefs.mode === 'auto' ? pickedFor(prefs, 'owner') : undefined;
   const talking = !called.length && follow !== owner && members.some((a) => a.id === follow) ? follow : undefined;
   const to = called.length ? called : [talking ?? owner].filter((id) => id !== undefined);
   const busy = (id: AgentId) => !!agents.find((a) => a.id === id)?.busy;

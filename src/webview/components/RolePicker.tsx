@@ -5,12 +5,12 @@ import { AGENT_LABELS, type AgentId, type AgentView, type Prefs, type Role } fro
 import { t } from '../../i18n';
 import { cx } from '../util';
 
-/** Why the agent picked for a role can't take it now, from what the view knows about the chat's agents. */
-export function pickBlocked(agents: AgentView[], agent: AgentId): string | undefined {
+/** Why the agent picked for a role can't take it now, from what the view knows about the chat's agents. `scope`: the members a draft limits the role to. */
+export function pickBlocked(agents: AgentView[], agent: AgentId, scope?: readonly AgentId[]): string | undefined {
   const a = agents.find((x) => x.id === agent);
   const available = agents.filter(usable).map((x) => x.id);
   const excluded = agents.filter((x) => x.excluded).map((x) => x.id);
-  return roleBlocked(agent, available, excluded, a?.limits);
+  return roleBlocked(agent, available, excluded, a?.limits, scope);
 }
 
 /**

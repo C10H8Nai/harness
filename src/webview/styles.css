@@ -2226,6 +2226,42 @@ kbd {
   color: var(--muted);
 }
 
+.starts {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.starts b {
+  color: var(--fg);
+}
+
+.starts .codicon-warning {
+  font-size: 12px;
+  color: var(--warn);
+}
+
+/* Filled, unlike every other line here: sending starts several members, and the mode menu below is easy to miss. */
+.starts-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px 1px 6px;
+  border-radius: 9px;
+  font-weight: 600;
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+}
+
+.starts-mode.brainstorm {
+  color: var(--vscode-editor-background);
+  background: var(--warn);
+}
+
+.starts-mode .codicon {
+  font-size: 12px;
+}
+
 .recipients .icon-button {
   width: 18px;
   height: 18px;

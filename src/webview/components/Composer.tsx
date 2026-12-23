@@ -3,7 +3,7 @@ import { agentName, lookOf, mentionLabel, mentionTarget } from '../../core/appea
 import { usable } from '../../core/members';
 import { acceptDraft, appendDraft, chatMissingNote, draftOf } from '../../core/restore';
 import { pickedFor, ROLE_OF_MODE } from '../../core/roles';
-import { AGENT_LABELS, COMMAND_QUERY, commandName, parseNativeCommand, shownAutonomy, type AgentId, type AgentSession, type AgentView, type Autonomy, type ComposerDraft, type Mode, type NativeCommand, type PreferencePick, type Prefs, type Profile, type SendMode } from '../../core/types';
+import { AGENT_LABELS, COMMAND_QUERY, commandName, parseNativeCommand, shownAutonomy, type AgentId, type AgentSession, type AgentView, type Autonomy, type ComposerDraft, type Mode, type NativeCommand, type PreferencePick, type Prefs, type Profile, type Role, type SendMode } from '../../core/types';
 import { t } from '../../i18n';
 import { IMAGE_FILE, isMedia } from '../../core/paths';
 import type { ToWebview } from '../../protocol';
@@ -331,11 +331,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     ? { ...c.modes.auto, title: c.autoModeWithOwner(agents.find((a) => a.id === owner)?.label ?? AGENT_LABELS[owner]) }
     : c.modes.auto;
   // The role picked for the current mode can't work now (P01S08): the closed mode button says so.
-  const rolePick = pickedFor(prefs, ROLE_OF_MODE[prefs.mode]);
-  const roleWhy = rolePick && pickBlocked(agents, rolePick);
-  const roleWarning = rolePick && roleWhy
-    ? s.notices.rolePickAgain(agents.find((a) => a.id === rolePick)?.label ?? AGENT_LABELS[rolePick], roleWhy, s.notices.roleNames[ROLE_OF_MODE[prefs.mode]])
-    : undefined;
+  const pickAgain = (role: Role, scope?: AgentId[]) => {
+    const agent = pickedFor(prefs, role);
+    const why = agent && pickBlocked(agents, agent, scope);
+    return why ? s.notices.rolePickAgain(agents.find((a) => a.id === agent)?.label ?? AGENT_LABELS[agent], why, s.notices.roleNames[role]) : undefined;
+  };
+  const roleWarning = pickAgain(ROLE_OF_MODE[prefs.mode]);
   // Attachments go at the end of the message, one path in backticks per line: the chat shows the images among them as pictures.
   const body = [text.trim(), attachments.map((p) => `\`${p}\``).join('\n')].filter(Boolean).join('\n\n');
   const options: MentionOption[] = [
@@ -370,6 +371,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   const runner = cmd?.mention ? commandMember(cmd.mention) : undefined;
   // Read from the message as it will be sent: what is shown is what happens.
   const recipients = draftRecipients(body, prefs, agents, follow, running && ahead, runner?.id);
+  const starts = recipients?.starts && { ...recipients.starts, mode: recipients.starts.role === 'lead' ? ('team' as const) : ('brainstorm' as const) };
+  const startsWarning = starts && pickAgain(starts.role, starts.among);
 
   // `@member /query` at the start, up to the caret: the member's commands. The list is re-read each time it opens.
   const updateSlash = (value: string, caret: number) => {
@@ -623,10 +626,20 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
         )}
         {recipients && (
           <div className="recipients">
+            {starts && (
+              <span className="starts" title={startsWarning ?? c.modes[starts.mode].title}>
+                <span className={cx('starts-mode', starts.mode)}>
+                  <i className={`codicon codicon-${MODES.find((m) => m.id === starts.mode)!.icon}`} />
+                  {c.modes[starts.mode].label}
+                </span>
+                {c.roles[starts.role]} {starts.agent ? <Recipient id={starts.agent} /> : <b>{c.roleAuto}</b>}
+                {startsWarning && <i className="codicon codicon-warning" />}
+              </span>
+            )}
             {recipients.alone ? (
               <span>{c.recipient.alone(agentName(recipients.groups[0].agents[0]))}</span>
             ) : !recipients.groups.length ? (
-              <span>{c.recipient.router}</span>
+              !starts && <span>{c.recipient.router}</span>
             ) : (
               recipients.groups.map((g) => (
                 <span key={g.how} data-how={g.how}>
