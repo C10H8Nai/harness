@@ -169,6 +169,7 @@ test('looks: the composer hint shows the names agents answer to now', () => {
     const labels = (['claude', 'codex', 'gemini'] as const).map((a) => mentionLabel(a));
     assert.deepEqual(labels, ['Claude', '助手GPT', 'Gemini']);
     assert.equal(t().composer.autoPlaceholder(labels.map((n) => '@' + n)), 'A task for the team. @Claude, @助手GPT, @Gemini to address one directly');
+    assert.equal(t().composer.autoPlaceholder([]), 'A task for the team');
     assert.equal(mentionLabel('claude', '編輯'), '編輯');
     assert.deepEqual(parseMentions('@編輯 好'), { agents: ['claude'], all: false });
     assert.match(rosterLine(), /Claude: @Claude @編輯;/);

@@ -3,12 +3,13 @@ import { AGENT_IDS, AGENT_LABELS, BUILTIN_AGENT_IDS, type AgentId, type ExtraMem
 /**
  * The roster: the built-in agents, then the members the user adds. A member the user adds waits to be named unless it
  * may be picked automatically: the router never chooses it by itself, and a brainstorm nobody named it in goes on
- * without it. Naming it, assigning it a task or picking it for a role still reaches it.
+ * without it. Naming it, assigning it a task or picking it for a role still reaches it. On a computer where nobody may
+ * be picked automatically, members whose settings don't say either way may be (P01S32C01).
  */
 
 const BUILTIN_LABELS: Record<AgentId, string> = { ...AGENT_LABELS };
-/** The user's members that the router and unnamed brainstorms may call by themselves. */
-const autoPicked = new Set<AgentId>();
+/** Whether the router and unnamed brainstorms may call a user's member by themselves, for those whose settings say. */
+const autoPick = new Map<AgentId, boolean>();
 /** One @word of at most 20 characters: a member's name has to be one to call it. */
 const NAME = /^[\p{L}\p{N}_-]{1,20}$/u;
 /** Words that stand for the user: no member may answer to them. */
@@ -44,7 +45,7 @@ export function isBuiltIn(id: AgentId): boolean {
  */
 export function registerMembers(extra: readonly ExtraMember[], taken: (word: string, id: AgentId) => boolean = () => false): MemberProblem[] {
   const problems: MemberProblem[] = [];
-  autoPicked.clear();
+  autoPick.clear();
   AGENT_IDS.splice(0, AGENT_IDS.length, ...BUILTIN_AGENT_IDS);
   for (const key of Object.keys(AGENT_LABELS)) delete AGENT_LABELS[key];
   Object.assign(AGENT_LABELS, BUILTIN_LABELS);
@@ -56,7 +57,7 @@ export function registerMembers(extra: readonly ExtraMember[], taken: (word: str
     else {
       AGENT_IDS.push(id);
       AGENT_LABELS[id] = (typeof m.label === 'string' && m.label.trim()) || id;
-      if (m.autoPick) autoPicked.add(id);
+      if (typeof m.autoPick === 'boolean') autoPick.set(id, m.autoPick);
     }
   }
   return problems;
@@ -92,20 +93,26 @@ export function customMention(word: string): AgentId | undefined {
 
 /** The user's members in the roster now, as the view needs them. */
 export function extraMembers(): ExtraMember[] {
-  return AGENT_IDS.filter((id) => !isBuiltIn(id)).map((id) => ({ id, label: AGENT_LABELS[id], ...(autoPicked.has(id) && { autoPick: true }) }));
+  return AGENT_IDS.filter((id) => !isBuiltIn(id)).map((id) => ({ id, label: AGENT_LABELS[id], ...(autoPick.has(id) && { autoPick: autoPick.get(id) }) }));
 }
 
-/** May the router or an unnamed brainstorm call `agent` without anyone naming it: the built-in three always may. */
-export function autoPicks(agent: AgentId): boolean {
-  return isBuiltIn(agent) || autoPicked.has(agent);
+/**
+ * May the router or an unnamed brainstorm call `agent` without anyone naming it: the built-in three always may. `team`:
+ * everyone who can work on this computer. When none of them may, a member whose settings don't say stands in; one set
+ * to work only when named never does.
+ */
+export function autoPicks(agent: AgentId, team: readonly AgentId[] = []): boolean {
+  const may = (id: AgentId) => isBuiltIn(id) || !!autoPick.get(id);
+  return may(agent) || (!autoPick.has(agent) && team.includes(agent) && !team.some(may));
 }
 
 /**
  * Of `available`, the members nobody calls unless named. None when `picked`, the CEO's own choice (the agents a
- * message names, or the chat's own members), holds only such members: choosing them names them. Members left alone because the others are off,
- * out of quota or busy were not chosen, so they still wait to be named.
+ * message names, or the chat's own members), holds only such members: choosing them names them. Members left alone
+ * because the others are out of quota, busy or not in this chat were not chosen, so they still wait to be named: `team`
+ * is everyone who can work on this computer, before any of that is taken off.
  */
-export function manualMembers(available: readonly AgentId[], picked?: readonly AgentId[]): AgentId[] {
+export function manualMembers(available: readonly AgentId[], picked?: readonly AgentId[], team?: readonly AgentId[]): AgentId[] {
   if (picked?.length && picked.every((a) => !autoPicks(a))) return [];
-  return available.filter((a) => !autoPicks(a));
+  return available.filter((a) => !autoPicks(a, team));
 }

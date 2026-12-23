@@ -351,7 +351,6 @@
               },
               "autoPick": {
                 "type": "boolean",
-                "default": false,
                 "description": "%config.extraAgents.autoPick%"
               },
               "cliAgents": {

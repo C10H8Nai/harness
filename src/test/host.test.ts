@@ -4,7 +4,7 @@ import { CodexAdapter } from '../core/agents/codex';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, delimiter, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
 import { setLooks } from '../core/appearance';
@@ -641,10 +641,11 @@ process.stdin.on('end', () => setTimeout(() => {
   }
 });
 
-test('add member: finds OpenCode and its agents, saves only what the user confirms, leaves the first message to them (P01S11C01)', async () => {
-  // A stand-in OpenCode on PATH: it answers --version, --help and its agent list (or fails it while `broken` is in its
-  // folder) and logs every call, so the test can tell nothing was run. A second copy further down PATH only says
-  // which it is.
+/**
+ * A stand-in OpenCode in a folder of its own: it answers --version, --help and its agent list (or fails it while
+ * `broken` is in the folder) and logs every call, so a test can tell what was run.
+ */
+function standInOpenCode() {
   const dir = mkdtempSync(join(tmpdir(), 'harness-oc-wizard-'));
   const bin = join(dir, 'opencode');
   const calls = join(dir, 'calls.log');
@@ -677,6 +678,12 @@ process.stdin.on('end', () => {
   );
   chmodSync(bin, 0o755);
   if (process.platform === 'win32') writeFileSync(`${bin}.cmd`, '@node "%~dp0opencode" %*\r\n');
+  return { dir, bin, calls };
+}
+
+test('add member: finds OpenCode and its agents, saves only what the user confirms, leaves the first message to them (P01S11C01)', async () => {
+  // Two copies on PATH; the second only says which it is.
+  const { dir, bin, calls } = standInOpenCode();
   const dir2 = join(dir, 'second');
   mkdirSync(dir2);
   writeFileSync(join(dir2, 'opencode'), `#!/usr/bin/env node\nconsole.log(process.argv[2] === '--version' ? '2.5.0' : 'opencode <subcommand>');\n`);
@@ -734,7 +741,8 @@ process.stdin.on('end', () => {
     const maid = members()[1];
     assert.deepEqual(members()[0], old);
     assert.ok(maid.path.startsWith(dir), maid.path);
-    assert.deepEqual({ ...maid, path: undefined }, { id: 'maid', type: 'opencode', label: 'Maid', path: undefined, enabled: true, cliAgents: { readonly: 'maid', auto: 'maid', full: 'maid' } });
+    assert.deepEqual({ ...maid, path: undefined }, { id: 'maid', type: 'opencode', label: 'Maid', path: undefined, enabled: true, autoPick: true, cliAgents: { readonly: 'maid', auto: 'maid', full: 'maid' } });
+    assert.deepEqual(shown[4].items, ['Save and enable, only when named', 'Save and enable', 'Save as disabled', 'Back', 'Cancel'], 'the built-in members already take unnamed messages');
     assert.deepEqual(mentions(), ['Maid']);
     await until(() => readFileSync(calls, 'utf8').split('\n').some((l) => l.startsWith('run')), 'maid ran');
     await until(() => last() && !last()!.running, 'run over');
@@ -787,6 +795,7 @@ process.stdin.on('end', () => {
     assert.deepEqual(members()[3].cliAgents, { readonly: 'plan' });
     assert.equal(members()[3].label, 'Plans');
     assert.equal(members()[3].enabled, false);
+    assert.ok(!('autoPick' in members()[3]));
     assert.deepEqual(mentions(), ['Maid']);
 
     // The write fails: said, and saving again works. A workspace that sets its own members wins: no @name either.
@@ -804,7 +813,7 @@ process.stdin.on('end', () => {
       },
     ]);
     assert.ok(m.warnings.includes("Couldn't save the member: disk full"));
-    assert.deepEqual({ ...members()[4], path: undefined }, { id: 'helper', type: 'opencode', label: 'Helper', path: undefined, enabled: true });
+    assert.deepEqual({ ...members()[4], path: undefined }, { id: 'helper', type: 'opencode', label: 'Helper', path: undefined, enabled: true, autoPick: true });
     assert.ok(m.warnings.some((w) => w.includes("this workspace sets its own members")));
     assert.deepEqual(mentions(), ['Maid']);
 
@@ -823,6 +832,86 @@ process.stdin.on('end', () => {
     else process.env.LOCALAPPDATA = env.LOCALAPPDATA;
     m.workspaceSettings = {};
     m.updateFails = undefined;
+    m.quickInputs = [];
+  }
+});
+
+test('own team: without the built-in CLIs the panel starts from adding a member, who answers unnamed messages (P01S32C01)', async () => {
+  const { dir, calls } = standInOpenCode();
+  const m = vscode.mock;
+  // No CLI of this machine is in reach: only the stand-in and Node are on PATH, and the home folder is empty.
+  const names = ['PATH', 'HOME', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA'];
+  const saved = names.map((name) => process.env[name]);
+  const home = join(dir, 'home');
+  mkdirSync(home);
+  for (const name of names.slice(1)) process.env[name] = home;
+  process.env.PATH = [dir, dirname(process.execPath), ...(process.platform === 'win32' ? [join(process.env.SystemRoot!, 'System32')] : [])].join(delimiter);
+  const { webview, last, dispose } = startHost({
+    'harness.language': 'en',
+    'harness.agents.claude.path': undefined,
+    'harness.agents.codex.path': undefined,
+    'harness.agents.gemini.path': undefined,
+  });
+  const ids = () => last()!.agents.map((a) => a.id);
+  const ran = () => readFileSync(calls, 'utf8').split('\n').filter((l) => l.startsWith('run')).length;
+  const say = async (text: string) => {
+    const before = last()!.conversation.messages.length;
+    webview.send({ type: 'send', text, prefs: { mode: 'auto', profile: 'balanced', autonomy: 'readonly' } });
+    await until(() => last()!.conversation.messages.length > before + 1 && !last()!.running, `${text}: over`);
+    return last()!.conversation.messages.slice(before + 1);
+  };
+  try {
+    webview.send({ type: 'ready' });
+    await until(() => last()?.checking, 'still looking');
+    assert.deepEqual(ids(), []);
+    await until(() => !last()!.checking, 'looked');
+    assert.deepEqual(ids(), [], 'members this computer never had are not listed');
+
+    m.quickShown = [];
+    m.quickInputs = ['OpenCode', 'OpenCode 2.4.5', 'maid', 'Maid', 'Save and enable'];
+    webview.send({ type: 'command', command: 'addMember' });
+    await until(() => last()!.agents.some((a) => a.id === 'maid' && a.installed), 'Maid joined');
+    assert.equal(m.quickShown.at(-1)!.items?.[0], 'Save and enable', 'nobody else takes unnamed messages');
+    assert.equal(last()!.agents[0].autoPick, true);
+    assert.equal((await say('Which database fits?'))[0].agent, 'maid');
+    assert.equal(ran(), 1);
+
+    // Turned off from its menu: only that field changes, and nobody is called in its place.
+    const entry = () => (m.settings['harness.extraAgents'] as any[])[0];
+    const before = entry();
+    webview.send({ type: 'setAutoPick', agent: 'maid', on: false });
+    await until(() => last()!.agents[0].autoPick === false, 'off');
+    assert.deepEqual(entry(), { ...before, autoPick: false });
+    const replies = await say('And for a phone app?');
+    assert.deepEqual(replies.map((x) => x.role), ['system']);
+    assert.match(JSON.stringify(replies[0].parts), /wait to be named: Maid\./);
+    assert.equal(ran(), 1);
+
+    // Settings from before the choice existed: Maid answers as nobody else is there. Adding a second member by pressing
+    // Enter all the way must not take that from her.
+    const { autoPick: _, ...older } = entry();
+    vscode.changeSetting('harness.extraAgents', [older]);
+    await until(() => last()!.agents[0].autoPick === true && last()!.agents[0].installed, 'Maid stands in');
+    m.quickShown = [];
+    m.quickInputs = ['OpenCode', 'OpenCode 2.4.5', 'build', 'Build', 'Cancel'];
+    webview.send({ type: 'command', command: 'addMember' });
+    await until(() => m.quickInputs.length === 0, 'second wizard over');
+    assert.equal(m.quickShown.at(-1)!.items?.[0], 'Save and enable, only when named');
+
+    // Codex is installed later: checking again lists it, and it stays listed once it can't be found any more.
+    const codex = join(dir, 'codex');
+    writeFileSync(codex, "#!/usr/bin/env node\nconsole.log('codex-cli 1.0.0');\n");
+    chmodSync(codex, 0o755);
+    if (process.platform === 'win32') writeFileSync(`${codex}.cmd`, '@node "%~dp0codex" %*\r\n');
+    webview.send({ type: 'command', command: 'refresh' });
+    await until(() => last()!.agents.some((a) => a.id === 'codex' && a.installed), 'Codex found');
+    assert.deepEqual(ids(), ['codex', 'maid']);
+    rmSync(process.platform === 'win32' ? `${codex}.cmd` : codex);
+    webview.send({ type: 'command', command: 'refresh' });
+    await until(() => last()!.agents.some((a) => a.id === 'codex' && !a.installed), 'Codex gone, still listed');
+  } finally {
+    dispose();
+    names.forEach((name, i) => (saved[i] === undefined ? delete process.env[name] : (process.env[name] = saved[i])));
     m.quickInputs = [];
   }
 });

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { pickMembers, toggleMember, usable } from '../../core/members';
-import { AGENT_IDS, type AgentView, type Prefs } from '../../core/types';
+import type { AgentView, Prefs } from '../../core/types';
 import { t } from '../../i18n';
 import { cx } from '../util';
 import { AvatarFace } from './Looks';
@@ -82,7 +82,7 @@ export function MembersPicker({ agents, prefs, onPrefs }: { agents: AgentView[];
           <div className="members-foot">
             <span>{m.only}</span>
             {prefs.agents && (
-              <button className="link-button" onClick={() => onPrefs(pickMembers(prefs, AGENT_IDS))}>
+              <button className="link-button" onClick={() => onPrefs(pickMembers(prefs, agents.map((a) => a.id), agents.map((a) => a.id)))}>
                 {m.all}
               </button>
             )}

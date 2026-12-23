@@ -1715,6 +1715,17 @@ kbd {
   background: var(--vscode-button-hoverBackground);
 }
 
+.empty-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+.empty-actions .primary-button {
+  margin-bottom: 4px;
+}
+
 .scroll-anchor {
   position: relative;
   flex: none;

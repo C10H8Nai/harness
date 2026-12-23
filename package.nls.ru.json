@@ -38,7 +38,7 @@
   "config.extraAgents.path": "Путь к CLI. Пусто: opencode из PATH, затем CLI из OpenCode Desktop.",
   "config.extraAgents.home": "Собственная папка настроек участника (OPENCODE_CONFIG_DIR). Пусто — папка самого OpenCode.",
   "config.extraAgents.enabled": "Использовать этого участника.",
-  "config.extraAgents.autoPick": "Роутер и мозговой штурм без упоминаний могут звать его без упоминания.",
+  "config.extraAgents.autoPick": "`true` — роутер и мозговой штурм без упоминаний могут звать его сами. `false` — работает только по упоминанию или в назначенной роли. Не указано — только по упоминанию, если на этом компьютере есть кому брать сообщения без упоминания.",
   "config.extraAgents.cliAgents": "Агент OpenCode для каждого режима: readonly, auto (правки), full. Не указан — агент по умолчанию.",
   "config.extraAgents.idleSeconds": "Остановить запуск, если столько секунд нет вывода.",
   "config.extraAgents.privateFiles": "Файлы и папки в папке настроек участника, которые он не может открыть или изменить, пока в чате есть другие участники, например persona/USER.md. Поиск по тексту их всё равно находит: добавьте их и в файл .ignore в этой папке.",

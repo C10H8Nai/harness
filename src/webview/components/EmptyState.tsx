@@ -1,3 +1,4 @@
+import { mentionLabel } from '../../core/appearance';
 import { usable } from '../../core/members';
 import type { AgentView, Mode } from '../../core/types';
 import { t, type Strings } from '../../i18n';
@@ -14,17 +15,22 @@ const SUGGESTIONS: { key: keyof Strings['empty']['suggestions']; mode: Mode; ico
 
 export function EmptyState({
   agents,
+  checking,
   workspace,
   trusted,
   onPick,
 }: {
   agents: AgentView[];
+  /** The CLIs are still being looked for the first time. */
+  checking?: boolean;
   workspace?: string;
   trusted: boolean;
   onPick: (text: string, mode: Mode) => void;
 }) {
   const ready = agents.filter(usable);
   const s = t();
+  const suggestion = (key: keyof Strings['empty']['suggestions']) =>
+    key === 'tests' ? s.empty.suggestions.tests(ready[0] && mentionLabel(ready[0].id)) : s.empty.suggestions[key];
   return (
     <div className="empty">
       <div className="empty-avatars">
@@ -34,7 +40,7 @@ export function EmptyState({
           </span>
         ))}
       </div>
-      <h2>{s.empty.title(ready.length > 0)}</h2>
+      <h2>{checking && !ready.length ? s.empty.checking : s.empty.title(ready.length > 0)}</h2>
       <p className="empty-lead">
         {s.empty.lead}
         {workspace && (
@@ -56,26 +62,31 @@ export function EmptyState({
                 {a.label} {a.version && <span className="muted">{a.version}</span>}
               </div>
               <div className="team-card-hint">
-                {a.installed ? (a.enabled ? (a.excluded ? s.agents.notInChat : s.agents.taglines[a.id]) : s.agents.disabledInSettings) : a.id === 'gemini' ? s.agents.installAgy : s.agents.cliNotFound}
+                {checking && !a.installed ? s.empty.checking : a.installed ? (a.enabled ? (a.excluded ? s.agents.notInChat : s.agents.taglines[a.id]) : s.agents.disabledInSettings) : a.id === 'gemini' ? s.agents.installAgy : s.agents.cliNotFound}
               </div>
             </div>
           </div>
         ))}
       </div>
 
-      {ready.length === 0 && (
-        <button className="primary-button" onClick={() => post({ type: 'command', command: 'refresh' })}>
-          <i className="codicon codicon-refresh" /> {s.empty.recheck}
-        </button>
+      {!checking && ready.length === 0 && (
+        <div className="empty-actions">
+          <button className="primary-button" onClick={() => post({ type: 'command', command: 'addMember' })}>
+            <i className="codicon codicon-person-add" /> {s.header.addMember}
+          </button>
+          <button className="link-button" onClick={() => post({ type: 'command', command: 'refresh' })}>
+            {s.empty.recheck}
+          </button>
+        </div>
       )}
 
       {trusted && (
         <>
           <div className="suggestions">
             {SUGGESTIONS.map((sg) => (
-              <button key={sg.key} className="suggestion" onClick={() => onPick(s.empty.suggestions[sg.key], sg.mode)}>
+              <button key={sg.key} className="suggestion" onClick={() => onPick(suggestion(sg.key), sg.mode)}>
                 <i className={`codicon codicon-${sg.icon}`} />
-                <span>{s.empty.suggestions[sg.key]}</span>
+                <span>{suggestion(sg.key)}</span>
                 {sg.mode === 'brainstorm' && <span className="suggestion-tag">{s.empty.brainstormTag}</span>}
               </button>
             ))}

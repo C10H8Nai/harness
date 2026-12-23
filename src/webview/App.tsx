@@ -258,7 +258,7 @@ export function App() {
         <div className="messages" ref={scroller} onScroll={onScroll}>
           <div className="messages-inner">
             {messages.length === 0 ? (
-              <EmptyState agents={agents} workspace={state.workspace} trusted={state.trusted} onPick={pick} />
+              <EmptyState agents={agents} checking={state.checking} workspace={state.workspace} trusted={state.trusted} onPick={pick} />
             ) : (
               messageRows(messages).map(({ key, message: m, index: i, piece }) => {
                 const startsRound =

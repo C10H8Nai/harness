@@ -38,12 +38,12 @@ import {
   type Prefs,
   type ViewState,
 } from '../core/types';
-import { extraMembers, isBuiltIn, memberKey, registerMembers, type MemberProblem } from '../core/roster';
+import { autoPicks, extraMembers, isBuiltIn, memberKey, registerMembers, type MemberProblem } from '../core/roster';
 import { locale, resolveLocale, setLocale, t } from '../i18n';
 import type { ToHost, ToWebview } from '../protocol';
 import { ViewChannel } from './viewChannel';
 import { LookStore } from './looks';
-import { quickInputUi, runAddMember, saveCliAgent, savedPaths, saveMember, type WizardUi } from './addMember';
+import { quickInputUi, runAddMember, saveAutoPick, saveCliAgent, savedPaths, saveMember, type WizardUi } from './addMember';
 import { BRIDGE_BRANDS, bridgeDraft, descriptorDir, guideUri, onboardingText } from './cliBridges';
 import type { Conversation } from '../core/types';
 import { ConversationStore } from './store';
@@ -119,6 +119,10 @@ export class Controller implements vscode.Disposable {
   private readonly statusItem: vscode.StatusBarItem;
   private readonly disposables: vscode.Disposable[] = [];
   private statuses: Partial<Record<AgentId, AgentStatus>> = {};
+  /** The built-in members whose CLI was ever found on this computer: the panel lists no others (P01S32C01). */
+  private readonly found: Set<AgentId>;
+  /** The CLIs have been looked for once: until then nobody can say there is no team. */
+  private looked = false;
   /** What each CLI offers to pin, read once per detection. */
   private cliModels: Partial<Record<AgentId, string[]>> = {};
   private limits: Partial<Record<AgentId, AgentLimits>>;
@@ -165,6 +169,7 @@ export class Controller implements vscode.Disposable {
     this.store = new ConversationStore(context, () => this.scheduleEmit(), () => void this.refreshShared(), historyBase);
     this.search = new HistorySearch(this.store);
     this.limits = context.globalState.get('harness.limits', {});
+    this.found = new Set(context.globalState.get<AgentId[]>('harness.foundAgents', []));
     this.avatarDir = vscode.Uri.joinPath(context.globalStorageUri, 'avatars');
     // Shared by every window; another window's change re-renders this one.
     this.looks = new LookStore(context.globalStorageUri.fsPath, context.globalState.get<Looks>('harness.looks'), () => this.emitAll());
@@ -252,7 +257,7 @@ export class Controller implements vscode.Disposable {
       return false;
     });
     const problems = registerMembers(
-      usable.map(({ e }) => ({ id: String(e.id ?? ''), label: typeof e.label === 'string' ? e.label : '', autoPick: e.autoPick === true })),
+      usable.map(({ e }) => ({ id: String(e.id ?? ''), label: typeof e.label === 'string' ? e.label : '', autoPick: typeof e.autoPick === 'boolean' ? e.autoPick : undefined })),
       mentionTaken,
     );
     for (const p of problems) this.log.error(`harness.extraAgents: skipped "${p.id}": ${MEMBER_PROBLEMS[p.kind]}`);
@@ -296,11 +301,15 @@ export class Controller implements vscode.Disposable {
    * as the last one left them, so two picks in a row both stay.
    */
   private setCliAgent(id: AgentId, permission: Autonomy, agent: string | undefined, from?: ChatSession): Promise<void> {
+    return this.writeMember(id, (at) => saveCliAgent(id, at, permission, agent), from);
+  }
+
+  private writeMember(id: AgentId, write: (at: number) => Promise<void>, from?: ChatSession): Promise<void> {
     const at = this.extraAt.get(id);
     this.memberWrites = this.memberWrites.then(async () => {
       try {
         if (at === undefined) throw new Error(t().agents.cliAgentsMoved);
-        await saveCliAgent(id, at, permission, agent);
+        await write(at);
       } catch (e) {
         // VS Code refuses a restricted setting in an untrusted workspace, for one: the menu says why in place.
         void from?.webview?.postMessage({ type: 'memberAgents', agent: id, error: e instanceof Error ? e.message : String(e) } satisfies ToWebview);
@@ -323,6 +332,12 @@ export class Controller implements vscode.Disposable {
     for (const { status: s } of results) {
       this.statuses[s.id] = s;
       this.log.info(`${s.id}: ${s.installed ? `${s.version} (${s.path})` : `unavailable: ${s.error}`}`);
+    }
+    this.looked = true;
+    const fresh = results.filter(({ status }) => status.installed && isBuiltIn(status.id) && !this.found.has(status.id)).map(({ status }) => status.id);
+    if (fresh.length) {
+      for (const id of fresh) this.found.add(id);
+      void this.context.globalState.update('harness.foundAgents', [...this.found]);
     }
     this.scheduleEmit();
     // An agent found just now (a member turned on in the settings, say) has had no quota read yet. Read only while
@@ -776,6 +791,8 @@ export class Controller implements vscode.Disposable {
         action === 'open' ? this.openBridgeGuide(id) : this.copyOnboarding(id),
       agents: (path, home, signal) => new OpenCodeAdapter('opencode', () => ({ path, home }), this.logger()).agentChoices(signal, 10_000),
       taken: mentionTaken,
+      // As the member's own menu shows it: one who stands in because nobody else is there counts too.
+      someoneAutoPicked: () => this.available().some((id, _, team) => autoPicks(id, team)),
       save: saveMember,
     });
     if (!done) return;
@@ -1068,6 +1085,8 @@ export class Controller implements vscode.Disposable {
         return this.sendCliAgents(m.agent, session);
       case 'setMemberAgent':
         return this.setCliAgent(m.agent, m.permission, m.cliAgent, session);
+      case 'setAutoPick':
+        return this.writeMember(m.agent, (at) => saveAutoPick(m.agent, at, m.on), session);
       case 'command':
         if (m.command === 'settings') await vscode.commands.executeCommand('workbench.action.openSettings', '@ext:DimitriyKuschel.harness');
         if (m.command === 'refresh') await this.refreshAgents();
@@ -1292,6 +1311,7 @@ export class Controller implements vscode.Disposable {
     const busy = session.orch.busyAgents();
     const background = session.orch.backgroundRunning();
     const returned = this.store.blocked(session.orch.conversation) ? [] : session.orch.returned;
+    const team = this.available();
     return {
       ...(session.chatMissing && { chatMissing: true }),
       ...(session.incomingDraft && { incomingDraft: session.incomingDraft }),
@@ -1305,7 +1325,8 @@ export class Controller implements vscode.Disposable {
       ...page,
       ...(desktop && { historyRunning: [...this.sessions].filter(item => item.orch.running).map(item => item.orch.conversation.id) }),
       history: desktop ? page.history.map((e) => this.owner(e.id)?.orch.running ? { ...e, running: true } : e) : page.history,
-      agents: AGENT_IDS.map((id) => ({
+      ...(!this.looked && { checking: true }),
+      agents: AGENT_IDS.filter((id) => this.shown(id)).map((id) => ({
         id,
         label: agentName(id),
         installed: !!this.statuses[id]?.installed,
@@ -1320,6 +1341,7 @@ export class Controller implements vscode.Disposable {
         efforts: this.adapters[id]?.modelEfforts?.(),
         ...(this.adapters[id] instanceof OpenCodeAdapter && { cliAgents: cliAgentsOf(this.extra.get(id)) }),
         commands: !!this.adapters[id]?.listCommands,
+        ...(!isBuiltIn(id) && { autoPick: autoPicks(id, team) }),
       })),
       running: session.orch.running,
       ...(session.orch.stopping && { stopping: true }),
@@ -1367,6 +1389,16 @@ export class Controller implements vscode.Disposable {
     // A member the user added is off until its own entry turns it on.
     if (!isBuiltIn(id)) return this.extra.get(id)?.enabled === true;
     return vscode.workspace.getConfiguration('harness').get<boolean>(`agents.${id}.enabled`, true);
+  }
+
+  /**
+   * Whether the panel lists the member. A built-in one whose CLI this computer never had, and whose path the user left
+   * alone, is no member of theirs; one that was here and can't be found now stays, with the reason.
+   */
+  private shown(id: AgentId): boolean {
+    if (!isBuiltIn(id) || this.found.has(id)) return true;
+    const path = vscode.workspace.getConfiguration('harness').inspect<string>(`agents.${id}.path`);
+    return [path?.globalValue, path?.workspaceValue, path?.workspaceFolderValue].some((v) => v !== undefined && v !== path?.defaultValue);
   }
 
   private available(): AgentId[] {

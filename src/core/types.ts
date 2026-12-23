@@ -26,7 +26,10 @@ export const AGENT_LABELS: Record<AgentId, string> = new Proxy<Record<AgentId, s
 export interface ExtraMember {
   id: AgentId;
   label: string;
-  /** The router and unnamed brainstorms may call it without anyone naming it; off by default. */
+  /**
+   * The router and unnamed brainstorms may call it without anyone naming it. False: only when named, even with nobody
+   * else to ask. Left out (settings written before the choice existed): only when named, unless nobody else is there.
+   */
   autoPick?: boolean;
 }
 
@@ -806,6 +809,8 @@ export interface AgentView {
   cliAgents?: Partial<Record<Autonomy, string>>;
   /** The CLI lists its own commands and skills: `@member /` opens them (P01S16C01). */
   commands?: boolean;
+  /** A member the user added: whether it takes work nobody named it for, as things stand now (P01S32C01). */
+  autoPick?: boolean;
 }
 
 export interface TelegramView {
@@ -845,7 +850,10 @@ export interface ViewState {
   morePinned?: boolean;
   moreArchived?: boolean;
   history: { id: string; blocked?: 'busy' | 'conflict' | 'broken' | 'removed'; title: string; pinned?: boolean; archived?: boolean; updatedAt: number; name?: string; blank?: true; unsaved?: boolean; running?: boolean }[];
+  /** The members this computer has, or had: a built-in one never found here is left out (P01S32C01). */
   agents: AgentView[];
+  /** The first look for the CLIs isn't over: whether there is a team can't be told yet. */
+  checking?: boolean;
   running: boolean;
   /** Stop was pressed for everything, and something hasn't ended yet (P01S25C03). */
   stopping?: boolean;

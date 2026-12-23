@@ -118,7 +118,7 @@ code --install-extension harness.vsix
 
 它沿用原版的擴充套件 ID，裝了會取代原版 Harness，設定和對話都會保留。
 
-`claude`、`codex`、`agy`（Antigravity CLI）裝哪幾個都行，裝了要先登入；OpenCode 想用再裝。沒有哪一個是必裝的，團隊由找得到的成員組成。擴充套件會在 `PATH` 與 `~/.local/bin` 找它們，也可以在 `harness.agents.*.path` 指定路徑。
+`claude`、`codex`、`agy`（Antigravity CLI）裝哪幾個都行，裝了要先登入；OpenCode 想用再裝。沒有哪一個是必裝的，團隊由找得到的成員組成。Claude、Codex、Gemini 都沒有時，面板會從新增成員開始，只有 OpenCode 成員也能組隊，這時任務由規則評估，不用便宜的模型。擴充套件會在 `PATH` 與 `~/.local/bin` 找它們，也可以在 `harness.agents.*.path` 指定路徑。
 
 開發：`npm run watch` 後按 F5（Extension Development Host）。`npm run typecheck` 與 `npm test` 跑檢查。
 
@@ -152,7 +152,7 @@ VS Code 受限模式下可以打開對話，但資料夾被信任之前不會執
 
 - `harness.language`：介面與成員指示的語言：`auto`（跟 VS Code）、`en`、`ru` 或 `zh-tw`。
 - `harness.agents.*`：開關 Claude、Codex、Gemini，指定路徑，讓 Claude 連接 Chrome。
-- `harness.extraAgents`：你加入的成員，例如 OpenCode；**Harness: 新增成員** 會替你填好。
+- `harness.extraAgents`：你加入的成員，例如 OpenCode；**Harness: 新增成員** 會替你填好。`autoPick` 決定沒點名的訊息會不會派給這位成員，也可以在成員選單切換。
 - `harness.models`：每位成員在各複雜度用的模型與思考程度。
 - `harness.strengths`：每位成員擅長什麼，評估與組長分派時會參考。
 - `harness.routing.classifier`：`llm`（較準，每則訊息多一次便宜的呼叫）或 `heuristic`（不呼叫）。

@@ -118,7 +118,7 @@ code --install-extension harness.vsix
 
 It keeps the original's extension ID, so it replaces Harness if you had it and keeps its settings and chats.
 
-Install and sign in to any of the `claude`, `codex` and `agy` (Antigravity CLI) CLIs, and OpenCode if you want it: none is required on its own, and the team is made of the agents it finds. The extension looks for them on `PATH` and in `~/.local/bin`; you can set the paths in the `harness.agents.*.path` settings.
+Install and sign in to any of the `claude`, `codex` and `agy` (Antigravity CLI) CLIs, and OpenCode if you want it: none is required on its own, and the team is made of the agents it finds. Without Claude, Codex and Gemini the panel starts from adding a member, and a team of OpenCode members alone works too; rules assess its tasks instead of a cheap model. The extension looks for them on `PATH` and in `~/.local/bin`; you can set the paths in the `harness.agents.*.path` settings.
 
 Development: `npm run watch` and F5 (Extension Development Host). `npm run typecheck` and `npm test` run the checks.
 
@@ -152,7 +152,7 @@ In VS Code's Restricted Mode the chat opens, but agents don't run until the fold
 
 - `harness.language`: the language of the interface and of the agents' instructions: `auto` (follows VS Code), `en`, `ru` or `zh-tw`.
 - `harness.agents.*`: turn Claude, Codex and Gemini on or off, set their paths, and connect Claude to Chrome.
-- `harness.extraAgents`: members you add, such as OpenCode; **Harness: Add a member** fills it in for you.
+- `harness.extraAgents`: members you add, such as OpenCode; **Harness: Add a member** fills it in for you. `autoPick` says whether a member takes messages that name nobody; the member's menu changes it.
 - `harness.models`: the model and effort for each complexity level of each agent.
 - `harness.strengths`: what each agent is good at; the classifier and the lead see it when assigning tasks.
 - `harness.routing.classifier`: `llm` (more accurate, one cheap call per message) or `heuristic` (no call).
