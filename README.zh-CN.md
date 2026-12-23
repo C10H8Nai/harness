@@ -147,7 +147,7 @@ bot 只在 VS Code 打开时工作：扩展以 long polling 从 Telegram 获取�
 其他 CLI 的成员使用 Agent Client Protocol。添加时，Harness 会在空的临时文件夹里运行那款 CLI，用它自己的模型逐项试过各种权限，最多 7 轮。只有通过的权限可以用：
 
 - **Read only** 和 **Edits**：CLI 动手前必须先询问 Harness。Read only 只允许读取和搜索，Edits 另外允许修改项目里的文件，CLI 询问的终端命令两者都拒绝；`git status` 这类只查看的命令，Qwen Code 不询问就会执行。不知道怎样让它一定先询问的 CLI，只能用 Full access。内附的 CLI 里目前只有 Qwen Code 有这项资料，这时它不会应用你自己的权限规则、hook 和 MCP 服务器。
-- **Full access**：CLI 问什么都允许。
+- **Full access**：CLI 问什么都允许。Qwen Code 在这里也会换到会先询问的模式，免得被它自己的自动审核拦下。
 
 CLI 换了版本要重新检查。你写在 CLI 自己的用户设置里、无需询问就放行的规则，可能仍然有效。
 

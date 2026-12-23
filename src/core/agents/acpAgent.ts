@@ -154,6 +154,7 @@ export class AcpAgentAdapter implements AgentAdapter {
           prompt: briefed(req, turnText(req.turn ?? req.prompt, { readonly: autonomy === 'full' ? undefined : prompts().accessNote[autonomy] })),
           config: (options) => pinModel(options, req.model),
           askMode: held?.mode,
+          openMode: d.restricted?.mode,
           policy: ACCESS_POLICY[autonomy],
           turnUsage: false,
           log: this.log,

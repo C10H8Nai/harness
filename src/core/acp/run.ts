@@ -56,6 +56,12 @@ export interface AcpTurnSpec {
    * before the prompt goes out, and the turn ends when the CLI leaves it or changes something without having asked.
    */
   askMode?: string;
+  /**
+   * For full access: the mode in which the CLI asks, so that Harness, which allows everything then, has the last word.
+   * Qwen Code 0.31.0 opens in a mode where a reviewer of its own turns down what it finds risky, seen live. A CLI
+   * without this mode works in the one it opens in; one that has it and doesn't go into it gets no prompt.
+   */
+  openMode?: string;
   /** Why the turn can't go on, once the CLI has answered `initialize`. Nothing is opened before it has an answer. */
   greeted?: (init: any) => Promise<string | undefined>;
   /** Every permission request, with all that is known of its tool call, and how it was answered. */
@@ -154,7 +160,10 @@ export async function runAcpTurn(spec: AcpTurnSpec, onEvent: (e: AgentEvent) => 
     const current = (id: string) => options.find((o) => o.id === id)?.currentValue;
     hello = { version: init?.agentInfo?.version, resumes: !!(caps.sessionCapabilities?.resume || caps.loadSession), models: optionValues(optionFor(options, 'model')) };
     // Last before the prompt: nothing set after it can move the CLI out of it.
-    if (spec.askMode) options = await enterMode(conn, s, spec.cli, spec.askMode, opened, options);
+    if (spec.askMode) {
+      options = await enterMode(conn, s, spec.cli, spec.askMode, opened, options);
+      s.heldMode = spec.askMode;
+    } else if (spec.openMode && hasMode(spec.openMode, opened, options)) options = await enterMode(conn, s, spec.cli, spec.openMode, opened, options);
     const model = [current('model'), current('thought_level')].filter(Boolean).join('-');
     if (signal.aborted) return s.outcome(true);
     const { prompt: first } = spec;
@@ -198,6 +207,11 @@ export async function runAcpTurn(spec: AcpTurnSpec, onEvent: (e: AgentEvent) => 
   }
 }
 
+/** Whether the CLI says it has this mode, by its options or by its modes. */
+function hasMode(mode: string, opened: any, options: ConfigOption[]): boolean {
+  return optionValues(optionFor(options, 'mode')).includes(mode) || !!opened?.modes?.availableModes?.some((m: any) => m?.id === mode);
+}
+
 /**
  * Puts the session into the mode in which the CLI asks first. A CLI that reports no modes, doesn't have this one or
  * won't take it gets no prompt. It answers the setting with its options, or accepts it and reports any other mode as an update.
@@ -209,12 +223,11 @@ async function enterMode(conn: AcpConnection, s: TurnState, cli: string, mode: s
   if (optionValues(option).includes(mode)) {
     options = (await conn.request('session/set_config_option', { sessionId, configId: option!.id, value: mode }))?.configOptions ?? options;
     s.mode = optionFor(options, 'mode')?.currentValue ?? s.mode;
-  } else if (opened?.modes?.availableModes?.some((m: any) => m?.id === mode)) {
+  } else if (hasMode(mode, opened, options)) {
     await conn.request('session/set_mode', { sessionId, modeId: mode });
     s.mode ??= mode;
   } else throw new Error(t().cli.noAskMode(cli, mode));
   if (s.mode !== mode) throw new Error(t().cli.wrongMode(cli, mode, s.mode ?? '?'));
-  s.heldMode = mode;
   return options;
 }
 

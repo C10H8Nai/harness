@@ -81,7 +81,7 @@ export async function checkCli(d: CliDescriptor, path: string, o: CheckOptions):
     const out = await runAcpTurn(
       {
         cli: d.label, binary: path, args: [...d.args, ...(held?.args ?? [])], cwd: project, sessionId: more.sessionId, prompt, config: () => [],
-        policy: more.look ? lookOnly : ACCESS_POLICY[access], askMode: held?.mode, turnUsage: false, log,
+        policy: more.look ? lookOnly : ACCESS_POLICY[access], askMode: held?.mode, openMode: d.restricted?.mode, turnUsage: false, log,
         onAsk: (call, allowed) => asks.push({ call, allowed }),
       },
       (_: AgentEvent) => {},

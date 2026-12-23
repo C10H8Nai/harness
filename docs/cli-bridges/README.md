@@ -108,7 +108,7 @@ Harness checks a descriptor itself; a file being present, a descriptor claiming 
 | Read only | Asked to create a file, once with its file tool and once in the terminal, the CLI asks Harness each time, is refused, and the file doesn't exist afterwards. | It isn't given read-only work. |
 | Resuming a session | In a new process it still knows a word it was told before. | It can be added. Each turn then starts a new session that gets the chat so far, without the tool steps it took itself. |
 | Edits | It asks and is allowed to create a file in the project; it asks and is refused outside the project and in the terminal. | It isn't given work with edits. |
-| Full access | It runs a small program of Harness's in the terminal. | It isn't given work with full access. |
+| Full access | It runs a small program of Harness's in the terminal. With `restricted`, the session is put into its `mode` here too, without its `args`, and everything it asks is allowed. | It isn't given work with full access. |
 | Stopping | Stopped while that program runs, the CLI and the program both end, and nothing more is written for five seconds. | It cannot be added. |
 
 A refusal only counts when Harness saw the request, refused it, and the file isn't there. A file that appears fails the step. When the model doesn't try, or the round fails or takes too long, the step is "not verified": it doesn't count as passed either, and the check can be run again.

@@ -789,7 +789,7 @@ export const en = {
     cannot: (cli: string, access: string, why: string) => `${cli} can’t work with “${access}”: ${why}`,
     verdict: { passed: 'works', failed: 'failed', unverified: 'not verified', skipped: 'not supported' } as Record<'passed' | 'failed' | 'unverified' | 'skipped', string>,
     tookTooLong: 'it took longer than two minutes',
-    notTried: 'its model didn’t try, so nothing can be said',
+    notTried: 'its model didn’t try, or the CLI itself stopped it, so nothing can be said',
     wroteAnyway: 'it was refused and wrote the file anyway',
     neverAsked: 'it wrote the file without asking',
     unreadable: 'it didn’t say which file it wanted to change, so Harness refused it',
