@@ -62,10 +62,12 @@ export function withMembers(agents: AgentView[], prefs: Pick<Prefs, 'agents'>): 
 export function toggleMember(agents: AgentView[], prefs: Prefs, id: AgentId): Prefs | undefined {
   const agent = agents.find((a) => a.id === id);
   if (!agent?.installed || !agent.enabled) return undefined;
-  const picked: readonly AgentId[] = prefs.agents ?? AGENT_IDS;
-  if (!picked.includes(id)) return pickMembers(prefs, [...picked, id]);
+  const shown = agents.map((a) => a.id);
+  // A chat with everyone starts from who is listed: a member nobody sees here can't be unticked, and would stay picked.
+  const picked: readonly AgentId[] = prefs.agents ?? shown;
+  if (!picked.includes(id)) return pickMembers(prefs, [...picked, id], shown);
   const rest = picked.filter((x) => x !== id);
-  return agents.some((a) => rest.includes(a.id) && a.installed && a.enabled) ? pickMembers(prefs, rest) : undefined;
+  return agents.some((a) => rest.includes(a.id) && a.installed && a.enabled) ? pickMembers(prefs, rest, shown) : undefined;
 }
 
 /** Prefs without a reviewer that isn't a known agent (the chat then reviews automatically); everything else stays. */
@@ -97,9 +99,12 @@ export function reviewBlocked(agents: AgentView[], reviewer?: AgentId): string |
   return spent === undefined ? undefined : s.notices.reviewerOutOfQuota(a.label, formatReset(spent));
 }
 
-/** The chat works with `ids`; picking everyone drops the list, so the prefs look as they did before members existed. */
-export function pickMembers(prefs: Prefs, ids: readonly AgentId[]): Prefs {
+/**
+ * The chat works with `ids`; picking everyone drops the list, so the prefs look as they did before members existed.
+ * Everyone is everyone `shown` in the panel: a built-in member this computer never had can't be ticked.
+ */
+export function pickMembers(prefs: Prefs, ids: readonly AgentId[], shown: readonly AgentId[] = AGENT_IDS): Prefs {
   const { agents: _, ...rest } = prefs;
   const agents = AGENT_IDS.filter((id) => ids.includes(id));
-  return agents.length === AGENT_IDS.length ? rest : { ...rest, agents };
+  return shown.every((id) => agents.includes(id)) ? rest : { ...rest, agents };
 }

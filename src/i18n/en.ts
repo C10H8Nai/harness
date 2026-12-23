@@ -79,6 +79,8 @@ export const en = {
     modelSearchFree: 'Search, or type provider/model',
     modelUse: (model: string) => `Use ${model}`,
     modelNone: 'No model matches',
+    autoPick: 'Takes unnamed messages',
+    autoPickHint: 'Off: works only when you name it or pick it for a role',
     cliAgentsTitle: 'CLI agent for each permission',
     cliDefault: 'CLI default',
     cliAgentGone: (id: string) => `${id} (not in the CLI)`,
@@ -156,11 +158,12 @@ export const en = {
     title: (ready: boolean): string => (ready ? 'Your AI team is here' : 'Your AI team is not assembled yet'),
     lead: 'Describe a task: the router picks the assignee, model and effort so limits aren’t wasted.',
     project: 'Working in',
+    checking: 'Looking for AI CLIs…',
     recheck: 'Check agents again',
     brainstormTag: 'brainstorm',
     suggestions: {
       architecture: 'How can the architecture of this project be improved? What are the main risks?',
-      tests: '@codex run the tests and fix what fails',
+      tests: (name?: string): string => (name ? `@${name} run the tests and fix what fails` : 'Run the tests and fix what fails'),
       roadmap: 'Draft a one-month roadmap for the project with priorities',
       marketing: 'Suggest an SEO and marketing strategy for the launch',
     },
@@ -217,8 +220,8 @@ export const en = {
     cancelHandoff: 'Cancel handoff',
     unqueue: 'Take it back to the input',
     detach: 'Remove the attachment',
-    /** The agents' current @names, so the hint follows their names. */
-    autoPlaceholder: (mentions: string[]) => `A task for the team. ${mentions.join(', ')} to address one directly`,
+    /** The agents' current @names, so the hint follows their names; none with nobody there. */
+    autoPlaceholder: (mentions: string[]) => (mentions.length ? `A task for the team. ${mentions.join(', ')} to address one directly` : 'A task for the team'),
     chatMissing: 'The chat this draft was written in no longer exists. Sending it posts it in the chat shown here.',
     placeholders: {
       team: 'A task for the whole team: the lead will split the work…',
@@ -455,6 +458,8 @@ export const en = {
   notices: {
     noAgents: 'No agents available. Check that the CLIs are installed and enabled in the Harness settings.',
     membersGone: 'The members picked for this chat were removed from the settings. Pick its members again.',
+    namedOnly: (agents: string, mention: string) =>
+      `Nobody took this, as these members wait to be named: ${agents}. Name one, e.g. ${mention}, or click a member above and turn on “Takes unnamed messages”.`,
     routerNoAgents: 'No agents available: check the CLI installation and the Harness settings.',
     unavailable: (agents: string) => `Unavailable: ${agents}, skipping.`,
     notMember: (agents: string) => `Not taking part in this chat: ${agents}. Add them in the Members menu under the input.`,
@@ -508,7 +513,8 @@ export const en = {
     busy: (agent: string) => `${agent} is working: run the command when its turn ends.`,
     routing: 'The team is still choosing who takes the last message: run the command once it has.',
     pick: (agent: string) => `Pick one of ${agent}’s commands from the menu.`,
-    pickMember: 'Name a member first, e.g. @Claude /compact. To send it as text, put a word before the slash.',
+    pickMember: (name?: string) =>
+      `Name a member first${name ? `, e.g. @${name} /compact` : ''}. To send it as text, put a word before the slash.`,
     noArgs: (agent: string, name: string) => `${agent}’s /${name} takes nothing after it: remove the extra text.`,
     otherChat: 'The chat changed before the command was sent, so nothing ran.',
     noSession: (agent: string) => `${agent} has no session in this chat yet: talk to it once, then compact.`,
@@ -570,8 +576,9 @@ export const en = {
       model: 'Pin a model to an agent',
       help: 'Help',
     } as Record<string, string>,
-    help: [
-      'Write a task here, as in the Harness chat: <code>@claude</code>, <code>@codex</code>, <code>@gemini</code> address an agent directly, <code>@all</code> starts a brainstorm.',
+    /** `names`: a few members' @names, ready to show; empty with nobody there. */
+    help: (names: string) => [
+      `Write a task here, as in the Harness chat. ${names ? `Address an agent directly (${names}), or start a brainstorm with <code>@all</code>.` : 'Add a member in VS Code first.'}`,
       'Reply to an agent’s message to continue with that agent.',
       'Buttons under the answers do what they do in VS Code: retry, review, fix, another iteration.',
       '',
@@ -614,7 +621,8 @@ export const en = {
     pinned: (agent: string, model: string) => `📌 ${agent}: ${model}`,
     unpinned: (agent: string) => `${agent}: picked by task complexity`,
     auto: 'auto',
-    unknownAgent: 'Agents: claude, codex, gemini.',
+    /** `names`: the members the panel lists; empty with nobody there. */
+    unknownAgent: (names: string) => (names ? `Members: ${names}.` : 'No members yet: add one in VS Code first.'),
     unknownModel: (agent: string, models: string) => `${agent} has no such model. Available: ${models}`,
     quotaBack: (agent: string) => `${agent} is back to work`,
     statusTitle: (workspace: string) => `🧭 <b>Harness</b> · ${workspace}`,
@@ -726,6 +734,8 @@ export const en = {
     } as Record<'id' | 'taken' | 'label', (word: string) => string>,
     summary: (name: string, id: string, cli: string, agent: string) => `${name} (id ${id}) · ${cli} · agent: ${agent}`,
     saveOn: 'Save and enable',
+    saveOnHint: 'also takes messages that name nobody',
+    saveNamed: 'Save and enable, only when named',
     saveOff: 'Save as disabled',
     back: 'Back',
     cancel: 'Cancel',

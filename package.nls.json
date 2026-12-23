@@ -38,7 +38,7 @@
   "config.extraAgents.path": "Path to the CLI. Empty: opencode on PATH, then the CLI OpenCode Desktop ships.",
   "config.extraAgents.home": "The member's own config folder (OPENCODE_CONFIG_DIR). Empty: OpenCode's own.",
   "config.extraAgents.enabled": "Use this member.",
-  "config.extraAgents.autoPick": "The router and unnamed brainstorms may call it without anyone naming it.",
+  "config.extraAgents.autoPick": "`true`: the router and unnamed brainstorms may call it without anyone naming it. `false`: it works only when named or picked for a role. Left out: only when named, unless nobody else on this computer takes unnamed messages.",
   "config.extraAgents.cliAgents": "The OpenCode agent for each permission: readonly, auto (edits), full. Left out: the default agent.",
   "config.extraAgents.idleSeconds": "Stop a run after this many seconds without any output.",
   "config.extraAgents.privateFiles": "Files and folders in the member's config folder that it can't open or change while other members are in the chat, e.g. persona/USER.md. Text searches still find them: list them in an .ignore file in that folder too.",

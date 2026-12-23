@@ -282,6 +282,23 @@ function AgentMenu({ agent, pinned, effort, levels, context, until, onPin, onEff
       <div className="picker-separator" />
       <ContextLine context={context} />
       <div className="picker-separator" />
+      {agent.autoPick !== undefined && (
+        <>
+          <button
+            className="picker-option"
+            role="menuitemcheckbox"
+            aria-checked={agent.autoPick}
+            onClick={() => post({ type: 'setAutoPick', agent: agent.id, on: !agent.autoPick })}
+          >
+            <i className={cx('codicon', agent.autoPick ? 'codicon-check' : 'codicon-blank')} />
+            <span>
+              <span className="picker-option-label">{a.autoPick}</span>
+              <span className="picker-option-desc">{a.autoPickHint}</span>
+            </span>
+          </button>
+          <div className="picker-separator" />
+        </>
+      )}
       {agent.cliAgents && (
         <>
           <CliAgentMapping agent={agent} />

@@ -13,6 +13,8 @@ export interface NewMember {
   path: string;
   home?: string;
   enabled: boolean;
+  /** Whether it takes work nobody named it for; not said for a member saved as disabled. */
+  autoPick?: boolean;
   cliAgents?: Partial<Record<Autonomy, string>>;
 }
 
@@ -53,6 +55,8 @@ export interface WizardDeps extends CatalogueDeps {
   agents(path: string, home: string | undefined, signal: AbortSignal): Promise<Agents>;
   /** Is the @word already someone's (the host's names: built-in aliases, the user's own words). */
   taken(word: string, id: AgentId): boolean;
+  /** Someone on this computer already takes work nobody is named for: a new member need not. */
+  someoneAutoPicked(): boolean;
   /** Writes the member; says whether it is the one in effect (a workspace may set its own list). */
   save(member: NewMember): Promise<{ effective: boolean }>;
 }
@@ -234,13 +238,20 @@ async function walk(deps: WizardDeps, signal: AbortSignal): Promise<{ member: Ne
     } else {
       const cliAgents = choice.kind === 'fixed' ? { readonly: choice.id, auto: choice.id, full: choice.id } : choice.kind === 'split' ? choice.map : {};
       const agentText = choice.kind === 'fixed' ? choice.id : choice.kind === 'split' && Object.keys(choice.map).length ? s.split : s.cliDefault;
-      type C = 'on' | 'off' | 'back' | 'cancel';
+      type C = 'on' | 'named' | 'off' | 'back' | 'cancel';
+      const saves: PickItem<C>[] = [
+        { label: s.saveOn, description: s.saveOnHint, value: 'on' },
+        { label: s.saveNamed, value: 'named' },
+      ];
+      // The first choice is the one Enter takes: with nobody else to answer, a member that waits to be named would leave
+      // the user's first message without an answer.
+      if (deps.someoneAutoPicked()) saves.reverse();
       const r = await ui.pick<C>({
         step: 5,
         placeholder: s.summary(label, id, `OpenCode ${version}`, agentText),
         canBack: true,
         items: [
-          { label: s.saveOn, value: 'on' },
+          ...saves,
           { label: s.saveOff, value: 'off' },
           { label: s.back, value: 'back' },
           { label: s.cancel, value: 'cancel' },
@@ -257,7 +268,8 @@ async function walk(deps: WizardDeps, signal: AbortSignal): Promise<{ member: Ne
         label,
         path: path!,
         ...(home && { home }),
-        enabled: r === 'on',
+        enabled: r !== 'off',
+        ...(r !== 'off' && { autoPick: r === 'on' }),
         ...(Object.keys(cliAgents).length && { cliAgents }),
       };
       try {
@@ -300,13 +312,11 @@ export async function saveMember(member: NewMember): Promise<{ effective: boolea
 }
 
 /**
- * Sets the CLI agent one permission of member `id` runs as, in its entry at `at` of the list in effect (the one the
- * roster took in: an earlier entry with the same id may have been skipped). Written where that list comes from (a
- * workspace that sets its own, else the user's settings), onto what is there now: the entry's other fields and
- * permissions and the other members stay as they are. No agent drops the permission's key, so the CLI's default
- * applies; none left drops the field.
+ * Changes member `id`'s entry, at `at` of the list in effect (the one the roster took in: an earlier entry with the same
+ * id may have been skipped). Written where that list comes from (a workspace that sets its own, else the user's
+ * settings), onto what is there now: the entry's other fields and the other members stay as they are.
  */
-export async function saveCliAgent(id: AgentId, at: number, permission: Autonomy, agent: string | undefined): Promise<void> {
+async function editMember(id: AgentId, at: number, change: (entry: Record<string, unknown>) => Record<string, unknown>): Promise<void> {
   const config = vscode.workspace.getConfiguration('harness');
   const info = config.inspect<unknown>('extraAgents');
   const [list, target] =
@@ -314,12 +324,26 @@ export async function saveCliAgent(id: AgentId, at: number, permission: Autonomy
   const entry = Array.isArray(list) ? (list[at] as Record<string, unknown> | undefined) : undefined;
   // The list changed since the roster read it: writing by position could hit another member.
   if (!Array.isArray(list) || !entry || typeof entry !== 'object' || memberKey(String(entry.id ?? '')) !== id) throw new Error(t().agents.cliAgentsMoved);
-  const { cliAgents: old, ...rest } = entry;
-  const mapping: Record<string, unknown> = old && typeof old === 'object' ? { ...old } : {};
-  if (agent?.trim()) mapping[permission] = agent.trim();
-  else delete mapping[permission];
-  const next = Object.keys(mapping).length ? { ...rest, cliAgents: mapping } : rest;
+  const next = change(entry);
   await config.update('extraAgents', list.map((e, i) => (i === at ? next : e)), target);
+}
+
+/**
+ * Sets the CLI agent one permission of the member runs as. No agent drops the permission's key, so the CLI's default
+ * applies; none left drops the field.
+ */
+export function saveCliAgent(id: AgentId, at: number, permission: Autonomy, agent: string | undefined): Promise<void> {
+  return editMember(id, at, ({ cliAgents: old, ...rest }) => {
+    const mapping: Record<string, unknown> = old && typeof old === 'object' ? { ...old } : {};
+    if (agent?.trim()) mapping[permission] = agent.trim();
+    else delete mapping[permission];
+    return Object.keys(mapping).length ? { ...rest, cliAgents: mapping } : rest;
+  });
+}
+
+/** Whether the member takes work nobody named it for: said outright from now on, off as well as on. */
+export function saveAutoPick(id: AgentId, at: number, on: boolean): Promise<void> {
+  return editMember(id, at, (entry) => ({ ...entry, autoPick: on }));
 }
 
 /** The files the OpenCode members in the user's settings run: a second member can take the same one from the list. */

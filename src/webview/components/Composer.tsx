@@ -444,7 +444,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     setSendMenu(false);
     if (attaching) return;
     // A slash command needs a member to run it; `@Gemini /x` and other members without a list stay text.
-    if (cmd && !cmd.mention) return setCmdNote(s.commands.pickMember);
+    if (cmd && !cmd.mention) {
+      const example = agents.find((a) => usable(a) && a.commands);
+      return setCmdNote(s.commands.pickMember(example && mentionLabel(example.id)));
+    }
     if (cmd && runner) {
       const problem = commandProblem(runner, cmd.name, cmd.args);
       if (problem) return setCmdNote(problem);

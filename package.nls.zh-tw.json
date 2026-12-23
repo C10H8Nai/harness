@@ -38,7 +38,7 @@
   "config.extraAgents.path": "CLI 的路徑。留空時依序找 PATH 上的 opencode、OpenCode Desktop 附的 CLI。",
   "config.extraAgents.home": "這位成員自己的設定資料夾（OPENCODE_CONFIG_DIR），完整路徑或以 ~ 開頭。留空用 OpenCode 自己的。",
   "config.extraAgents.enabled": "使用這位成員。",
-  "config.extraAgents.autoPick": "路由器與沒點名的腦力激盪可以不經點名就叫它。",
+  "config.extraAgents.autoPick": "`true`：路由器與沒點名的腦力激盪可以不經點名就叫它。`false`：只在點名或指定角色時工作。沒寫：只在點名時工作，除非這台電腦上沒有別人能接沒點名的訊息。",
   "config.extraAgents.cliAgents": "每種權限用的 OpenCode agent：readonly（唯讀）、auto（可編輯）、full（完全存取）。沒填的用預設 agent。",
   "config.extraAgents.idleSeconds": "這麼多秒沒有任何輸出就停止執行。",
   "config.extraAgents.privateFiles": "這位成員設定資料夾裡的檔案或資料夾，例如 persona/USER.md。分頁裡還有其他成員時，它不能打開或修改這些位置。文字搜尋仍找得到，請在同一個資料夾的 .ignore 檔也列出來。",

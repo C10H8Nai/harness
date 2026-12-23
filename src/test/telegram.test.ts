@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
 import { chmodSync, mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fakeCli } from './helpers';
 import type { ViewState } from '../core/types';
@@ -257,11 +257,11 @@ test('telegram bridge: link a chat with a one-time code, then watch and steer th
   }
 });
 
-async function pairedHost() {
+async function pairedHost(settings: Record<string, unknown> = {}) {
   const tg = await fakeTelegram();
   const root = mkdtempSync(join(tmpdir(), 'harness-mobile-'));
   const control = { calls: join(root, 'calls'), release: join(root, 'release') };
-  const host = startHost({ settings: { 'harness.telegram.apiUrl': tg.url, 'harness.agents.claude.path': silentCli(control) } });
+  const host = startHost({ settings: { 'harness.telegram.apiUrl': tg.url, 'harness.agents.claude.path': silentCli(control), ...settings } });
   const a = host.restore({});
   await a.done;
   await a.panel.webview.send({ type: 'focus' });
@@ -375,6 +375,24 @@ test('telegram tabs: closing the only editor keeps its phone chat running and re
   await next.sidebar.send({ type: 'ready' });
   await until(() => next.states(next.sidebar).at(-1)?.conversation.id === id, 'restart picks up the phone chat');
   assert.equal(next.states(next.sidebar).at(-1)!.conversation.messages.at(-1)?.status, 'stopped');
+});
+
+test('telegram members: a built-in member this computer never had is nobody to the phone either (P01S32C01)', async (testContext) => {
+  // Neither CLI is in reach: only Node and Windows itself are on PATH, and the home folder is this file's own.
+  const path = process.env.PATH;
+  testContext.after(() => void (process.env.PATH = path));
+  process.env.PATH = [dirname(process.execPath), ...(process.platform === 'win32' ? [join(process.env.SystemRoot!, 'System32')] : [])].join(delimiter);
+  const { tg, host, a, state } = await pairedHost({ 'harness.agents.codex.path': undefined, 'harness.agents.gemini.path': undefined });
+  testContext.after(async () => { host.dispose(); await tg.close(); });
+  assert.deepEqual(state(a).agents.map((x) => x.id), ['claude']);
+  const nobody = () => tg.sent().filter((c) => c.body.text === 'Members: Claude.').length;
+  // By name, by the start of its id, and from a button sent while it was still listed.
+  for (const [i, ask] of [() => tg.say('/model codex'), () => tg.say('/model gem'), () => tg.tap('M:codex')].entries()) {
+    ask();
+    await until(() => nobody() === i + 1, `answer ${i + 1}`);
+  }
+  tg.say('/model cla');
+  await until(() => tg.sent().some((c) => c.body.text === strings().telegram.modelFor('Claude')), 'Claude by the start of its id');
 });
 
 test('telegram members: the phone shows and uses the target chat\'s members only', async (testContext) => {

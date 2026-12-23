@@ -1,3 +1,4 @@
+import { mentionLabel } from '../../core/appearance';
 import { usable } from '../../core/members';
 import { parseMentions } from '../../core/mentions';
 import { stripPlanBlock } from '../../core/plan';
@@ -203,14 +204,20 @@ export class TelegramBridge {
       this.chatId = m.chat.id;
       this.baseline();
       this.deps.onPaired(m.chat.id);
-      return this.reply(`${s.paired(escapeHtml(this.workspace()))}\n\n${s.help}`);
+      return this.reply(`${s.paired(escapeHtml(this.workspace()))}\n\n${this.help()}`);
     }
     // Only the linked chat is served; anyone else who finds the bot gets nothing.
     if (m.chat.id !== this.chatId) return;
     if (Date.now() / 1000 - m.date > STALE_S) return this.reply(s.stale, { replyTo: m.message_id });
-    if (start) return this.reply(s.help);
+    if (start) return this.reply(this.help());
     if (text.startsWith('/')) return this.command(text);
     return this.say(text, m.reply_to_message?.message_id);
+  }
+
+  /** What can be written here, with the @names of members who are there to answer. */
+  private help(): string {
+    const members = this.deps.host.state().agents.filter(usable).slice(0, 3);
+    return t().telegram.help(members.map((a) => `<code>@${escapeHtml(mentionLabel(a.id))}</code>`).join(', '));
   }
 
   /** A task from the phone: like typing it into the chat. A reply to an agent's message addresses that agent. */
@@ -234,7 +241,7 @@ export class TelegramBridge {
     const state = this.deps.host.state();
     switch (name) {
       case 'help':
-        return this.reply(s.help);
+        return this.reply(this.help());
       case 'status':
         return this.reply(this.statusReport(state), { keyboard: this.statusKeyboard(state) });
       case 'stop':
@@ -357,16 +364,16 @@ export class TelegramBridge {
     const s = t().telegram;
     const state = this.deps.host.state();
     const pins = state.prefs.models ?? {};
-    const id = agentArg ? agentAlias(agentArg) : undefined;
-    if (agentArg && !id) return this.reply(s.unknownAgent);
+    const view = agentArg ? agentNamed(agentArg, state.agents) : undefined;
+    if (agentArg ? !view : !state.agents.length) return this.reply(s.unknownAgent(escapeHtml(state.agents.map((a) => mentionLabel(a.id)).join(', '))));
     // A chat that left agents out lists only its members; a chat with everyone keeps the full list.
     const shown = state.agents.filter((a) => !a.excluded);
-    if (!id) {
+    if (!view) {
       const lines = shown.map((a) => (pins[a.id] ? s.pinned(a.label, `<code>${escapeHtml(pins[a.id]!)}</code>`) : s.unpinned(a.label)));
       const keyboard = [shown.filter(usable).map((a) => ({ text: a.label, callback_data: `M:${a.id}` }))];
       return this.reply([s.models, ...lines].join('\n'), { keyboard, silent: true });
     }
-    const view = state.agents.find((a) => a.id === id)!;
+    const id = view.id;
     if (view.excluded) return this.reply(escapeHtml(t().notices.notMember(view.label)), { silent: true });
     if (!modelArg) {
       const pin = pins[id];
@@ -787,9 +794,11 @@ function settingValue(p: Prefs, name: Setting): string {
   return name === 'mode' ? p.mode : name === 'profile' ? p.profile : name === 'access' ? p.autonomy : p.autopilot ? 'on' : 'off';
 }
 
-function agentAlias(s: string): AgentId | undefined {
+/** The member of `agents` that `s` names, by a name of theirs or the start of their id: one the panel leaves out is nobody here. */
+function agentNamed(s: string, agents: readonly AgentView[]): AgentView | undefined {
   const name = s.replace(/^@/, '').toLowerCase();
-  return parseMentions(`@${name}`).agents[0] ?? AGENT_IDS.find((id) => id.startsWith(name));
+  const named = parseMentions(`@${name}`).agents[0];
+  return agents.find((a) => (named ? a.id === named : a.id.startsWith(name)));
 }
 
 function isAgent(s: string): s is AgentId {

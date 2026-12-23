@@ -50,6 +50,12 @@ test('members: ticking keeps one usable member; agents off in the settings or no
   prefs = toggleMember(all, toggleMember(all, prefs, 'gemini')!, 'codex')!;
   assert.equal('agents' in prefs, false, 'everyone again: the prefs look as before members existed');
   assert.deepEqual(pickMembers({ ...PREFS, agents: ['codex'] }, AGENT_IDS), PREFS);
+  // The panel leaves out Gemini, never found on this computer: everyone listed is everyone.
+  const listed = [view('claude'), view('codex')];
+  const alone = toggleMember(listed, PREFS, 'codex')!;
+  assert.deepEqual(alone.agents, ['claude'], 'nor does it slip into the pick');
+  assert.deepEqual(toggleMember(listed, alone, 'codex'), PREFS);
+  assert.deepEqual(toggleMember(listed, { ...PREFS, agents: ['claude'] }, 'codex'), PREFS);
 
   const someOff = [view('claude'), view('codex', { installed: false }), view('gemini', { enabled: false })];
   assert.equal(toggleMember(someOff, PREFS, 'codex'), undefined, 'not installed');
@@ -254,6 +260,46 @@ test('members: a member that waits to be named works when a chat picks it, as it
   const prompt = runs.slice(from).find((r) => r.agent === 'claude')!.prompt;
   assert.match(prompt, /\[localqwen\] : localqwen: done/);
   assert.ok(!prompt.includes('undefined'));
+});
+
+test('members: with nobody else on the computer a member takes unnamed work, unless it is set to wait (P01S32C01)', async (t) => {
+  t.after(() => registerMembers([]));
+  registerMembers([{ id: 'maid', label: 'Maid' }, { id: 'quiet', label: 'Quiet', autoPick: false }]);
+  let here: AgentId[] = ['maid', 'quiet'];
+  const { session, runs, worked, notices } = chatWith({
+    available: () => here,
+    replies: { maid: (p) => (leadPlans(p) ? plan([{ id: 't1', agent: 'quiet' }]) : 'maid: done') },
+  });
+  const sent = async (text: string, prefs: Prefs = PREFS) => {
+    const from = runs.length;
+    await session.run({ type: 'send', text, prefs });
+    return worked(from);
+  };
+  assert.deepEqual(await sent('Which database fits?'), ['maid']);
+  assert.deepEqual(await sent('And for a phone app?'), ['maid']);
+  assert.deepEqual(await sent('Which database fits?', { ...PREFS, mode: 'brainstorm' }), ['maid']);
+  const team = await sent('Build the board screen with tests', { ...PREFS, mode: 'team' });
+  assert.deepEqual([team[0], team[1]], ['maid', 'quiet'], 'it leads, and may still assign the one that waits');
+
+  here = ['quiet'];
+  for (const mode of ['auto', 'team', 'brainstorm'] as const) {
+    assert.deepEqual(await sent('Tidy the imports', { ...PREFS, mode }), [], mode);
+    assert.match(notices().at(-1)!, /wait to be named: Quiet\..*@Quiet/, mode);
+  }
+  assert.equal(await session.orch.recipients('Tidy the imports', PREFS), undefined, 'sent ahead: nobody either');
+  assert.match(notices().at(-1)!, /wait to be named: Quiet\./);
+  assert.deepEqual(await sent('@Quiet tidy the imports'), ['quiet']);
+  assert.deepEqual(await sent('Tidy the imports', { ...PREFS, agents: ['quiet'] }), ['quiet'], 'a chat kept to it names it');
+  here = ['claude', 'quiet'];
+  const kept = toggleMember(here.map((id) => view(id)), PREFS, 'claude')!;
+  assert.deepEqual(kept.agents, ['quiet']);
+  assert.deepEqual(await sent('Tidy the imports', kept), ['quiet'], 'unticking the others in the panel does too');
+
+  // Claude works on this computer, only not in this chat: that is no lack of members.
+  here = ['claude', 'maid'];
+  assert.deepEqual(await sent('Tidy the imports', { ...PREFS, agents: ['codex', 'maid'] }), []);
+  assert.match(notices().at(-1)!, /wait to be named: Maid\./);
+  assert.deepEqual(await sent('Tidy the imports'), ['claude']);
 });
 
 test('members: one member, an author left out, a handoff to someone left out', async () => {

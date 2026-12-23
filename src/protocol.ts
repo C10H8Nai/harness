@@ -82,6 +82,8 @@ export type ToHost =
   | { type: 'memberAgents'; agent: AgentId }
   /** The CLI agent one permission runs as; none: the CLI's default. */
   | { type: 'setMemberAgent'; agent: AgentId; permission: Autonomy; cliAgent?: string }
+  /** Whether a member the user added takes work nobody named it for. */
+  | { type: 'setAutoPick'; agent: AgentId; on: boolean }
   | { type: 'command'; command: 'settings' | 'refresh' | 'limits' | 'log' | 'trust' | 'telegram' | 'addMember' };
 
 /** Extension host → webview. */

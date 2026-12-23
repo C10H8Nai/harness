@@ -1,7 +1,7 @@
 import { acceptsQuestions, interruptQuestions, questionCuts, Questions } from './questions';
 import { randomUUID } from 'node:crypto';
 import { formatReset, t } from '../i18n';
-import { addressed, agentName, mentionTarget, nameProblem, rosterKey, rosterLine, userName } from './appearance';
+import { addressed, agentName, mentionLabel, mentionTarget, nameProblem, rosterKey, rosterLine, userName } from './appearance';
 import { handoffMentions, parseMentions, type Addressees } from './mentions';
 import { messageRows } from './messageOrder';
 import { parsePlan, parseStatus, stripPlanBlock } from './plan';
@@ -622,6 +622,7 @@ export class Orchestrator {
     // who would otherwise answer it alone.
     const lead = teamWork ? pickedFor(prefs, 'lead') : undefined;
     if (lead && !this.roleReady(lead, 'lead', user.id, mentioned.length >= 2 ? mentioned : to)) return this.settle();
+    if (!mentioned.length && !mentions.all && !owner && !lead && this.allWait(prefs, available, user.id)) return this.settle();
 
     const ctx = this.routeContext(prefs, userIdx);
     const base = { contextUntil: userIdx - 1, seenAfter: userIdx, replyTo: user.id };
@@ -629,7 +630,7 @@ export class Orchestrator {
     try {
       if (discussion) {
         // Members that wait to be named join only when named here, or when everyone is called.
-        const manual = manualMembers(available, prefs.agents);
+        const manual = this.manual(available, prefs.agents);
         const joining = sent?.all ? mentioned : mentions.all ? available : available.filter((a) => mentioned.includes(a) || !manual.includes(a));
         const team = mentioned.length >= 2 && !sent?.all ? mentioned : this.healthy(joining, user.id);
         await this.brainstorm(text, user, team, prefs, to && team);
@@ -698,6 +699,7 @@ export class Orchestrator {
     // Auto mode with an owner picked (P01S08): the owner gets it, and the router doesn't choose.
     const owner = this.ownerOf(mentions, prefs);
     if (owner) return this.roleReady(owner, 'owner') ? { to: [owner], one: true } : refuse((anchor) => this.roleReady(owner, 'owner', anchor));
+    if (this.allWait(prefs, available)) return refuse((anchor) => this.allWait(prefs, available, anchor));
     const ac = this.track();
     try {
       const ctx = this.routeContext(prefs, conv.messages.length);
@@ -1273,7 +1275,7 @@ export class Orchestrator {
     const named = parseMentions(messageText(question), this.deps.fromPhone?.());
     const addressed = !named.all && named.agents.length >= 2 ? named.agents : undefined;
     if (picked && !this.roleReady(picked, 'moderator', ok[ok.length - 1].id, scope ?? addressed)) return;
-    const moderator = picked ?? this.deps.router.pickAgent({ domain: 'planning' }, { ...ctx, available: pool, manual: manualMembers(pool, scope ?? prefs.agents), busy: new Set() });
+    const moderator = picked ?? this.deps.router.pickAgent({ domain: 'planning' }, { ...ctx, available: pool, manual: this.manual(pool, scope ?? prefs.agents), busy: new Set() });
     if (!moderator) return;
     const tier = discussionTier(messageText(question), prefs.profile);
     const last = this.conversation.messages.length - 1;
@@ -1316,7 +1318,7 @@ export class Orchestrator {
   ): Promise<void> {
     const userIdx = this.conversation.messages.indexOf(user);
     // A team the CEO named only of members that wait to be named may be led by one of them.
-    const ctx = { ...this.routeContext(prefs, userIdx), available: team, manual: manualMembers(team, named ?? prefs.agents) };
+    const ctx = { ...this.routeContext(prefs, userIdx), available: team, manual: this.manual(team, named ?? prefs.agents) };
     // A hand-picked lead plans, or nobody does (P01S08): the work waits for the CEO to pick again.
     const picked = pickedFor(prefs, 'lead');
     if (picked && !this.roleReady(picked, 'lead', user.id, team)) {
@@ -1359,7 +1361,7 @@ export class Orchestrator {
     const goal = this.find(report?.goal ?? '');
     if (!report || !goal) return;
     const team = this.healthy(this.deps.available(), report.id);
-    const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team, manual: manualMembers(team, prefs.agents) };
+    const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team, manual: this.manual(team, prefs.agents) };
     // Another iteration is a new request from the CEO: it takes the lead picked now (P01S08).
     const picked = pickedFor(prefs, 'lead');
     if (picked && !this.roleReady(picked, 'lead', report.id)) return this.settle();
@@ -1447,7 +1449,7 @@ export class Orchestrator {
         }
 
         const team = this.healthy(this.deps.available());
-        const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team, manual: manualMembers(team, prefs.agents) };
+        const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team, manual: this.manual(team, prefs.agents) };
         const mayPlan = prefs.autopilot && iteration < max;
         const last = this.settledUntil();
         const done = tasks.map((task) => task.status === 'done' && task.messageId && this.find(task.messageId)).filter((m): m is ChatMessage => !!m);
@@ -2237,6 +2239,19 @@ export class Orchestrator {
     return [prompts().newMessages, '', ...inChatOrder(msgs, chosen)].join('\n');
   }
 
+  /** Of `pool`, the members who wait to be named, judged by who can work on this computer rather than in this chat. */
+  private manual(pool: readonly AgentId[], picked?: readonly AgentId[]): AgentId[] {
+    return manualMembers(pool, picked, [...this.deps.available(), ...(this.deps.excluded?.() ?? [])]);
+  }
+
+  /** Everyone this chat can use waits to be named, and nobody was: says on `anchor` how to reach them (P01S32C01). */
+  private allWait(prefs: Prefs, available: readonly AgentId[], anchor?: string): boolean {
+    const waiting = this.manual(available, prefs.agents);
+    if (!waiting.length || waiting.length < available.length) return false;
+    if (anchor) this.notice(t().notices.namedOnly(waiting.map((a) => agentName(a)).join(', '), `@${mentionLabel(waiting[0])}`), anchor);
+    return true;
+  }
+
   private routeContext(prefs: Prefs, beforeIdx: number): RouteContext {
     const recent = this.conversation.messages
       .slice(Math.max(0, beforeIdx - 4), beforeIdx)
@@ -2246,7 +2261,7 @@ export class Orchestrator {
     const available = this.deps.available();
     return {
       available,
-      manual: manualMembers(available, prefs.agents),
+      manual: this.manual(available, prefs.agents),
       limits: this.deps.limits(),
       busy: this.busyAgents(),
       profile: prefs.profile,
