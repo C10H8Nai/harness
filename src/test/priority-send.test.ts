@@ -6,9 +6,11 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setLooks } from '../core/appearance';
 import { prompts } from '../core/prompts';
-import { messageText, type AgentId, type AgentView, type Prefs } from '../core/types';
+import { registerMembers } from '../core/roster';
+import { messageText, type AgentId, type AgentLimits, type AgentView, type Prefs } from '../core/types';
 import type { ChatSession } from '../host/session';
 import { t as i18n } from '../i18n';
+import { pickBlocked } from '../webview/components/RolePicker';
 import { draftRecipients, nextFollow } from '../webview/util';
 import { until } from './session-host';
 import { notices, PREFS, send, team, texts, tick } from './stand-in-team';
@@ -889,6 +891,48 @@ test('recipient: members named stay the ones a queued message goes to, renamed, 
   }
 });
 
+test('recipient: in team and brainstorm mode the input tells what the host then does', async (ctx) => {
+  ctx.after(() => registerMembers([]));
+  const spent: AgentLimits = { updatedAt: 0, exhausted: { until: Date.now() / 1000 + 3600, message: '' } };
+  const trio: AgentId[] = ['claude', 'codex', 'gemini'];
+  /** What is shown, and whom the host starts first; `off`: not on this computer. */
+  const compare = async (text: string, o: Partial<Prefs> & { mode: 'team' | 'brainstorm' }, on: { off?: AgentId[]; limits?: Partial<Record<AgentId, AgentLimits>> } = {}) => {
+    const prefs: Prefs = { ...PREFS, ...o };
+    const ids: AgentId[] = [...trio, 'maid'];
+    const agents = ids.filter((id) => !on.off?.includes(id)).map((id): AgentView => ({
+      id, label: id, installed: true, enabled: true, busy: false, models: [], limits: on.limits?.[id],
+      ...(prefs.agents && !prefs.agents.includes(id) && { excluded: true }),
+    }));
+    const r = draftRecipients(text, prefs, agents);
+    const s = r?.starts;
+    const shown = !r ? 'nobody' : s ? `${s.role}${s.agent && pickBlocked(agents, s.agent, s.among) ? '!' : ''}${r.groups.map((g) => ` ${g.agents}`)}` : r.alone ? `alone ${r.groups[0].agents}` : '';
+    const t = team({ limits: on.limits });
+    for (const id of on.off ?? []) t.off.add(id);
+    const chat = t.chat(prefs);
+    await send(chat, text);
+    return [shown, [...new Set(t.worked())].sort().join(' '), chat.orch.conversation.messages.some((m) => m.kind === 'synthesis')];
+  };
+  registerMembers([{ id: 'maid', label: 'Maid', autoPick: false }]);
+  const maidOnly = { off: trio };
+  assert.deepEqual(await compare('a typo', { mode: 'team', agents: ['maid'] }), ['alone maid', 'maid', false], 'picked for this chat');
+  assert.deepEqual(await compare('a typo', { mode: 'team' }, maidOnly), ['nobody', '', false], 'left alone, she waits to be named');
+  assert.deepEqual(await compare('a typo', { mode: 'brainstorm' }, maidOnly), ['nobody', '', false]);
+  assert.deepEqual(await compare('a typo', { mode: 'team', roles: { lead: 'maid' } }, maidOnly), ['nobody', '', false], 'no team to lead');
+  assert.deepEqual(await compare('a typo', { mode: 'team', roles: { lead: 'codex' } }, maidOnly), ['lead!', '', false]);
+  assert.deepEqual(await compare('@maid a typo', { mode: 'team' }, maidOnly), ['alone maid', 'maid', false]);
+  assert.deepEqual(await compare('a typo', { mode: 'team', agents: ['codex'] }), ['alone codex', 'codex', false]);
+  assert.deepEqual(await compare('a typo', { mode: 'team', agents: ['codex'], roles: { lead: 'gemini' } }), ['lead!', '', false]);
+  const tired = { limits: { codex: spent } };
+  assert.deepEqual(await compare('a typo', { mode: 'team', agents: ['codex'], roles: { lead: 'codex' } }, tired), ['lead!', '', false], 'the only one leads, out of quota');
+  assert.deepEqual(await compare('@codex a typo', { mode: 'team', agents: ['codex'], roles: { lead: 'codex' } }, tired), ['alone codex', 'codex', false], 'named, no lead is asked');
+  const others = { limits: { claude: spent, gemini: spent }, off: ['maid'] as AgentId[] };
+  assert.deepEqual(await compare('@all a name for it?', { mode: 'team' }, others), ['moderator codex', 'codex', false], 'a discussion, even of one');
+  const pair = { mode: 'brainstorm' as const, agents: ['claude', 'codex'] as AgentId[], roles: { moderator: 'codex' as const } };
+  assert.deepEqual(await compare('@claude @gemini a name for it?', pair), ['moderator!', 'claude codex', false], 'addressed to others, though one is gone');
+  assert.deepEqual(await compare('@claude a name for it?', pair), ['moderator', 'claude codex', true]);
+  assert.deepEqual(await compare('@all a name for it?', pair), ['moderator claude,codex', 'claude codex', true]);
+});
+
 test('recipient: the input shows whom the draft goes to', () => {
   const view = (id: AgentId, o: Partial<AgentView> = {}): AgentView => ({ id, label: id, installed: true, enabled: true, busy: false, models: [], ...o });
   const agents = [view('claude', { busy: true }), view('codex'), view('gemini')];
@@ -920,8 +964,25 @@ test('recipient: the input shows whom the draft goes to', () => {
   assert.deepEqual(command, { groups: [{ how: 'to', agents: ['codex'] }] }, 'run by its member at once, not aside');
   const teamMode: Prefs = { ...owned, mode: 'team' };
   assert.deepEqual(show('@codex a typo', teamMode), ['to codex', true]);
-  for (const text of ['a typo', '@codex @gemini a typo', '@all a typo']) assert.equal(show(text, teamMode, 'codex'), undefined, text);
-  assert.equal(show('@codex an idea', { ...owned, mode: 'brainstorm' }), undefined);
+  // Several start: who leads or sums up, and only the named ones when there are several (P01S25C02 told this in auto mode only).
+  const starts = (text: string, prefs: Prefs, guiding = false, members = agents) => {
+    const r = draftRecipients(text, prefs, members, 'codex', guiding);
+    return r?.starts && [r.starts.role, r.starts.agent, ...r.groups.flatMap((g) => g.agents)];
+  };
+  const picked: Prefs = { ...teamMode, roles: { ...owned.roles, lead: 'gemini', moderator: 'codex' } };
+  assert.deepEqual(starts('a typo', teamMode), ['lead', undefined]);
+  assert.deepEqual(starts('a typo', picked), ['lead', 'gemini']);
+  assert.deepEqual(starts('@codex @gemini a typo', picked), ['lead', 'gemini', 'codex', 'gemini']);
+  assert.deepEqual(starts('@all a typo', picked), ['moderator', 'codex', 'claude', 'codex', 'gemini'], 'a discussion, not team work');
+  for (const text of ['an idea', '@codex an idea']) assert.deepEqual(starts(text, { ...picked, mode: 'brainstorm' }), ['moderator', 'codex'], text);
+  assert.equal(starts('a typo', owned), undefined, 'the router may still start a team');
+  // Sent ahead there is no plan: the router picks one, never the owner or the member talked to last.
+  assert.deepEqual(show('a typo', teamMode, 'codex', true), ['']);
+  assert.deepEqual(show('@claude @codex a typo', teamMode, undefined, true), ['guide claude, aside codex']);
+  assert.equal(show('@gemini a typo', teamMode, undefined, false, without), undefined, 'nobody here gets it');
+  assert.deepEqual(show('@claude a typo', teamMode, undefined, true), ['guide claude'], 'sent ahead to one: not "only to"');
+  assert.deepEqual(show('@codex a typo', teamMode, undefined, true), ['aside codex']);
+  assert.deepEqual(draftRecipients('@codex /skill', teamMode, agents, undefined, false, 'codex'), { groups: [{ how: 'to', agents: ['codex'] }] });
 
   assert.equal(nextFollow('@codex look', agents), 'codex');
   assert.equal(nextFollow('go on', agents, 'codex'), 'codex');
