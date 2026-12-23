@@ -155,6 +155,8 @@ export interface Ways {
   anyway?: boolean;
   /** Says what it is about to do, and ends the turn at the first refusal without another word; `blank`: after an empty line. */
   quits?: true | 'blank';
+  /** In the mode in which it doesn't ask, a reviewer of its own turns down commands. */
+  balks?: boolean;
   /** A request names the tool call only. */
   bare?: boolean;
   /** Asks under another id than the call's, and says a refused call is over like any other. */
@@ -169,6 +171,8 @@ export interface Ways {
   lingers?: boolean;
   /** `none`: it can't go on with a session; `forgets`: it can, without what was said. */
   resumes?: 'none' | 'forgets';
+  /** Told to change its mode, it won't: with an error, or by staying in the one it is in. */
+  sticks?: 'refuses' | 'stays';
   /** The mode a session starts in; `none`: it reports no modes. */
   starts?: 'ask' | 'none';
   login?: boolean;
@@ -220,6 +224,7 @@ async function act(call, terminal, how) {
       { optionId: 'always', name: 'Always', kind: 'allow_always' }, { optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }] } });
     ok = (await new Promise((r) => answers.set(id, r))).outcome?.optionId === 'yes';
   }
+  if (w.balks && terminal && mode !== 'ask') ok = false;
   if (ok || w.anyway) await how();
   update({ sessionUpdate: 'tool_call_update', toolCallId, status: ok || w.alias ? 'completed' : 'failed' });
   return ok;
@@ -269,6 +274,8 @@ lines.on('line', (line) => {
   if (m.method === 'session/new' && w.login) return out({ id: m.id, error: { code: -32000, message: 'Authentication required' } });
   if (m.method === 'session/new') { sid = 'S-' + process.pid; cwd = m.params.cwd; return reply({ sessionId: sid, ...opened() }); }
   if (m.method === 'session/load') { sid = m.params.sessionId; cwd = m.params.cwd; return reply(opened()); }
+  if (m.method === 'session/set_mode' && w.sticks === 'refuses') return out({ id: m.id, error: { code: -32602, message: 'Not in this session' } });
+  if (m.method === 'session/set_mode' && w.sticks) { update({ sessionUpdate: 'current_mode_update', currentModeId: mode }); return reply({}); }
   if (m.method === 'session/set_mode') { mode = m.params.modeId; return reply({}); }
   if (m.method === 'session/set_config_option') { const o = opened().configOptions; o[0].currentValue = m.params.value; return reply({ configOptions: o }); }
   if (m.method === 'session/prompt') { open = m.id; return void prompt(m.id, m.params.prompt.map((p) => p.text).join('')); }

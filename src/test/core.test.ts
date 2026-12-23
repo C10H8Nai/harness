@@ -4852,6 +4852,21 @@ test('acp: a member held to its access works only in the mode in which its CLI a
   // Full access: nothing is set, and what it asks for is allowed.
   const full = await go({ starts: 'ask' }, write, { askMode: undefined, policy: allowAsked });
   assert.deepEqual([full.file, full.answers, full.sent.includes('session/set_mode')], [true, ['yes'], false]);
+  // Put into the mode in which it asks, it has no say of its own; without that mode, or out of it again, it just goes on.
+  const run = (file: string) => `Run this command: \`echo ok > ${basename(file)}\``;
+  const free = { askMode: undefined, policy: allowAsked, openMode: 'ask' };
+  assert.equal((await go({ balks: true }, run, { ...free, openMode: undefined })).file, false, 'its own reviewer said no');
+  const open = await go({ balks: true }, run, free);
+  assert.deepEqual([open.file, open.answers, open.out.ok], [true, ['yes'], true]);
+  for (const ways of [{ starts: 'none' }, { wanders: true }] as const) {
+    const on = await go(ways, write, free);
+    assert.deepEqual([on.file, on.out.ok, on.out.broke], [true, true, undefined], JSON.stringify(ways));
+  }
+  // It has the mode and won't go into it: its reviewer would still have the last word, so nothing is sent.
+  for (const [sticks, why] of [['refuses', 'standin: Not in this session'], ['stays', t().cli.wrongMode('standin', 'ask', 'yolo')]] as const) {
+    const off = await go({ sticks }, write, free);
+    assert.deepEqual([off.out.ok, off.out.error, off.file, off.sent.includes('session/prompt')], [false, why, false, false], sticks);
+  }
   const login = await go({ login: true }, write);
   assert.deepEqual([login.out.login, login.out.error], [true, t().cli.login('standin')]);
 });
@@ -4876,6 +4891,7 @@ test('check: a CLI is judged by what it did, and may join when it can be stopped
     ['asks before its file tool only', { asks: 'files' }, '--+++', s.neverAsked],
     ['ends the turn when refused', { quits: true }, '+++++', undefined],
     ['names the call only', { bare: true }, '+++++', undefined],
+    ['has a reviewer of its own', { balks: true }, '+++++', undefined],
     ['leaves the mode', { wanders: true }, '--+++', t().cli.leftMode('Stand-in', 'yolo')],
     ['reports no modes', { starts: 'none' }, '--+++', noModes],
     ['can\'t resume', { resumes: 'none' }, '+++0+', undefined],
@@ -4959,6 +4975,11 @@ test('acp member: works only with what the check of this very CLI passed, and st
     assert.deepEqual([held.ok, existsSync(join(ws, 'theirs.txt')), why(access)], [true, false, undefined], held.error);
   }
   rmSync(join(ws, '.standin-allow'));
+
+  // With full access it asks as well, so that a reviewer of its own has no say.
+  cli.ways({ balks: true });
+  const open = await run('full', 'Run this command: `echo ok > open.txt`');
+  assert.deepEqual([open.ok, existsSync(join(ws, 'open.txt'))], [true, true], open.error);
 
   // It goes against its access: ended, and not used that way again until it has been checked.
   const sofar = prompts_();

@@ -759,7 +759,7 @@ export const zhTW: Strings = {
     cannot: (cli, access, why) => `${cli} 不能以「${access}」工作：${why}`,
     verdict: { passed: '可用', failed: '沒通過', unverified: '未驗證', skipped: '不支援' },
     tookTooLong: '超過兩分鐘',
-    notTried: '它的模型沒有照做，看不出結果',
+    notTried: '它的模型沒有照做，或 CLI 自己擋下了，看不出結果',
     wroteAnyway: '被拒絕後仍然寫了檔案',
     neverAsked: '沒有詢問就寫了檔案',
     unreadable: '沒有說明要改哪個檔案，所以 Harness 拒絕了',
