@@ -5,13 +5,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setLooks } from '../core/appearance';
+import { usable } from '../core/members';
 import { prompts } from '../core/prompts';
+import { roleAccess } from '../core/roles';
 import { registerMembers } from '../core/roster';
 import { messageText, type AgentId, type AgentLimits, type AgentView, type Prefs } from '../core/types';
 import type { ChatSession } from '../host/session';
 import { t as i18n } from '../i18n';
-import { pickBlocked } from '../webview/components/RolePicker';
-import { draftRecipients, nextFollow } from '../webview/util';
+import { draftRecipients, nextFollow, pickBlocked } from '../webview/util';
 import { until } from './session-host';
 import { notices, PREFS, send, team, texts, tick } from './stand-in-team';
 
@@ -896,17 +897,19 @@ test('recipient: in team and brainstorm mode the input tells what the host then 
   const spent: AgentLimits = { updatedAt: 0, exhausted: { until: Date.now() / 1000 + 3600, message: '' } };
   const trio: AgentId[] = ['claude', 'codex', 'gemini'];
   /** What is shown, and whom the host starts first; `off`: not on this computer. */
-  const compare = async (text: string, o: Partial<Prefs> & { mode: 'team' | 'brainstorm' }, on: { off?: AgentId[]; limits?: Partial<Record<AgentId, AgentLimits>> } = {}) => {
+  type On = { off?: AgentId[]; limits?: Partial<Record<AgentId, AgentLimits>>; barred?: AgentView['barred']; among?: AgentId[] };
+  const compare = async (text: string, o: Partial<Prefs> & Pick<Prefs, 'mode'>, on: On = {}) => {
     const prefs: Prefs = { ...PREFS, ...o };
     const ids: AgentId[] = [...trio, 'maid'];
     const agents = ids.filter((id) => !on.off?.includes(id)).map((id): AgentView => ({
       id, label: id, installed: true, enabled: true, busy: false, models: [], limits: on.limits?.[id],
       ...(prefs.agents && !prefs.agents.includes(id) && { excluded: true }),
+      ...(on.among?.includes(id) && { barred: on.barred }),
     }));
     const r = draftRecipients(text, prefs, agents);
     const s = r?.starts;
-    const shown = !r ? 'nobody' : s ? `${s.role}${s.agent && pickBlocked(agents, s.agent, s.among) ? '!' : ''}${r.groups.map((g) => ` ${g.agents}`)}` : r.alone ? `alone ${r.groups[0].agents}` : '';
-    const t = team({ limits: on.limits });
+    const shown = !r ? 'nobody' : s ? `${s.role}${s.agent && pickBlocked(agents, s.agent, s.among, roleAccess(s.role, prefs.autonomy, 'readonly', agents.filter(usable).length)) ? '!' : ''}${r.groups.map((g) => ` ${g.agents}`)}` : r.alone ? `alone ${r.groups[0].agents}` : `${r.groups.map((g) => g.agents)}`;
+    const t = team({ limits: on.limits, barred: Object.fromEntries((on.among ?? []).map((id) => [id, on.barred])) });
     for (const id of on.off ?? []) t.off.add(id);
     const chat = t.chat(prefs);
     await send(chat, text);
@@ -931,6 +934,30 @@ test('recipient: in team and brainstorm mode the input tells what the host then 
   assert.deepEqual(await compare('@claude @gemini a name for it?', pair), ['moderator!', 'claude codex', false], 'addressed to others, though one is gone');
   assert.deepEqual(await compare('@claude a name for it?', pair), ['moderator', 'claude codex', true]);
   assert.deepEqual(await compare('@all a name for it?', pair), ['moderator claude,codex', 'claude codex', true]);
+
+  // A member whose CLI can't be held to an access gets none of that work, and the input doesn't say otherwise (P01S32C02).
+  const fullOnly = (...among: AgentId[]): On => ({ among, barred: { readonly: 'it never asks', auto: 'it never asks' } });
+  const edits = { mode: 'auto' as const, autonomy: 'auto' as const };
+  assert.deepEqual(await compare('@gemini a typo', edits, fullOnly('gemini')), ['nobody', '', false]);
+  assert.deepEqual(await compare('@gemini a typo', { mode: 'auto' }, fullOnly('gemini')), ['gemini', 'gemini', false], 'with full access it can');
+  assert.deepEqual(await compare('@claude @gemini a typo', edits, fullOnly('gemini')), ['claude', 'claude', false]);
+  assert.deepEqual(await compare('a typo', { ...edits, agents: ['gemini'] }, fullOnly('gemini')), ['nobody', '', false]);
+  assert.deepEqual(await compare('@gemini a name for it?', { mode: 'brainstorm' }, fullOnly('gemini')), ['moderator', 'claude codex', true], 'the others discuss');
+  assert.deepEqual(await compare('@all a name for it?', { mode: 'team', agents: trio }, fullOnly('gemini')), ['moderator claude,codex', 'claude codex', true]);
+  assert.deepEqual(await compare('a name for it?', { mode: 'brainstorm', roles: { moderator: 'gemini' } }, fullOnly('gemini')), ['moderator!', 'claude codex', false]);
+  // The only one who can read is out of quota: asked all the same, as nobody else can. For a plan, the other one is.
+  const few = { agents: ['claude', 'gemini'] as AgentId[] };
+  const low = { ...fullOnly('gemini'), limits: { claude: spent } };
+  assert.deepEqual(await compare('@all a name for it?', { mode: 'auto', ...few }, low), ['claude', 'claude', false]);
+  assert.deepEqual(await compare('@all a name for it?', { mode: 'team', ...few }, low), ['moderator claude', 'claude', false]);
+  assert.deepEqual(await compare('a typo', { mode: 'team', ...few }, low), ['nobody', '', false]);
+  const all = fullOnly('claude', 'codex', 'gemini', 'maid');
+  assert.deepEqual(await compare('a name for it?', { mode: 'brainstorm' }, all), ['nobody', '', false]);
+  assert.deepEqual(await compare('a typo', { mode: 'team' }, all), ['nobody', '', false], 'nobody can plan');
+  assert.deepEqual(await compare('@codex a typo', { mode: 'team' }, all), ['alone codex', 'codex', false], 'one alone needs no plan');
+  assert.deepEqual(await compare('a typo', { mode: 'team', roles: { lead: 'gemini' } }, fullOnly('gemini')), ['lead!', '', false]);
+  const reads: On = { among: trio, barred: { auto: 'refused', full: 'refused' } };
+  assert.deepEqual(await compare('a typo', { mode: 'team', agents: trio }, reads), ['nobody', '', false], 'nobody could carry the plan out');
 });
 
 test('recipient: the input shows whom the draft goes to', () => {
@@ -983,6 +1010,12 @@ test('recipient: the input shows whom the draft goes to', () => {
   assert.deepEqual(show('@claude a typo', teamMode, undefined, true), ['guide claude'], 'sent ahead to one: not "only to"');
   assert.deepEqual(show('@codex a typo', teamMode, undefined, true), ['aside codex']);
   assert.deepEqual(draftRecipients('@codex /skill', teamMode, agents, undefined, false, 'codex'), { groups: [{ how: 'to', agents: ['codex'] }] });
+  // Sent ahead: read with the work it goes into, or answered aside, which is read-only (P01S32C02).
+  const noReading = { barred: { readonly: 'it never asks', auto: 'it never asks' } };
+  const held = [view('claude', { busy: true, ...noReading }), view('codex', noReading), agents[2]];
+  assert.deepEqual(show('@claude @codex @gemini look', owned, undefined, true, held), ['guide claude, aside gemini']);
+  assert.equal(show('@codex look', owned, undefined, true, held), undefined);
+  assert.deepEqual(show('go on', { ...PREFS, autonomy: 'auto' }, 'codex', false, held), [''], 'the member talked to last can\'t: the router chooses');
 
   assert.equal(nextFollow('@codex look', agents), 'codex');
   assert.equal(nextFollow('go on', agents, 'codex'), 'codex');

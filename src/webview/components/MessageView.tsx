@@ -60,13 +60,27 @@ interface Props {
 // The receiver keeps unchanged messages by reference. Include the inputs to module-level display helpers too.
 type Display = Pick<ViewState, 'locale' | 'looks' | 'extraMembers'> & { day: string };
 
+/** Offers to check the CLIs again that a message couldn't work with, saying first what that costs (P01S32C02 D7, D11). */
+function Recheck({ of }: { of: ChatMessage }) {
+  const s = t().descriptors;
+  return of.recheck?.map(({ agent, calls }) => (
+    <div key={agent} className="recheck">
+      <button className="link-button" onClick={() => post({ type: 'recheck', agent })}>{s.recheck(agentName(agent))}</button>
+      <span>{s.cost(agentName(agent), calls)}</span>
+    </div>
+  ));
+}
+
 export const MessageView = memo(function MessageView({ blocked, message, incoming, handOver, piece }: Props & Display) {
   if (message.role === 'user') return <UserMessage message={message} />;
   if (message.role === 'system') {
     return (
-      <div className="notice">
-        <i className="codicon codicon-info" /> {messageText(message)}
-      </div>
+      <>
+        <div className="notice">
+          <i className="codicon codicon-info" /> {messageText(message)}
+        </div>
+        {!blocked && <Recheck of={message} />}
+      </>
     );
   }
   return <AgentMessage blocked={blocked} message={message} incoming={incoming} handOver={handOver} piece={piece} />;
@@ -286,6 +300,7 @@ function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props)
             <span>{m.error || s.error}</span>
           </div>
         )}
+        {tail && m.status === 'error' && !blocked && <Recheck of={m} />}
         {tail && m.status === 'stopped' && <div className="stopped">{m.interrupted ? s.interrupted : s.stopped}</div>}
 
         {tail && m.sideMention && <div className="msg-subtitle side-mention" role="status">{s.sideMention}</div>}

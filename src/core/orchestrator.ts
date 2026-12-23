@@ -14,7 +14,7 @@ import { MemberQuestions } from './memberQuestions';
 import type { Logger } from './proc';
 import { truncate } from './proc';
 import { exhaustedUntil, quotaError, spentUntil } from './quota';
-import { ROLE_OF_MODE, pickedFor, roleBlocked } from './roles';
+import { ROLE_OF_MODE, accessBlocked, pickedFor, roleAccess, roleBlocked } from './roles';
 import { finishSuggestion, PREDICT_TRIGGER, splitSuggestion, withoutSuggestions } from './suggestion';
 import { type Router, bumpTier, effectiveUsage, heuristicAssessment, quotaPenalty, shiftTier, type RouteContext } from './router';
 import {
@@ -26,6 +26,7 @@ import {
   type AgentId,
   type AgentLimits,
   type Autonomy,
+  type Barred,
   type AgentSession,
   type BackgroundTask,
   type ChatMessage,
@@ -617,12 +618,25 @@ export class Orchestrator {
     const teamWork = !discussion && prefs.mode === 'team' && mentioned.length !== 1;
     // Auto mode with an owner picked (P01S08): a message naming nobody is the owner's, as if it named them.
     const owner = this.ownerOf(mentions, prefs, to);
-    if (owner && !this.roleReady(owner, 'owner', user.id)) return this.settle();
+    if (owner && !this.roleReady(owner, 'owner', this.accessOf('owner', prefs), user.id)) return this.settle();
     // Team work with a lead who can't lead now waits for the CEO to pick again, even in a chat down to one member
     // who would otherwise answer it alone.
     const lead = teamWork ? pickedFor(prefs, 'lead') : undefined;
-    if (lead && !this.roleReady(lead, 'lead', user.id, mentioned.length >= 2 ? mentioned : to)) return this.settle();
-    if (!mentioned.length && !mentions.all && !owner && !lead && this.allWait(prefs, available, user.id)) return this.settle();
+    if (lead && !this.roleReady(lead, 'lead', this.accessOf('lead', prefs), user.id, mentioned.length >= 2 ? mentioned : to)) return this.settle();
+    // Those called who can't work with this access are told so and don't start (P01S32C02 D9). For a team, one who can
+    // read may still plan.
+    const access = discussion ? this.discussionAutonomy() : prefs.autonomy;
+    const called = mentions.all && !sent && !to ? available : mentioned;
+    const ready = called.filter((a) => this.mayWork(a, access, user.id) || (teamWork && !this.barred(a, 'readonly')));
+    if (!discussion && called.length && !ready.length) return this.settle();
+    const pool = this.able(available, access);
+    if (!called.length && !owner && !(teamWork && available.length >= 2)) {
+      if (!pool.length) {
+        this.nobodyAble(available, access, user.id);
+        return this.settle();
+      }
+      if (this.allWait(prefs, pool, user.id)) return this.settle();
+    }
 
     const ctx = this.routeContext(prefs, userIdx);
     const base = { contextUntil: userIdx - 1, seenAfter: userIdx, replyTo: user.id };
@@ -630,14 +644,15 @@ export class Orchestrator {
     try {
       if (discussion) {
         // Members that wait to be named join only when named here, or when everyone is called.
-        const manual = this.manual(available, prefs.agents);
-        const joining = sent?.all ? mentioned : mentions.all ? available : available.filter((a) => mentioned.includes(a) || !manual.includes(a));
-        const team = mentioned.length >= 2 && !sent?.all ? mentioned : this.healthy(joining, user.id);
+        const manual = this.manual(pool, prefs.agents);
+        const joining = mentions.all ? ready : pool.filter((a) => ready.includes(a) || !manual.includes(a));
+        const team = mentioned.length >= 2 && !sent?.all ? ready : this.healthy(joining, user.id);
         await this.brainstorm(text, user, team, prefs, to && team);
       } else if (teamWork && available.length >= 2) {
-        await this.teamwork(text, user, mentioned.length >= 2 ? mentioned : this.healthy(available, user.id), prefs, undefined, !!to, mentioned.length >= 2 ? mentioned : undefined);
+        const named = mentioned.length >= 2 ? ready : undefined;
+        await this.teamwork(text, user, named ?? this.healthy(available, user.id), prefs, undefined, !!to, named);
       } else if (mentioned.length || owner) {
-        const named = owner ? [owner] : mentioned;
+        const named = owner ? [owner] : ready;
         const answers = await Promise.all(
           named.map((agent) =>
             this.dispatch({
@@ -659,7 +674,7 @@ export class Orchestrator {
         let team = false;
         try {
           // The members may change while the classifier runs: the assignee comes from those in the chat by then.
-          ({ route, team } = await this.deps.router.route(text, ctx, ac.signal, () => ({ ...ctx, available: this.deps.available() })));
+          ({ route, team } = await this.deps.router.route(text, ctx, ac.signal, () => ({ ...ctx, available: this.able(this.deps.available(), prefs.autonomy) })));
         } catch (e) {
           if (ac.signal.aborted) return;
           placeholder.status = 'error';
@@ -669,7 +684,8 @@ export class Orchestrator {
           this.controllers.delete(ac);
         }
         if (placeholder.status === 'stopped') return;
-        if (team) await this.teamwork(text, user, this.healthy(this.deps.available()), prefs, { placeholder, route });
+        // Nobody asked for a team here: without a member who can plan, whoever the router picked does it alone.
+        if (team && this.able(this.deps.available(), 'readonly').length) await this.teamwork(text, user, this.healthy(this.deps.available()), prefs, { placeholder, route });
         else await this.relay([await this.dispatch({ ...base, route, task: ceoTask(text), kind: 'answer', predict: true, message: placeholder, failover: { prefs } })], prefs);
       }
     } finally {
@@ -698,12 +714,16 @@ export class Orchestrator {
     if (mentions.agents.length) return refuse((anchor) => this.mentionNotices(mentions.agents, anchor));
     // Auto mode with an owner picked (P01S08): the owner gets it, and the router doesn't choose.
     const owner = this.ownerOf(mentions, prefs);
-    if (owner) return this.roleReady(owner, 'owner') ? { to: [owner], one: true } : refuse((anchor) => this.roleReady(owner, 'owner', anchor));
-    if (this.allWait(prefs, available)) return refuse((anchor) => this.allWait(prefs, available, anchor));
+    // Someone at work reads it with that work's access; anyone else answers aside, which is read-only.
+    const aside: Autonomy[] = owner && this.currentWork(owner) ? [] : ['readonly'];
+    if (owner) return this.roleReady(owner, 'owner', aside) ? { to: [owner], one: true } : refuse((anchor) => this.roleReady(owner, 'owner', aside, anchor));
+    const pool = () => this.deps.available().filter((a) => this.currentWork(a) || !this.barred(a, 'readonly'));
+    if (!pool().length) return refuse((anchor) => this.nobodyAble(available, 'readonly', anchor));
+    if (this.allWait(prefs, pool())) return refuse((anchor) => this.allWait(prefs, pool(), anchor));
     const ac = this.track();
     try {
-      const ctx = this.routeContext(prefs, conv.messages.length);
-      const { route } = await this.deps.router.route(text, ctx, ac.signal, () => ({ ...ctx, available: this.deps.available() }));
+      const ctx = { ...this.routeContext(prefs, conv.messages.length), available: pool(), manual: this.manual(pool(), prefs.agents) };
+      const { route } = await this.deps.router.route(text, ctx, ac.signal, () => ({ ...ctx, available: pool() }));
       return ac.signal.aborted || this.conversation !== conv ? undefined : { to: [route.agent], one: true };
     } catch (e) {
       return ac.signal.aborted || this.conversation !== conv ? undefined : refuse((anchor) => this.notice(errorText(e), anchor));
@@ -725,10 +745,10 @@ export class Orchestrator {
     for (const f of copies) f.posted = user.id;
     const mentions = parseMentions(text);
     this.mentionNotices(mentions.agents, user.id);
-    const ctx = { ...this.routeContext(prefs, userIdx), autonomy: 'readonly' as const };
+    const ctx = this.routeContext(prefs, userIdx, 'readonly');
     try {
       await Promise.all(
-        agents.map((agent) => {
+        agents.filter((agent) => this.mayWork(agent, 'readonly', user.id)).map((agent) => {
           const route = this.deps.router.forAgent(agent, text, ctx);
           route.reason = t().reasons.side;
           // The owner answering aside is still the owner (P01S08): a retry stays with them.
@@ -1021,20 +1041,23 @@ export class Orchestrator {
   async review(messageId: string, prefs: Prefs, picked?: AgentId): Promise<void> {
     const target = this.find(messageId);
     if (!target?.agent || target.command) return;
-    const ctx = this.routeContext(prefs, this.conversation.messages.length);
+    const ctx = this.routeContext(prefs, this.conversation.messages.length, 'readonly');
+    const members = this.deps.available();
     const domain = target.route?.domain ?? 'code';
-    if (picked && !this.reviewerReady(picked, ctx.available, target.id)) return this.settle();
+    if (picked && !this.reviewerReady(picked, target.id)) return this.settle();
     // Automatic: two members at least, so a chat left with one doesn't review, even work by an author who has left it.
-    const reviewer = picked ?? (ctx.available.length >= 2 ? this.deps.router.pickAgent({ domain }, { ...ctx, busy: new Set() }, [target.agent]) : undefined);
+    const reviewer = picked ?? (members.length >= 2 ? this.deps.router.pickAgent({ domain }, { ...ctx, busy: new Set() }, [target.agent]) : undefined);
     if (!reviewer) {
-      this.notice(t().notices.reviewNeedsSecond, target.id);
+      const others = members.filter((a) => a !== target.agent && this.barred(a, 'readonly'));
+      if (members.length >= 2 && others.length) this.nobodyAble(others, 'readonly', target.id);
+      else this.notice(t().notices.reviewNeedsSecond, target.id);
       return this.settle();
     }
     const question = this.find(target.replyTo ?? '');
     const tier = clampTier(target.route?.tier ?? 'standard', discussionTier(question ? messageText(question) : '', prefs.profile), 'critical');
     const own = reviewer === target.agent;
     const reason = own ? t().reasons.reviewOwn : t().reasons.review(agentName(target.agent));
-    const route = this.deps.router.finish(reviewer, { ...heuristicAssessment(''), tier, domain, reason }, { ...ctx, autonomy: 'readonly' }, 'system', true);
+    const route = this.deps.router.finish(reviewer, { ...heuristicAssessment(''), tier, domain, reason }, ctx, 'system', true);
     const last = this.conversation.messages.length - 1;
     try {
       const msg = await this.dispatch({
@@ -1060,10 +1083,11 @@ export class Orchestrator {
     const target = this.find(review?.replyTo ?? '');
     if (!review?.agent || !target?.agent) return;
     const ctx = this.routeContext(prefs, this.conversation.messages.length);
-    if (!ctx.available.includes(target.agent)) {
+    if (!this.deps.available().includes(target.agent)) {
       this.cannotRun(target.agent, review.id);
       return this.settle();
     }
+    if (!this.mayWork(target.agent, prefs.autonomy, review.id)) return this.settle();
     const route = this.deps.router.forAgent(target.agent, '', ctx, target.route?.tier ?? 'standard');
     route.reason = t().reasons.fix(agentName(review.agent));
     route.domain = target.route?.domain ?? route.domain;
@@ -1122,13 +1146,19 @@ export class Orchestrator {
       }
     }
     const current = target.route?.tier ?? 'standard';
-    const ctx = this.routeContext(prefs, this.conversation.messages.length);
+    // Everything follows the settings as they are now: lowering them applies to reruns of earlier answers too. What was
+    // read with somebody's work gets no more than that work had.
+    const access = target.side || target.kind === 'review' ? 'readonly'
+      : target.kind === 'brainstorm' || target.kind === 'debate' ? this.discussionAutonomy()
+      : target.readAhead && target.route ? lower(target.route.autonomy, prefs.autonomy)
+      : prefs.autonomy;
+    const ctx = this.routeContext(prefs, this.conversation.messages.length, access);
     const domain = target.route?.domain ?? 'other';
     let agent = target.agent;
     let from: AgentId | undefined;
     // A picked reviewer, or an agent hand-picked for its role (P01S08), stays: if they can't run, the CEO picks again.
     if (target.picked) {
-      const ready = target.kind === 'review' ? this.reviewerReady(agent, ctx.available, target.id) : this.roleReady(agent, roleOfKind(target.kind), target.id);
+      const ready = target.kind === 'review' ? this.reviewerReady(agent, target.id) : this.roleReady(agent, roleOfKind(target.kind), [access], target.id);
       if (!ready) return this.settle();
     }
     const personal = target.kind === 'brainstorm' || target.kind === 'debate' || target.kind === 'fix' || !!target.picked;
@@ -1142,21 +1172,18 @@ export class Orchestrator {
       if (this.deps.excluded?.().includes(agent)) {
         this.cannotRun(agent, target.id);
         this.settle();
-      }
+      } else if (this.deps.available().includes(agent) && !this.mayWork(agent, access, target.id)) this.settle();
       return;
     }
     const planTask = target.taskId ? question?.plan?.find((t) => t.id === target.taskId) : undefined;
     // The lead chose the model for its first agent: whoever takes over gets their own.
     const taskModel = from ? undefined : planTask?.model;
     const route = this.deps.router.forAgent(agent, '', { ...ctx, taskModel }, stronger ? bumpTier(current) : current);
-    route.reason = from ? t().reasons.takeover(agentName(from)) : stronger ? t().reasons.stronger : stopped ? t().reasons[stopped] : t().reasons.retry;
+    const barred = from && this.deps.available().includes(from) && this.barred(from, access);
+    route.reason = from ? (barred ? t().reasons.standIn : t().reasons.takeover)(agentName(from)) : stronger ? t().reasons.stronger : stopped ? t().reasons[stopped] : t().reasons.retry;
     route.domain = domain;
-    // Discussions follow the current setting: lowering it applies to reruns of earlier answers too.
-    if (target.kind === 'brainstorm' || target.kind === 'debate') route.autonomy = this.discussionAutonomy();
-    else if (target.route && (target.readAhead || target.kind === 'review' || target.kind === 'report')) route.autonomy = target.route.autonomy;
-    if (target.side) route.autonomy = 'readonly';
     const last = this.conversation.messages.length - 1;
-    const instruction = from && WORK_KINDS.has(target.kind) ? prompts().takeover(agentName(from)) : stronger ? prompts().stronger : stopped ? prompts()[stopped] : prompts().retry;
+    const instruction = from && WORK_KINDS.has(target.kind) ? (barred ? prompts().standIn : prompts().takeover)(agentName(from)) : stronger ? prompts().stronger : stopped ? prompts()[stopped] : prompts().retry;
     // A review is redone as a review: of the same answer, by whoever runs it now.
     const reviewed = target.kind === 'review' && question?.agent ? question : undefined;
     const brief = reviewed
@@ -1189,7 +1216,7 @@ export class Orchestrator {
         planTask.messageId = msg.id;
         planTask.status = taskStatus(msg);
       }
-      if (msg.kind === 'report') this.takePlan(msg, { ...ctx, available: this.deps.available() });
+      if (msg.kind === 'report') this.takePlan(msg, { ...ctx, available: this.able(this.deps.available(), prefs.autonomy) });
       else if (!msg.side) await this.relay([msg], prefs);
     } finally {
       this.settle();
@@ -1202,10 +1229,12 @@ export class Orchestrator {
     const roundMsgs = conv.messages.filter((m) => m.round === roundId);
     const question = this.find(roundMsgs[0]?.replyTo ?? '');
     const available = this.deps.available();
-    const team = [...new Set(roundMsgs.filter((m) => m.kind !== 'synthesis' && m.status === 'done' && m.agent).map((m) => m.agent!))].filter(
+    const spoke = [...new Set(roundMsgs.filter((m) => m.kind !== 'synthesis' && m.status === 'done' && m.agent).map((m) => m.agent!))].filter(
       (a) => available.includes(a) && !this.exhausted(a),
     );
-    if (!question || team.length < 2) return;
+    if (!question || spoke.length < 2) return;
+    const team = spoke.filter((a) => this.mayWork(a, this.discussionAutonomy(), roundMsgs.at(-1)!.id));
+    if (team.length < 2) return this.settle();
 
     const round = randomUUID();
     const ctx = this.routeContext(prefs, conv.messages.length);
@@ -1267,20 +1296,20 @@ export class Orchestrator {
     if (answers.some((m) => this.halted.has(m))) return;
     const ok = answers.filter((m) => m.status === 'done' && messageText(m));
     if (ok.length < 2 || this.halting) return;
-    const ctx = this.routeContext(prefs, this.conversation.messages.length);
+    const ctx = this.routeContext(prefs, this.conversation.messages.length, this.discussionAutonomy());
     const pool = scope ? ctx.available.filter((a) => scope.includes(a)) : ctx.available;
     // A hand-picked moderator who can't sum up now leaves the answers as they are (P01S08); nobody else sums up.
     // A discussion the CEO addressed to some agents only is theirs: the moderator must be one of them.
     const picked = pickedFor(prefs, 'moderator');
     const named = parseMentions(messageText(question), this.deps.fromPhone?.());
     const addressed = !named.all && named.agents.length >= 2 ? named.agents : undefined;
-    if (picked && !this.roleReady(picked, 'moderator', ok[ok.length - 1].id, scope ?? addressed)) return;
+    if (picked && !this.roleReady(picked, 'moderator', this.accessOf('moderator', prefs), ok[ok.length - 1].id, scope ?? addressed)) return;
     const moderator = picked ?? this.deps.router.pickAgent({ domain: 'planning' }, { ...ctx, available: pool, manual: this.manual(pool, scope ?? prefs.agents), busy: new Set() });
     if (!moderator) return;
     const tier = discussionTier(messageText(question), prefs.profile);
     const last = this.conversation.messages.length - 1;
     await this.dispatch({
-      route: this.deps.router.finish(moderator, { ...heuristicAssessment(''), tier, reason: t().reasons.synthesis }, { ...ctx, autonomy: this.discussionAutonomy() }, 'system', true),
+      route: this.deps.router.finish(moderator, { ...heuristicAssessment(''), tier, reason: t().reasons.synthesis }, ctx, 'system', true),
       kind: 'synthesis',
       predict: true,
       round,
@@ -1317,18 +1346,23 @@ export class Orchestrator {
     afterStop?: RetryAfter,
   ): Promise<void> {
     const userIdx = this.conversation.messages.indexOf(user);
+    // The lead plans read-only and the others work with the chat's access: not everyone can do both (P01S32C02 D9).
+    const planners = this.able(team, 'readonly');
+    const workers = this.able(team, prefs.autonomy);
     // A team the CEO named only of members that wait to be named may be led by one of them.
-    const ctx = { ...this.routeContext(prefs, userIdx), available: team, manual: this.manual(team, named ?? prefs.agents) };
+    const manual = this.manual(team, named ?? prefs.agents);
+    const ctx = { ...this.routeContext(prefs, userIdx), available: workers, manual };
     // A hand-picked lead plans, or nobody does (P01S08): the work waits for the CEO to pick again.
     const picked = pickedFor(prefs, 'lead');
-    if (picked && !this.roleReady(picked, 'lead', user.id, team)) {
+    const ready = this.teamReady(team, prefs, user.id) && (!picked || this.roleReady(picked, 'lead', this.accessOf('lead', prefs), user.id, team));
+    const lead = ready ? (picked ?? this.leadFor({ ...ctx, available: planners })) : undefined;
+    if (!lead) {
+      if (ready) this.allWait(prefs, planners, user.id);
       // The router's bubble would wait for a plan that isn't coming.
       const bubble = routed ? this.conversation.messages.indexOf(routed.placeholder) : -1;
       if (bubble >= 0) this.conversation.messages.splice(bubble, 1);
       return;
     }
-    const lead = picked ?? this.leadFor(ctx);
-    if (!lead) return;
 
     const assessed = routed?.route.tier ?? heuristicAssessment(text).tier;
     const reason = afterStop ? t().reasons[afterStop] : routed ? t().reasons.teamTask(routed.route.reason) : t().reasons.leadPlan;
@@ -1361,17 +1395,20 @@ export class Orchestrator {
     const goal = this.find(report?.goal ?? '');
     if (!report || !goal) return;
     const team = this.healthy(this.deps.available(), report.id);
-    const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team, manual: this.manual(team, prefs.agents) };
+    const workers = this.able(team, prefs.autonomy);
+    const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: workers, manual: this.manual(team, prefs.agents) };
+    const planned = !!report.plan?.length && report.plan.every((t) => t.status === 'pending');
     // Another iteration is a new request from the CEO: it takes the lead picked now (P01S08).
     const picked = pickedFor(prefs, 'lead');
-    if (picked && !this.roleReady(picked, 'lead', report.id)) return this.settle();
-    const lead = picked ?? this.leadFor(ctx, report.agent);
+    if (!this.teamReady(team, prefs, report.id, planned)) return this.settle();
+    if (picked && !this.roleReady(picked, 'lead', planned ? [prefs.autonomy] : this.accessOf('lead', prefs), report.id)) return this.settle();
+    const lead = picked ?? this.leadFor(planned ? ctx : { ...ctx, available: this.able(team, 'readonly') }, report.agent);
     if (!lead) return;
     const iteration = (report.iteration ?? 1) + 1;
     try {
-      if (report.plan?.length && report.plan.every((t) => t.status === 'pending')) {
-        // The chat's members may have changed since the lead planned: tasks of agents left out go to the members.
-        const available = this.deps.available();
+      if (planned && report.plan) {
+        // The chat's members, or what they may do, can have changed since the lead planned: others take their tasks.
+        const available = this.able(this.deps.available(), prefs.autonomy);
         for (const task of report.plan) {
           if (available.includes(task.agent)) continue;
           const agent = this.fallbackAgent(task.domain, [task.agent], ctx);
@@ -1449,7 +1486,8 @@ export class Orchestrator {
         }
 
         const team = this.healthy(this.deps.available());
-        const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: team, manual: this.manual(team, prefs.agents) };
+        const workers = this.able(team, prefs.autonomy);
+        const ctx = { ...this.routeContext(prefs, this.conversation.messages.length), available: workers, manual: this.manual(team, prefs.agents) };
         const mayPlan = prefs.autopilot && iteration < max;
         const last = this.settledUntil();
         const done = tasks.map((task) => task.status === 'done' && task.messageId && this.find(task.messageId)).filter((m): m is ChatMessage => !!m);
@@ -1457,8 +1495,8 @@ export class Orchestrator {
         const notices = t().notices;
         // The hand-picked lead checks the work; if they can't, the done tasks stay and the CEO picks again (P01S08).
         const picked = pickedFor(prefs, 'lead');
-        if (picked && !this.roleReady(picked, 'lead', planMsg.id)) return;
-        const checker = picked ?? this.leadFor(ctx, lead) ?? lead;
+        if (picked && !this.roleReady(picked, 'lead', [prefs.autonomy], planMsg.id)) return;
+        const checker = picked ?? this.leadFor(ctx, lead) ?? (this.barred(lead, prefs.autonomy) ? workers[0] : undefined) ?? lead;
         // A lead answering a side question meanwhile (P01S04) finishes that first: one run at a time.
         await this.sideRuns.get(checker);
         if (ac.signal.aborted) return;
@@ -1562,8 +1600,9 @@ export class Orchestrator {
 
     for (;;) {
       if (signal.aborted) return;
-      // An agent that ran out of quota won't get through its queue: colleagues take its tasks.
-      for (const t of tasks) if (t.status === 'pending' && this.exhausted(t.agent)) this.reassign(t, prefs);
+      // An agent out of quota, or that can't work with this access any more, won't get through its queue: colleagues take
+      // its tasks.
+      for (const t of tasks) if (t.status === 'pending' && (this.exhausted(t.agent) || this.barred(t.agent, prefs.autonomy))) this.reassign(t, prefs);
       for (const t of tasks) if (t.status === 'pending' && t.dependsOn.some((d) => failed(byId.get(d)!))) t.status = 'skipped';
       // One task per agent at a time: each agent has a single native session.
       const busy = new Set(tasks.filter((t) => t.status === 'running').map((t) => t.agent));
@@ -1601,7 +1640,7 @@ export class Orchestrator {
     const ac = this.track(); // keeps the chat "running" between rounds and lets Stop end the relay
     try {
       for (let round = startRound; ; round++) {
-        const asks = this.handoffs(this.andReadReplies(replies));
+        const asks = this.handoffs(this.andReadReplies(replies), prefs.autonomy);
         if (!asks.size || ac.signal.aborted || this.halting) return;
         const notices = t().notices;
         const waiting = [...asks].map(([agent, from]) => notices.calledBy(agentName(agent), senders(from))).join(', ');
@@ -1616,8 +1655,8 @@ export class Orchestrator {
               try {
                 if (!this.deps.available().includes(agent) || this.exhausted(agent)) return this.notice(notices.noHandoff(label), anchor);
                 // Neither a later permission change nor an earlier full-access task can escalate the queued request.
-                const levels = ['readonly', 'auto', 'full'];
-                const safe = levels.indexOf(current.autonomy) < levels.indexOf(prefs.autonomy) ? { ...prefs, autonomy: current.autonomy } : prefs;
+                const safe = { ...prefs, autonomy: lower(current.autonomy, prefs.autonomy) };
+                if (!this.mayWork(agent, safe.autonomy, anchor)) return;
                 const reply = await this.handoff(agent, from, safe);
                 await this.relay([reply], safe, round + 1);
               } finally {
@@ -1657,7 +1696,7 @@ export class Orchestrator {
   }
 
   /** Colleagues addressed in these replies who haven't seen them yet, each with the replies that address them. */
-  private handoffs(replies: ChatMessage[]): Map<AgentId, ChatMessage[]> {
+  private handoffs(replies: ChatMessage[], access: Autonomy): Map<AgentId, ChatMessage[]> {
     const msgs = this.conversation.messages;
     const available = this.deps.available();
     const leftOut = this.deps.excluded?.() ?? [];
@@ -1669,7 +1708,7 @@ export class Orchestrator {
       const { agents, all } = handoffMentions(messageText(m), this.deps.fromPhone?.());
       for (const agent of all ? AGENT_IDS : agents) {
         if (agent === m.agent || (all && !available.includes(agent))) continue;
-        if (!available.includes(agent) || busy.has(agent) || this.exhausted(agent)) {
+        if (!available.includes(agent) || busy.has(agent) || this.exhausted(agent) || this.barred(agent, access)) {
           skipped.add(agent);
           continue;
         }
@@ -1680,9 +1719,9 @@ export class Orchestrator {
     if (skipped.size) {
       const notices = t().notices;
       const list = [...skipped]
-        .map((a) => `${agentName(a)}${leftOut.includes(a) ? notices.leftOut : busy.has(a) ? notices.busy : this.exhausted(a) ? notices.outOfQuota(formatReset(this.exhausted(a))) : ''}`)
+        .map((a) => `${agentName(a)}${leftOut.includes(a) ? notices.leftOut : busy.has(a) ? notices.busy : this.exhausted(a) ? notices.outOfQuota(formatReset(this.exhausted(a))) : this.barred(a, access) ? ` (${this.lacks(a, access)})` : ''}`)
         .join(', ');
-      this.notice(notices.noHandoff(list), replies[replies.length - 1].id);
+      this.notice(notices.noHandoff(list), replies[replies.length - 1].id, this.toRecheck([...skipped], access));
     }
     return asks;
   }
@@ -1752,7 +1791,8 @@ export class Orchestrator {
     const local = asks === 'text' && !o.answering;
     const member = eligible && this.canAskMembers(route.agent) && o.kind !== 'review' ? this.members.open(route.agent, msg, eligible) : undefined;
     try {
-      let session = o.ephemeral ? undefined : o.side ? o.resume : conv.sessions[route.agent];
+      // A CLI that can't go on with a session starts one each time and is shown the chat from the start (P01S32C02 D10).
+      let session = o.ephemeral || adapter.forgets?.() ? undefined : o.side ? o.resume : conv.sessions[route.agent];
       for (let attempt = 0; attempt < 2; attempt++) {
         const seen = session?.seen ?? -1;
         const ahead = new Set(session?.seenSteers);
@@ -1857,6 +1897,9 @@ export class Orchestrator {
         } else {
           msg.status = 'error';
           msg.error = outcome.error;
+          // The run itself may have found out that its CLI has to be checked again.
+          const recheck = this.toRecheck([route.agent], route.autonomy);
+          if (recheck.length) msg.recheck = recheck;
           const hit = quotaError(outcome.error);
           if (hit) {
             msg.outOfQuota = true;
@@ -1927,7 +1970,9 @@ export class Orchestrator {
       return undefined;
     }
     // The hand-picked owner out of quota by now (P01S08): the CEO is told to pick again, nobody else reads it.
-    if (o.picked && o.kind === 'answer' && !this.roleReady(agent, 'owner', anchor.id)) return undefined;
+    if (o.picked && o.kind === 'answer' && !this.roleReady(agent, 'owner', [o.route.autonomy], anchor.id)) return undefined;
+    // The run itself may have shown that its CLI can't be held to this access.
+    if (!this.mayWork(agent, o.route.autonomy, anchor.id)) return undefined;
     const asked = ceoTask(list.map((f) => f.text).join('\n\n'));
     const base = {
       route: { ...o.route, reason: t().reasons.followup },
@@ -2045,7 +2090,7 @@ export class Orchestrator {
   private async takeOver(o: DispatchOpts, failed: ChatMessage): Promise<ChatMessage | undefined> {
     const from = o.route.agent;
     const exclude = [...(o.failover?.exclude ?? []), from];
-    const ctx = { ...this.routeContext(o.failover!.prefs, this.conversation.messages.length), autonomy: o.route.autonomy };
+    const ctx = this.routeContext(o.failover!.prefs, this.conversation.messages.length, o.route.autonomy);
     const domain = o.route.domain ?? 'other';
     const agent = this.fallbackAgent(domain, exclude, ctx);
     const notices = t().notices;
@@ -2064,7 +2109,7 @@ export class Orchestrator {
     return this.dispatch({ ...o, route, task, message: undefined, failover: { ...o.failover!, exclude } });
   }
 
-  /** Hands a plan task of an agent out of quota to a colleague; the scheduler runs it when they are free. */
+  /** Hands a plan task of an agent out of quota, or who can't work with this access, to a colleague; the scheduler runs it when they are free. */
   private reassign(task: PlanTask, prefs: Prefs, failed?: ChatMessage): void {
     const from = task.agent;
     const ctx = this.routeContext(prefs, this.conversation.messages.length);
@@ -2073,18 +2118,20 @@ export class Orchestrator {
     // The lead's model was for the first assignee.
     Object.assign(task, { agent, model: undefined, status: 'pending' });
     if (failed) task.takeoverFrom = from;
-    this.notice(t().notices.reassigned(task.title, agentName(from), formatReset(this.exhausted(from)), agentName(agent)), failed?.id);
+    const n = t().notices;
+    if (this.exhausted(from)) this.notice(n.reassigned(task.title, agentName(from), formatReset(this.exhausted(from)), agentName(agent)), failed?.id);
+    else this.notice(n.reassignedAccess(task.title, agentName(from), this.lacks(from, prefs.autonomy), agentName(agent)), failed?.id, this.toRecheck([from], prefs.autonomy));
   }
 
   /** `ctx` without the agents that left the chat while the lead was writing: its new tasks go to members only. */
   private stillIn(ctx: RouteContext): RouteContext {
     const now = this.deps.available();
-    return { ...ctx, available: ctx.available.filter((a) => now.includes(a)) };
+    return { ...ctx, available: this.able(ctx.available.filter((a) => now.includes(a)), ctx.autonomy) };
   }
 
   /** The best colleague for `domain` that still has quota, `exclude` aside. */
   private fallbackAgent(domain: Domain, exclude: AgentId[], ctx: RouteContext): AgentId | undefined {
-    const available = ctx.available.filter((a) => !exclude.includes(a) && !this.exhausted(a));
+    const available = this.able(ctx.available, ctx.autonomy).filter((a) => !exclude.includes(a) && !this.exhausted(a));
     return this.deps.router.pickAgent({ domain }, { ...ctx, available, busy: new Set() });
   }
 
@@ -2252,20 +2299,21 @@ export class Orchestrator {
     return true;
   }
 
-  private routeContext(prefs: Prefs, beforeIdx: number): RouteContext {
+  /** `autonomy`: what the work is done with, when that isn't the chat's own. Only members who can work with it are in it. */
+  private routeContext(prefs: Prefs, beforeIdx: number, autonomy: Autonomy = prefs.autonomy): RouteContext {
     const recent = this.conversation.messages
       .slice(Math.max(0, beforeIdx - 4), beforeIdx)
       .filter((m) => m.status === 'done' && m.role !== 'system')
       .map((m) => prompts().said(m.role === 'user' ? prompts().userTag : agentName(m.agent!), truncate(messageText(m).replace(/\s+/g, ' '), 300)))
       .join('\n');
-    const available = this.deps.available();
+    const available = this.able(this.deps.available(), autonomy);
     return {
       available,
       manual: this.manual(available, prefs.agents),
       limits: this.deps.limits(),
       busy: this.busyAgents(),
       profile: prefs.profile,
-      autonomy: prefs.autonomy,
+      autonomy,
       recent,
       cwd: this.deps.cwd(),
       models: prefs.models,
@@ -2307,8 +2355,61 @@ export class Orchestrator {
     return `\n\n${p.customCheck(lines.join('\n'))}`;
   }
 
-  private notice(text: string, replyTo?: string): void {
-    this.add({ role: 'system', kind: 'notice', parts: [{ type: 'text', text }], status: 'done', replyTo });
+  private notice(text: string, replyTo?: string, recheck?: ChatMessage['recheck']): void {
+    this.add({ role: 'system', kind: 'notice', parts: [{ type: 'text', text }], status: 'done', replyTo, ...(recheck?.length && { recheck }) });
+  }
+
+  // ---------- Access (P01S32C02 D9) ----------
+
+  /** Why `agent` can't work with `access`, if it can't: its access is never raised for it. */
+  private barred(agent: AgentId, access: Autonomy): Barred | undefined {
+    return this.deps.adapters[agent]?.barred?.(access);
+  }
+
+  /** Of `pool`, the members who can work with `access`. */
+  private able(pool: readonly AgentId[], access: Autonomy): AgentId[] {
+    return pool.filter((a) => !this.barred(a, access));
+  }
+
+  /** "can't work with Edits: why", for a member who can't. */
+  private lacks(agent: AgentId, access: Autonomy): string {
+    return t().notices.roleWhy.access(t().composer.autonomy[access].label, this.barred(agent, access)?.why ?? '');
+  }
+
+  private toRecheck(agents: readonly AgentId[], access: Autonomy): NonNullable<ChatMessage['recheck']> {
+    return agents.flatMap((agent) => {
+      const calls = this.barred(agent, access)?.recheck;
+      return calls ? [{ agent, calls }] : [];
+    });
+  }
+
+  /** Can `agent` work with `access`? If not, `anchor` gets why and what it can work with, and nobody is asked in its place. */
+  private mayWork(agent: AgentId, access: Autonomy, anchor: string): boolean {
+    if (!this.barred(agent, access)) return true;
+    const { autonomy } = t().composer;
+    const others = (['readonly', 'auto', 'full'] as const).filter((a) => !this.barred(agent, a)).map((a) => autonomy[a].label);
+    this.notice(t().notices.barred(agentName(agent), this.lacks(agent, access), others), anchor, this.toRecheck([agent], access));
+    return false;
+  }
+
+  /** Nobody of `pool` can work with `access`: which one that is, and what each of them lacks. */
+  private nobodyAble(pool: readonly AgentId[], access: Autonomy, anchor: string, plan = false): void {
+    const n = t().notices;
+    const who = pool.map((a) => `${agentName(a)} (${this.barred(a, access)?.why ?? ''})`).join(', ');
+    this.notice((plan ? n.nobodyPlans : n.nobodyAble)(t().composer.autonomy[access].label, who), anchor, this.toRecheck(pool, access));
+  }
+
+  /** Has the team someone who can plan, unless the plan is there (`planned`), and someone who can carry it out? */
+  private teamReady(team: readonly AgentId[], prefs: Prefs, anchor: string, planned = false): boolean {
+    if (!planned && !this.able(team, 'readonly').length) this.nobodyAble(team, 'readonly', anchor, true);
+    else if (!this.able(team, prefs.autonomy).length) this.nobodyAble(team, prefs.autonomy, anchor);
+    else return true;
+    return false;
+  }
+
+  /** What the agent picked for `role` has to be able to work with now. */
+  private accessOf(role: Role, prefs: Prefs): Autonomy[] {
+    return roleAccess(role, prefs.autonomy, this.discussionAutonomy(), this.deps.available().length);
   }
 
   /** Keeps track of a side question's run until it ends, so a handoff to its agent can wait for it. */
@@ -2352,23 +2453,26 @@ export class Orchestrator {
     if (prefs.agents?.length === 0) return this.notice(t().notices.membersGone, anchor);
     const role = ROLE_OF_MODE[prefs.mode];
     const picked = pickedFor(prefs, role);
-    if (picked && !this.roleReady(picked, role, anchor)) return;
+    if (picked && !this.roleReady(picked, role, this.accessOf(role, prefs), anchor)) return;
     this.notice(t().notices.noAgents, anchor);
   }
 
-  private roleReady(agent: AgentId, role: Role, anchor?: string, scope?: readonly AgentId[]): boolean {
-    const why = roleBlocked(agent, this.deps.available(), this.deps.excluded?.() ?? [], this.deps.limits()[agent], scope);
-    if (why && anchor) this.notice(t().notices.rolePickAgain(agentName(agent), why, t().notices.roleNames[role]), anchor);
+  private roleReady(agent: AgentId, role: Role, access: Autonomy[], anchor?: string, scope?: readonly AgentId[]): boolean {
+    const blocked = accessBlocked(access, (a) => this.barred(agent, a)?.why);
+    const why = roleBlocked(agent, this.deps.available(), this.deps.excluded?.() ?? [], this.deps.limits()[agent], scope, blocked);
+    const recheck = why === blocked ? access.flatMap((a) => this.toRecheck([agent], a)).slice(0, 1) : undefined;
+    if (why && anchor) this.notice(t().notices.rolePickAgain(agentName(agent), why, t().notices.roleNames[role]), anchor, recheck);
     return !why;
   }
 
   /** Why the agent asked for can't run in this chat: left out of its members, or unavailable altogether. */
   /** Can the reviewer the CEO picked run now? If not, the reason goes on `anchor` and nobody else is asked. */
-  private reviewerReady(agent: AgentId, available: AgentId[], anchor: string): boolean {
-    if (!available.includes(agent)) {
+  private reviewerReady(agent: AgentId, anchor: string): boolean {
+    if (!this.deps.available().includes(agent)) {
       this.cannotRun(agent, anchor);
       return false;
     }
+    if (!this.mayWork(agent, 'readonly', anchor)) return false;
     const spent = spentUntil(this.deps.limits()[agent]);
     if (spent === undefined) return true;
     this.notice(t().notices.reviewerOutOfQuota(agentName(agent), formatReset(spent)), anchor);
@@ -2539,6 +2643,12 @@ function highestTier(tiers: (Tier | undefined)[]): Tier | undefined {
 }
 
 /** Keeps a tier within [min, max]. */
+/** The one of two accesses that allows less. */
+function lower(a: Autonomy, b: Autonomy): Autonomy {
+  const levels: Autonomy[] = ['readonly', 'auto', 'full'];
+  return levels[Math.min(levels.indexOf(a), levels.indexOf(b))];
+}
+
 function clampTier(tier: Tier, min: Tier, max: Tier): Tier {
   const order: Tier[] = ['trivial', 'standard', 'hard', 'critical'];
   const i = Math.min(Math.max(order.indexOf(tier), order.indexOf(min)), order.indexOf(max));

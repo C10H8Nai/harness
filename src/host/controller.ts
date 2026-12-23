@@ -8,6 +8,9 @@ import { imagePreview, onAgentsHost, pickedImage, previewPath, promptPath, saveA
 import { MediaPlayback, rememberVolume, startVolume, volumeKey, type Volume, type Volumes } from '../core/media';
 import { CONVERTED_IMAGE, fileLink, IMAGE_FILE, isMedia } from '../core/paths';
 import { findCliFiles, isWorkspaceFile, localLocations, listCliEntries, probeCli } from '../core/cliDetectors';
+import { AcpAgentAdapter, type AcpMember } from '../core/agents/acpAgent';
+import { checkCli, type CheckStage } from '../core/acp/check';
+import type { CheckStep, CliDescriptor } from '../core/cliDescriptors';
 import { ClaudeAdapter } from '../core/agents/claude';
 import { agentName, applyLookChange, type LookChange, type LookOwner, type Looks } from '../core/appearance';
 import { CodexAdapter } from '../core/agents/codex';
@@ -25,12 +28,14 @@ import {
   AGENT_IDS,
   chatName,
   keptChat,
+  shownAutonomy,
   tabStatus,
   type AgentAdapter,
   type ComposerDraft,
   type AgentId,
   type AgentLimits,
   type AgentStatus,
+  type AgentView,
   type Autonomy,
   type Effort,
   type Exhaustion,
@@ -43,7 +48,9 @@ import { locale, resolveLocale, setLocale, t } from '../i18n';
 import type { ToHost, ToWebview } from '../protocol';
 import { ViewChannel } from './viewChannel';
 import { LookStore } from './looks';
-import { quickInputUi, runAddMember, saveAutoPick, saveCliAgent, savedPaths, saveMember, type WizardUi } from './addMember';
+import { BACK, quickInputUi, runAddMember, saveAutoPick, saveCliAgent, savedPaths, saveMember, type WizardUi } from './addMember';
+import { stageName } from './checkStep';
+import { CliChecks } from './cliChecks';
 import { BRIDGE_BRANDS, bridgeDraft, descriptorDir, guideUri, onboardingText } from './cliBridges';
 import type { Conversation } from '../core/types';
 import { ConversationStore } from './store';
@@ -54,7 +61,7 @@ import { TelegramService } from './telegram/service';
 
 const DEFAULT_PREFS: Prefs = { mode: 'auto', profile: 'balanced', autonomy: 'auto', autopilot: true };
 /** Messages that start CLI runs; ignored in Restricted Mode. */
-const RUNS_AGENTS = new Set<ToHost['type']>(['send', 'nativeCommand', 'review', 'fix', 'rerun', 'debate', 'continueTeam']);
+const RUNS_AGENTS = new Set<ToHost['type']>(['send', 'nativeCommand', 'review', 'fix', 'rerun', 'debate', 'continueTeam', 'recheck']);
 /** What the host puts into a chat's input for the user to finish and send. */
 type InputMessage = Extract<ToWebview, { type: 'mention' | 'draft' }>;
 /** Quotas go stale when the CLIs are also used outside Harness, so they are re-read now and then (no model calls). */
@@ -66,7 +73,7 @@ const isLookOwner = (x: unknown): x is LookOwner => x === 'user' || AGENT_IDS.in
 const AVATAR_TYPES = ['png', 'jpg', 'jpeg', 'gif', 'webp'];
 
 /** A `harness.extraAgents` entry as the settings hold it: anything may be missing or of the wrong type. */
-interface ExtraAgentSetting extends OpenCodeMember {
+interface ExtraAgentSetting extends OpenCodeMember, AcpMember {
   id?: unknown;
   type?: unknown;
   label?: unknown;
@@ -79,6 +86,8 @@ const MEMBER_PROBLEMS: Record<MemberProblem['kind'], string> = {
   taken: 'the id is taken by another member or an @name',
   label: 'the name is not one @word of up to 20 characters, or it is taken',
 };
+
+const ACCESS: readonly Autonomy[] = ['readonly', 'auto', 'full'];
 
 /** A member's permission mapping as the card shows it: only the permissions set to an agent's name. */
 function cliAgentsOf(member?: ExtraAgentSetting): Partial<Record<Autonomy, string>> {
@@ -98,6 +107,10 @@ const VOLUMES = 'harness.media.volumes';
 export class Controller implements vscode.Disposable {
   private readonly adapters: Record<AgentId, AgentAdapter>;
   private readonly sharedDeps: SharedDeps;
+  /** The CLI descriptors here and what their checks found (P01S32C02). */
+  private readonly checks: CliChecks;
+  /** Members whose CLI is being checked again. */
+  private readonly checking = new Set<AgentId>();
   /** The settings of each member the user added, by id: what its adapter runs with and whether it is on. */
   private extra = new Map<AgentId, ExtraAgentSetting>();
   private readonly store: ConversationStore;
@@ -159,6 +172,7 @@ export class Controller implements vscode.Disposable {
       codex: new CodexAdapter(() => cfg().get('agents.codex.path') || 'codex', logger),
       gemini: new GeminiAdapter(() => cfg().get('agents.gemini.path') || 'agy', logger),
     };
+    this.checks = new CliChecks(descriptorDir(context.globalStorageUri).fsPath, join(context.globalStorageUri.fsPath, 'cli-checks.json'), logger, () => this.scheduleEmit());
     this.loadMembers(logger);
     this.media = new MediaPlayback(() => cfg().get<string>('media.ffmpeg')?.trim() || 'ffmpeg', logger);
 
@@ -219,7 +233,7 @@ export class Controller implements vscode.Disposable {
 
     this.disposables.push(
       this.statusItem,
-      vscode.window.onDidChangeWindowState(({ focused }) => { if (focused) void this.store.refresh(); }),
+      vscode.window.onDidChangeWindowState(({ focused }) => { if (focused) void this.store.refresh(); if (focused) void this.checks.load().then(() => this.scheduleEmit()); }),
       this.telegram,
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration('harness.language')) applyLocale();
@@ -252,7 +266,7 @@ export class Controller implements vscode.Disposable {
     // Each entry keeps its place in the list: a setting saved for a member goes back to the entry that got in.
     const list = (Array.isArray(entries) ? entries : []).flatMap((e: unknown, at) => (!!e && typeof e === 'object' ? [{ e: e as ExtraAgentSetting, at }] : []));
     const usable = list.filter(({ e }) => {
-      if (e.type === 'opencode') return true;
+      if (e.type === 'opencode' || (e.type === 'acp' && typeof e.cli === 'string')) return true;
       this.log.error(`harness.extraAgents: skipped "${String(e.id)}": type ${JSON.stringify(e.type)} isn't supported`);
       return false;
     });
@@ -271,7 +285,10 @@ export class Controller implements vscode.Disposable {
       const id = memberKey(String(e.id ?? ''));
       extra.set(id, e);
       extraAt.set(id, at);
-      this.adapters[id] = new OpenCodeAdapter(id, () => this.extra.get(id) ?? {}, logger, vscode.Uri.joinPath(this.context.globalStorageUri, 'rules').fsPath);
+      const member = () => this.extra.get(id) ?? {};
+      this.adapters[id] = e.type === 'acp'
+        ? new AcpAgentAdapter(id, member, this.checks, logger)
+        : new OpenCodeAdapter(id, member, logger, vscode.Uri.joinPath(this.context.globalStorageUri, 'rules').fsPath);
     });
     this.extra = extra;
     this.extraAt = extraAt;
@@ -319,6 +336,8 @@ export class Controller implements vscode.Disposable {
   }
 
   async refreshAgents(): Promise<void> {
+    // Another window may have checked a CLI since, and the user may have changed a descriptor.
+    await this.checks.load();
     // A member without an adapter here stays registered but never shows as installed. A member removed or replaced
     // while its CLI answers keeps none of the answers: they belong to an adapter no longer in use.
     const current = (id: AgentId, adapter: AgentAdapter) => this.adapters[id] === adapter;
@@ -768,8 +787,63 @@ export class Controller implements vscode.Disposable {
     return this.adding;
   }
 
+  private runCheck(d: CliDescriptor, path: string, signal: AbortSignal, onStage: (stage: CheckStage, state: 'running' | CheckStep) => void) {
+    return checkCli(d, path, { signal, log: this.logger(), onStage });
+  }
+
+  /** Checks a member's CLI again, all of it (P01S32C02 D11). Its card and what it is given follow the result at once. */
+  private async recheck(id: AgentId): Promise<void> {
+    const adapter = this.adapters[id];
+    if (!(adapter instanceof AcpAgentAdapter) || this.checking.has(id)) return;
+    const s = t().descriptors;
+    const name = agentName(id);
+    this.checking.add(id);
+    this.scheduleEmit();
+    try {
+      await this.checks.load();
+      const target = await adapter.target();
+      if ('error' in target) return void vscode.window.showErrorMessage(`${name}: ${target.error}`);
+      const { descriptor, path } = target;
+      const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: s.checking(name), cancellable: true }, (progress, token) => {
+        const stop = new AbortController();
+        token.onCancellationRequested(() => stop.abort());
+        return this.runCheck(descriptor, path, stop.signal, (stage, state) => state === 'running' && progress.report({ message: stageName(stage) }));
+      });
+      if (!result) return;
+      if ('error' in result) return void vscode.window.showErrorMessage(`${name}: ${result.error}`);
+      await this.checks.save(descriptor.id, path, result.check);
+      await this.refreshAgents();
+      const can = ACCESS.filter((a) => !this.adapters[id]?.barred?.(a)).map((a) => t().composer.autonomy[a].label);
+      void vscode.window.showInformationMessage(s.checked(name, can));
+    } finally {
+      this.checking.delete(id);
+      this.scheduleEmit();
+    }
+  }
+
+  /**
+   * A member just added can't work with this chat's access: the user says whether the chat changes to one it can. That is
+   * for this chat only: new ones start from what they did. A brainstorm's access is one setting for every chat, so there
+   * the user is told where to change it.
+   */
+  private async settleAccess(id: AgentId, chat: ChatSession, ui: WizardUi): Promise<void> {
+    const adapter = this.adapters[id];
+    const now = shownAutonomy(chat.prefs, this.discussionAutonomy());
+    const can = ACCESS.filter((a) => !adapter?.barred?.(a));
+    if (can.length === ACCESS.length || !can.length || can.includes(now)) return;
+    const s = t().descriptors;
+    const label = (a: Autonomy) => t().composer.autonomy[a].label;
+    if (chat.prefs.mode === 'brainstorm') return void vscode.window.showInformationMessage(s.talkAccess(agentName(id), label(now), can.map(label)));
+    const picked = await ui.pick<Autonomy>({
+      step: 5, canBack: false, placeholder: s.pickAccess(agentName(id), label(now)),
+      items: [{ label: s.keep(label(now)), value: now }, ...can.map((a) => ({ label: s.change(label(a)), value: a }))],
+    });
+    if (picked !== undefined && picked !== BACK && picked !== now) chat.usePrefs({ ...chat.prefs, autonomy: picked });
+  }
+
   private async runAddMember(origin: ChatSession | undefined, ui: WizardUi): Promise<void> {
     const s = t().addMember;
+    await this.checks.load();
     const locations = localLocations(vscode.workspace.workspaceFolders?.[0]?.uri.fsPath);
     const originChat = origin ?? this.target;
     const done = await runAddMember({
@@ -783,8 +857,14 @@ export class Controller implements vscode.Disposable {
       },
       version: async (d, file, signal) => {
         if (await isWorkspaceFile(file, locations.workspace)) return { error: t().detectors.workspaceFile };
-        return probeCli(d, file, signal);
+        // Only the user's own descriptor knows better how to ask than Harness does.
+        const own = this.checks.loaded(d.id);
+        return probeCli(d, file, signal, undefined, own?.source === 'user' ? own.descriptor.versionArgs : undefined);
       },
+      descriptors: this.checks,
+      lastCheck: (d, path, version) => this.checks.valid(d, path, version),
+      check: (...args) => this.runCheck(...args),
+      saveCheck: (d, path, check) => this.checks.save(d.id, path, check),
       identifyOpenCode: (path, version, signal) => new OpenCodeAdapter('opencode', () => ({ path }), this.logger()).probe(signal, version),
       list: (d, file, signal) => listCliEntries(d, file, vscode.workspace.isTrusted ? locations : { ...locations, workspace: undefined }, signal),
       bridge: (action, id) => action === 'draft' ? this.draftBridge(id, originChat) :
@@ -811,6 +891,7 @@ export class Controller implements vscode.Disposable {
     if (status && this.adapters[member.id] === adapter) {
       this.statuses[member.id] = status;
       this.scheduleEmit();
+      await this.settleAccess(member.id, originChat, ui);
       // Its card is usable now: it should know from the start what quota the CLI has (OpenCode: none).
       void this.refreshLimits([member.id], true);
     }
@@ -1085,6 +1166,8 @@ export class Controller implements vscode.Disposable {
         return this.sendCliAgents(m.agent, session);
       case 'setMemberAgent':
         return this.setCliAgent(m.agent, m.permission, m.cliAgent, session);
+      case 'recheck':
+        return this.recheck(m.agent);
       case 'setAutoPick':
         return this.writeMember(m.agent, (at) => saveAutoPick(m.agent, at, m.on), session);
       case 'command':
@@ -1342,6 +1425,7 @@ export class Controller implements vscode.Disposable {
         ...(this.adapters[id] instanceof OpenCodeAdapter && { cliAgents: cliAgentsOf(this.extra.get(id)) }),
         commands: !!this.adapters[id]?.listCommands,
         ...(!isBuiltIn(id) && { autoPick: autoPicks(id, team) }),
+        ...this.accessView(id),
       })),
       running: session.orch.running,
       ...(session.orch.stopping && { stopping: true }),
@@ -1359,6 +1443,14 @@ export class Controller implements vscode.Disposable {
       sendMode: vscode.workspace.getConfiguration('harness').get<string>('sendMode') === 'steer' ? 'steer' : 'queue',
       ...(extraMembers().length && { extraMembers: extraMembers() }),
     };
+  }
+
+  /** What the member's CLI may do, for a member whose CLI had to be checked. */
+  private accessView(id: AgentId): Pick<AgentView, 'barred' | 'cliAccess'> {
+    const adapter = this.adapters[id];
+    if (!(adapter instanceof AcpAgentAdapter)) return {};
+    const barred = Object.fromEntries(ACCESS.flatMap((a) => { const b = adapter.barred(a); return b ? [[a, b.why]] : []; }));
+    return { barred, cliAccess: { ...adapter.view(), ...(this.checking.has(id) && { checking: true }) } };
   }
 
   private discussionAutonomy(): Autonomy {

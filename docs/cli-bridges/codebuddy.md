@@ -8,7 +8,7 @@
 | Verified on | 2026-12-08 (documentation review; not run on a machine) |
 | Confidence | Official docs only (CNB page, npm, ACP Registry). Many items are Not verified |
 | Sources | [CNB page](https://cnb.cool/codebuddy/codebuddy-code), [npm](https://www.npmjs.com/package/@tencent-ai/codebuddy-code), [ACP Registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json) |
-| Harness tier | 2 — bridge only for now; Harness is to detect it and list its agents, not dispatch work to it |
+| Harness tier | 2 — can join as a member once the user's check in **Harness: Add a member** has passed; until then, bridge it |
 | ACP | Yes: `codebuddy --acp` |
 
 Read [README.md](README.md) first: it holds the bridging rules every caller must follow.
@@ -61,4 +61,4 @@ codebuddy -p (Get-Content -Raw -Encoding UTF8 prompt.txt)
 - The task requires read-only and you cannot confirm it from `--help`.
 - It would cost money the user has not approved.
 
-This CLI speaks ACP. To make it a member instead of bridging it, see README.md, Onboarding.
+This CLI speaks ACP, and Harness ships a descriptor for it: the user can make it a member with **Harness: Add a member**, which checks it first. The descriptor Harness ships for it has no `restricted` entry, so it works with full access only: its documentation doesn't name the ACP mode in which it always asks. `--setting-sources user --strict-mcp-config` may leave a project's settings out under `--acp` (Not verified).

@@ -49,7 +49,7 @@
 
 VS Code 擴充套件：讓 Claude Code、Codex、Antigravity（Gemini）和你加入的成員在同一個對話裡分工，一起處理你的專案，由你帶隊。不在電腦前時，可以從 Telegram 看進度、下指令。
 
-它**透過官方 CLI、用你自己的訂閱**工作：擴充套件以子行程執行 `claude -p`、`codex app-server`、`agy -p`／`agy acp` 與 `opencode`。不擷取 token，也不需要 API key。
+它**透過官方 CLI、用你自己的訂閱**工作：擴充套件以子行程執行 `claude -p`、`codex app-server`、`agy -p`／`agy acp`、`opencode` 和你加入的 CLI。不擷取 token，也不需要 API key。
 
 這是 Dimitriy Kuschel 的 [Harness](https://github.com/DimitriyKuschel/harness) 的 fork，以它的 `main@2f806b9` 為基礎，為了在 Windows 上用繁體中文介面日常使用而開發，從 1.0.0 起自行編版本。新增的部分見[這個 fork 加了什麼](#這個-fork-加了什麼)與 [CHANGELOG](CHANGELOG.md)。
 
@@ -81,7 +81,7 @@ VS Code 擴充套件：讓 Claude Code、Codex、Antigravity（Gemini）和你�
 **成員**
 
 - 替每位成員設定頭像、名字（也能拿來點名）、其他叫法和代表色，也可以設定自己的名字和稱謂。
-- 用 **Harness: 新增成員** 加入 OpenCode 成員，本地模型也可以。另附 15 款 CLI 的橋接說明。
+- 用 **Harness: 新增成員** 加入 OpenCode 成員，本地模型也可以。也內附 12 款支援 Agent Client Protocol 的 CLI 的啟動方式，例如 Qwen Code、GitHub Copilot CLI；加入前由 Harness 在你的電腦上檢查它能用哪些權限。另附 15 款 CLI 的橋接說明。
 - 每個分頁可以選本頁成員，以及誰接沒點名的訊息、誰當組長、誰主持腦力激盪。
 - 成員面板顯示上下文用量、模型與額度。`@claude /`、`@codex /` 會列出該 CLI 在這個資料夾可用的指令與 skill。
 
@@ -118,7 +118,7 @@ code --install-extension harness.vsix
 
 它沿用原版的擴充套件 ID，裝了會取代原版 Harness，設定和對話都會保留。
 
-`claude`、`codex`、`agy`（Antigravity CLI）裝哪幾個都行，裝了要先登入；OpenCode 想用再裝。沒有哪一個是必裝的，團隊由找得到的成員組成。Claude、Codex、Gemini 都沒有時，面板會從新增成員開始，只有 OpenCode 成員也能組隊，這時任務由規則評估，不用便宜的模型。擴充套件會在 `PATH` 與 `~/.local/bin` 找它們，也可以在 `harness.agents.*.path` 指定路徑。
+`claude`、`codex`、`agy`（Antigravity CLI）裝哪幾個都行，裝了要先登入；OpenCode 想用再裝。沒有哪一個是必裝的，團隊由找得到的成員組成。Claude、Codex、Gemini 都沒有時，面板會從新增成員開始，只有你加入的成員也能組隊，這時任務由規則評估，不用便宜的模型。擴充套件會在 `PATH` 與 `~/.local/bin` 找它們，也可以在 `harness.agents.*.path` 指定路徑。
 
 開發：`npm run watch` 後按 F5（Extension Development Host）。`npm run typecheck` 與 `npm test` 跑檢查。
 
@@ -141,6 +141,13 @@ bot 只在 VS Code 開著時運作：擴充套件以 long polling 向 Telegram �
 | 唯讀 | `dontAsk` 加讀取工具；shell 只跑 Claude Code 認得是唯讀的指令 | `read-only` 沙箱，approval `never` | `agy -p` 加上禁止寫入、shell 與 MCP 的規則 | `readonly` 對應的 agent；只能讀取和搜尋，不能讀 `.env` |
 | 可編輯 | `--permission-mode auto` | `workspace-write` 加網路 | `agy -p --dangerously-skip-permissions --sandbox` | `auto` 對應的 agent；可以在專案和成員自己的設定資料夾讀取、搜尋、編輯，但改不了它的 OpenCode 設定 |
 | 完全存取 | `bypassPermissions` | `danger-full-access` | `agy acp --dangerously-skip-permissions` | `full` 對應的 agent；編輯工具改不了它的 OpenCode 設定 |
+
+其他 CLI 的成員走 Agent Client Protocol。加入時，Harness 會在空的暫存資料夾執行那款 CLI，用它自己的模型逐項試過各種權限，最多呼叫 7 次。只有通過的權限可以用：
+
+- **唯讀**與**可編輯**：CLI 動手前必須先問 Harness。唯讀只允許讀取和搜尋，可編輯另外允許修改專案裡的檔案，兩者都拒絕終端指令。不知道怎麼讓它一定先問的 CLI，只能用完全存取。內附的 CLI 裡目前只有 Qwen Code 有這項資料，這時它不會套用你自己的權限規則、hook 與 MCP 伺服器。
+- **完全存取**：CLI 問什麼都允許。
+
+CLI 換了版本要重新檢查。你寫在 CLI 自己的使用者設定裡、不必詢問就放行的規則，可能仍然有效。
 
 **「可編輯」不是每位成員都有沙箱。** 2026 年 12 月在 Windows 上請每位成員在專案旁邊寫檔：Codex 拒絕（它還能寫系統暫存資料夾）；Claude 和 Antigravity 都寫了。Claude 會依情況判斷，並考慮你交代了什麼；Antigravity 的 `--sandbox` 擋不住它的檔案工具和 shell。
 
@@ -186,7 +193,7 @@ src/host/          擴充套件控制器、對話儲存、面板
   telegram/        bot：Bot API、對話同步與指令、綁定
 src/webview/       React 對話介面
 src/test/          單元測試（npm test）與對真實 CLI 的手動冒煙腳本
-docs/cli-bridges/  其他 CLI 的橋接說明
+docs/cli-bridges/  其他 CLI 的橋接與接入說明
 ```
 
 ## 授權與致謝

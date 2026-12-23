@@ -126,6 +126,8 @@ export const zhTW: Prompts = {
     return `上一次在完成前被${ceo('lr')}停止。請接著完成這個任務。`;
   },
   retryInterrupted: '上一次因視窗關閉或當機而中斷。請接著完成這個任務。',
+  standIn: (from) =>
+    `你接手 ${from} 的任務：這個對話目前的權限 ${from} 不能用。它可能已經做了一部分：先確認目前狀態（git status／git diff、相關檔案），再把任務完成。`,
   takeover: (from) =>
     `${from} 開始了這個任務，但訂閱額度用完了。它可能已經做了一部分：先確認目前狀態（git status／git diff、相關檔案），再把任務完成。`,
   taskQuote: (task) => `任務：\n"""\n${task}\n"""`,
@@ -293,6 +295,11 @@ export const zhTW: Prompts = {
 
   readonlyGemini:
     '\n\n（唯讀模式：寫檔、shell 指令與 MCP 工具（包括 fast batch search）都會被拒絕，請用檢視檔案、列出資料夾與搜尋的工具（grep_search、find_by_name）來了解專案。直接在這裡以文字回答；不要建立計畫、artifact 或檔案。）',
+
+  accessNote: {
+    readonly: '[Harness] 這一輪是唯讀：只能看檔案、搜尋與讀取網頁，改檔與終端指令都會被拒絕。直接在這裡以文字回答。',
+    auto: '[Harness] 這一輪可以修改專案資料夾內的檔案。終端指令與專案外的檔案會被拒絕，請用檔案工具。',
+  },
 
   glitchGemini: '你上一次執行在回答之前就中斷了（工具呼叫損壞、串流被切斷或回覆是空的）。從中斷的地方繼續完成任務；已完成的步驟不要重做。',
 

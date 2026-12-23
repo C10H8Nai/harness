@@ -1,6 +1,10 @@
 import * as vscode from 'vscode';
 import { CliCatalogue, type CatalogueDeps } from './cliCatalogue';
+import { checkStep, type CheckDeps } from './checkStep';
+import { descriptorDetector, descriptorFile, type CliCheck, type CliDescriptor, type LoadedDescriptor } from '../core/cliDescriptors';
 import { DETECTORS, type Detector } from '../core/cliDetectors';
+import { samePath } from '../core/agents/opencode';
+import { resolveBinary } from '../core/proc';
 import { labelProblem, memberKey, memberProblem } from '../core/roster';
 import type { AgentId, Autonomy } from '../core/types';
 import { t } from '../i18n';
@@ -8,9 +12,12 @@ import { t } from '../i18n';
 /** What the wizard writes into `harness.extraAgents`: one member. */
 export interface NewMember {
   id: string;
-  type: 'opencode';
+  type: 'opencode' | 'acp';
   label: string;
-  path: string;
+  /** The descriptor an `acp` member runs by. */
+  cli?: string;
+  /** Left out when an `acp` member's CLI is the one its descriptor's command finds anyway. */
+  path?: string;
   home?: string;
   enabled: boolean;
   /** Whether it takes work nobody named it for; not said for a member saved as disabled. */
@@ -50,7 +57,9 @@ export interface WizardUi {
   error(message: string): void;
 }
 
-export interface WizardDeps extends CatalogueDeps {
+export interface WizardDeps extends CatalogueDeps, CheckDeps {
+  /** The last check, when it still holds for this file at this version. */
+  lastCheck(d: CliDescriptor, path: string, version: string): CliCheck | undefined;
   /** The agents of that file with that config folder, or why there are none. Calls no model. */
   agents(path: string, home: string | undefined, signal: AbortSignal): Promise<Agents>;
   /** Is the @word already someone's (the host's names: built-in aliases, the user's own words). */
@@ -99,8 +108,11 @@ async function walk(deps: WizardDeps, signal: AbortSignal): Promise<{ member: Ne
   let choice: Choice = { kind: 'default' };
   let label = '';
   let id = '';
+  /** The descriptor of the CLI picked, when it joins by one. */
+  let acp: LoadedDescriptor | undefined;
+  let suggested = '';
 
-  type Step = 'type' | 'binary' | 'agent' | 'perms' | 'name' | 'id' | 'confirm';
+  type Step = 'type' | 'binary' | 'check' | 'agent' | 'perms' | 'name' | 'id' | 'confirm';
   let step: Step = 'type';
   const trail: Step[] = [];
   const go = (next: Step) => {
@@ -130,18 +142,46 @@ async function walk(deps: WizardDeps, signal: AbortSignal): Promise<{ member: Ne
       const r = await catalogue.choose();
       if (r === undefined || r === BACK) return undefined;
       brand = r;
+      // A name taken from the CLI picked before doesn't suit another one; the user's own does.
+      if (label === suggested) label = '';
+      acp = r.id === 'opencode' || r.builtin ? undefined : deps.descriptors.list.find((x) => x.descriptor.id === r.id);
       chooseInstallation = false;
       go('binary');
     } else if (now === 'binary') {
       const r = await catalogue.binary(brand, !chooseInstallation);
       if (r === undefined) return undefined;
       if (r === BACK) { back(); continue; }
+      const file = acp && (await descriptorFile(acp.descriptor, r.path));
+      if (acp && file) {
+        path = file;
+        // The program that speaks the protocol may be another one than the one found.
+        const probe = file === r.path ? r : await deps.version(descriptorDetector(acp.descriptor), file, signal);
+        version = 'version' in probe ? probe.version : '';
+        go('check');
+        continue;
+      }
       if (brand.id !== 'opencode') {
-        if (await catalogue.inspect(brand, r.path, r.version) === BACK) { chooseInstallation = true; continue; }
+        const note = acp && t().descriptors.noSibling(acp.descriptor.command);
+        if (await catalogue.inspect(brand, r.path, r.version, note) === BACK) { chooseInstallation = true; continue; }
         return undefined;
       }
       ({ path, version } = r);
       go('agent');
+    } else if (now === 'check') {
+      const { descriptor } = acp!;
+      const r = await checkStep(deps, descriptor, path!, deps.lastCheck(descriptor, path!, version));
+      if (r === undefined) return undefined;
+      if (r === BACK) {
+        chooseInstallation = true;
+        back();
+        continue;
+      }
+      ({ version } = r);
+      if (!label) {
+        const names = [brand.names[0].replace(/^.*[\\/]/, '').replace(/\.\w+$/, ''), descriptor.id].map((n) => n.charAt(0).toUpperCase() + n.slice(1, 20));
+        label = suggested = names.find((n) => ID.test(memberKey(n)) && !nameProblem({ id: memberKey(n), label: n })) ?? names[1];
+      }
+      go('name');
     } else if (now === 'agent') {
       type A = { kind: 'default' } | { kind: 'fixed'; id: string } | { kind: 'split' } | { kind: 'home' };
       const agentStep = new AbortController();
@@ -226,7 +266,7 @@ async function walk(deps: WizardDeps, signal: AbortSignal): Promise<{ member: Ne
       const r = await ui.input({
         step: 4,
         prompt: s.idPrompt(label),
-        value: id || 'opencode',
+        value: id || (acp ? acp.descriptor.id.slice(0, 20) : 'opencode'),
         validate: (v) => nameProblem({ id: memberKey(v), label }),
       });
       if (r === undefined) return undefined;
@@ -248,7 +288,7 @@ async function walk(deps: WizardDeps, signal: AbortSignal): Promise<{ member: Ne
       if (deps.someoneAutoPicked()) saves.reverse();
       const r = await ui.pick<C>({
         step: 5,
-        placeholder: s.summary(label, id, `OpenCode ${version}`, agentText),
+        placeholder: s.summary(label, id, `${acp ? acp.descriptor.label : 'OpenCode'} ${version}`, agentText),
         canBack: true,
         items: [
           ...saves,
@@ -262,15 +302,17 @@ async function walk(deps: WizardDeps, signal: AbortSignal): Promise<{ member: Ne
         back();
         continue;
       }
+      const found = acp && (await resolveBinary(acp.descriptor.command));
       const member: NewMember = {
         id,
-        type: 'opencode',
+        ...(acp ? { type: 'acp', cli: acp.descriptor.id } : { type: 'opencode' }),
         label,
-        path: path!,
-        ...(home && { home }),
+        // By its command where that finds it: a descriptor changed later then starts what it says.
+        ...(!(found && samePath(found, path!)) && { path }),
+        ...(!acp && home && { home }),
         enabled: r !== 'off',
         ...(r !== 'off' && { autoPick: r === 'on' }),
-        ...(Object.keys(cliAgents).length && { cliAgents }),
+        ...(!acp && Object.keys(cliAgents).length && { cliAgents }),
       };
       try {
         const kind = memberProblem({ id, label }, deps.taken);

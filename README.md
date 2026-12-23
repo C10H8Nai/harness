@@ -49,7 +49,7 @@ And you finally stop copy-pasting between three windows.
 
 A VS Code extension: a team chat where Claude Code, Codex, Antigravity (Gemini) and members you add work on your project as one team, and you lead it. Away from the computer, you follow and steer the team from Telegram.
 
-It works **through the official CLIs on your own subscriptions**: the extension runs `claude -p`, `codex app-server`, `agy -p` / `agy acp` and `opencode` as child processes. No tokens are extracted and no API keys are needed.
+It works **through the official CLIs on your own subscriptions**: the extension runs `claude -p`, `codex app-server`, `agy -p` / `agy acp`, `opencode` and the CLIs you add as child processes. No tokens are extracted and no API keys are needed.
 
 This is a fork of [Harness](https://github.com/DimitriyKuschel/harness) by Dimitriy Kuschel, based on its `main` at `2f806b9`. It is developed for daily use on Windows with a Traditional Chinese interface, and versioned on its own from 1.0.0. See [What this fork adds](#what-this-fork-adds) and the [changelog](CHANGELOG.md).
 
@@ -81,7 +81,7 @@ This is a fork of [Harness](https://github.com/DimitriyKuschel/harness) by Dimit
 **Members**
 
 - Give each member an avatar, a name (also an @name), other names and a colour; give yourself a name and a title.
-- Add OpenCode members, including local models, from **Harness: Add a member**. Guides for bridging 15 other CLIs ship with the extension.
+- Add OpenCode members, including local models, from **Harness: Add a member**. Start instructions for 12 CLIs that speak the Agent Client Protocol ship too, Qwen Code and GitHub Copilot CLI among them: Harness checks on your computer what each can be trusted with before it joins. Guides for bridging 15 other CLIs ship with the extension.
 - Choose the members of each tab, and who takes unnamed messages, leads the team or moderates a brainstorm.
 - A member's panel shows its context usage, its models and its quota. `@claude /` and `@codex /` list the CLI's own commands and skills for this folder.
 
@@ -118,7 +118,7 @@ code --install-extension harness.vsix
 
 It keeps the original's extension ID, so it replaces Harness if you had it and keeps its settings and chats.
 
-Install and sign in to any of the `claude`, `codex` and `agy` (Antigravity CLI) CLIs, and OpenCode if you want it: none is required on its own, and the team is made of the agents it finds. Without Claude, Codex and Gemini the panel starts from adding a member, and a team of OpenCode members alone works too; rules assess its tasks instead of a cheap model. The extension looks for them on `PATH` and in `~/.local/bin`; you can set the paths in the `harness.agents.*.path` settings.
+Install and sign in to any of the `claude`, `codex` and `agy` (Antigravity CLI) CLIs, and OpenCode if you want it: none is required on its own, and the team is made of the agents it finds. Without Claude, Codex and Gemini the panel starts from adding a member, and a team of only the members you add works too; rules assess its tasks instead of a cheap model. The extension looks for them on `PATH` and in `~/.local/bin`; you can set the paths in the `harness.agents.*.path` settings.
 
 Development: `npm run watch` and F5 (Extension Development Host). `npm run typecheck` and `npm test` run the checks.
 
@@ -141,6 +141,13 @@ The bot works while VS Code is open: the extension long-polls Telegram, so no pu
 | Read only | `dontAsk` + reading tools; in the shell only commands Claude Code knows to just read | `read-only` sandbox, approval `never` | `agy -p` with deny rules for writes, the shell and MCP | the agent set for `readonly`; reading and searching only, no `.env` files |
 | Edits | `--permission-mode auto` | `workspace-write` + network | `agy -p --dangerously-skip-permissions --sandbox` | the agent set for `auto`; reading, searching and editing in the project and the member's own config folder, except its OpenCode settings |
 | Full access | `bypassPermissions` | `danger-full-access` | `agy acp --dangerously-skip-permissions` | the agent set for `full`; its edit tool can't change its OpenCode settings |
+
+A member on any other CLI speaks the Agent Client Protocol. When you add it, Harness runs the CLI in an empty scratch folder and tries each access level with its own model, up to 7 calls. The member can only be given what passed:
+
+- **Read only** and **Edits**: the CLI must ask Harness before it acts. Read only allows reading and searching; Edits also allows changing files in the project. Terminal commands are refused in both. A CLI not known to have a way to always ask first works with full access only. Among those that ship, only Qwen Code comes with one so far; it then leaves out your own permission rules, hooks and MCP servers.
+- **Full access**: whatever the CLI asks is allowed.
+
+A new version of the CLI has to be checked again. Rules in the CLI's own user settings that allow something without asking may still apply.
 
 **Edits is not a sandbox for every agent.** Checked on Windows in December 2026 by asking each agent to write next to the project: Codex refused (it can also write to the system's temporary folder); Claude and Antigravity wrote there. Claude decides case by case and takes what you asked for into account; Antigravity's `--sandbox` did not stop its file tool or its shell.
 
@@ -186,7 +193,7 @@ src/host/          extension controller, chat storage, webview
   telegram/        the bot: Bot API, chat mirror and commands, chat linking
 src/webview/       React chat UI
 src/test/          unit tests (npm test) and manual smoke scripts against the real CLIs
-docs/cli-bridges/  guides for bridging other CLIs
+docs/cli-bridges/  guides for bridging and connecting other CLIs
 ```
 
 ## License and credits

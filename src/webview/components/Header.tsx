@@ -8,7 +8,7 @@ import { HistoryMenu } from './HistoryMenu';
 import { geminiCard } from '../geminiCard';
 import { EffortSlider } from './EffortSlider';
 import { AvatarFace, LooksDialog } from './Looks';
-import { CliAgentMapping, ModelList, noQuota, useMenuPlacement } from './MemberMenu';
+import { CliAccess, CliAgentMapping, ModelList, noQuota, useMenuPlacement } from './MemberMenu';
 import { SubagentPanel } from './SubagentPanel';
 
 interface Props {
@@ -302,6 +302,12 @@ function AgentMenu({ agent, pinned, effort, levels, context, until, onPin, onEff
       {agent.cliAgents && (
         <>
           <CliAgentMapping agent={agent} />
+          <div className="picker-separator" />
+        </>
+      )}
+      {agent.cliAccess && (
+        <>
+          <CliAccess agent={agent} access={agent.cliAccess} />
           <div className="picker-separator" />
         </>
       )}

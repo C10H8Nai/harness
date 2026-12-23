@@ -8,7 +8,7 @@
 | Verified on | 2026-12-08 (documentation review; not run on a machine) |
 | Confidence | Official docs for detection and headless call; Source code for agents, sandbox, ACP, license (MIT) |
 | Sources | [README](https://github.com/deepseek-ai/deepseek-harness/blob/master/README.md), [cli-help](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/cli-help.md), [agent-preset](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/preset/agent-preset/README.md), [persona](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/preset/persona/README.md), [sandbox](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/sandbox.md), [ACP](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md), [npm](https://www.npmjs.com/package/@deepseek-ai/dsh) |
-| Harness tier | 2 — bridge only for now; Harness is to detect it and list its agents, not dispatch work to it |
+| Harness tier | 2 — can join as a member once the user's check in **Harness: Add a member** has passed; until then, bridge it |
 | ACP | Yes: `dsh acp` (automation-only: no `session/load`, modes, fork; not in the official ACP Registry) |
 
 Read [README.md](README.md) first: it holds the bridging rules every caller must follow.
@@ -63,4 +63,4 @@ Get-Content -Raw -Encoding UTF8 prompt.txt | dsh headless --json -
 - It asks for approval interactively (`--approval-policy ask`).
 - You cannot confirm the run is read-only, or it would cost money the user has not approved.
 
-This CLI speaks ACP. To make it a member instead of bridging it, see README.md, Onboarding.
+This CLI speaks ACP, and Harness ships a descriptor for it: the user can make it a member with **Harness: Add a member**, which checks it first. The descriptor Harness ships for it has no `restricted` entry, so it works with full access only: it has no ACP modes, and runs shell commands in its sandbox without asking.

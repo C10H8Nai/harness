@@ -49,7 +49,7 @@
 
 VS Code 扩展：让 Claude Code、Codex、Antigravity（Gemini）和你添加的成员在同一个对话里分工，一起处理你的项目，由你带队。不在电脑前时，可以在 Telegram 查看进度、下达指令。
 
-它**通过官方 CLI、用你自己的订阅**工作：扩展以子进程运行 `claude -p`、`codex app-server`、`agy -p`／`agy acp` 和 `opencode`。不提取 token，也不需要 API key。
+它**通过官方 CLI、用你自己的订阅**工作：扩展以子进程运行 `claude -p`、`codex app-server`、`agy -p`／`agy acp`、`opencode` 和你添加的 CLI。不提取 token，也不需要 API key。
 
 这是 Dimitriy Kuschel 的 [Harness](https://github.com/DimitriyKuschel/harness) 的 fork，基于它的 `main@2f806b9`，为了在 Windows 上以繁体中文界面日常使用而开发，从 1.0.0 起独立编号。新增内容见[这个 fork 增加了什么](#这个-fork-增加了什么)和 [CHANGELOG](CHANGELOG.md)。
 
@@ -83,7 +83,7 @@ VS Code 扩展：让 Claude Code、Codex、Antigravity（Gemini）和你添加�
 **成员**
 
 - 为每位成员设置头像、名字（也可以用来 @）、别名和代表色，也可以设置自己的名字和称谓。
-- 用 **Harness: Add a member** 添加 OpenCode 成员，本地模型也可以。另附 15 款 CLI 的桥接说明。
+- 用 **Harness: Add a member** 添加 OpenCode 成员，本地模型也可以。也内附 12 款支持 Agent Client Protocol 的 CLI 的启动方式，例如 Qwen Code、GitHub Copilot CLI；加入前由 Harness 在你的电脑上检查它能用哪些权限。另附 15 款 CLI 的桥接说明。
 - 每个标签页可以选择本页成员，以及谁接没有 @ 的消息、谁当组长、谁主持头脑风暴。
 - 成员面板显示上下文用量、模型和额度。`@claude /`、`@codex /` 会列出该 CLI 在这个文件夹可用的命令和 skill。
 
@@ -120,7 +120,7 @@ code --install-extension harness.vsix
 
 它沿用原版的扩展 ID，安装后会替换原版 Harness，设置和对话都会保留。
 
-`claude`、`codex`、`agy`（Antigravity CLI）装哪几个都可以，装了要先登录；OpenCode 需要时再装。没有哪一个是必装的，团队由能找到的成员组成。Claude、Codex、Gemini 都没有时，面板会从添加成员开始，只有 OpenCode 成员也能组队，这时任务由规则评估，不用便宜的模型。扩展会在 `PATH` 和 `~/.local/bin` 查找它们，也可以在 `harness.agents.*.path` 指定路径。
+`claude`、`codex`、`agy`（Antigravity CLI）装哪几个都可以，装了要先登录；OpenCode 需要时再装。没有哪一个是必装的，团队由能找到的成员组成。Claude、Codex、Gemini 都没有时，面板会从添加成员开始，只有你添加的成员也能组队，这时任务由规则评估，不用便宜的模型。扩展会在 `PATH` 和 `~/.local/bin` 查找它们，也可以在 `harness.agents.*.path` 指定路径。
 
 开发：`npm run watch` 后按 F5（Extension Development Host）。`npm run typecheck` 和 `npm test` 运行检查。
 
@@ -143,6 +143,13 @@ bot 只在 VS Code 打开时工作：扩展以 long polling 从 Telegram 获取�
 | Read only | `dontAsk` 加读取工具；shell 只运行 Claude Code 认定为只读的命令 | `read-only` 沙箱，approval `never` | `agy -p` 加上禁止写入、shell 和 MCP 的规则 | `readonly` 对应的 agent；只能读取和搜索，不能读 `.env` |
 | Edits | `--permission-mode auto` | `workspace-write` 加网络 | `agy -p --dangerously-skip-permissions --sandbox` | `auto` 对应的 agent；可以在项目和成员自己的配置文件夹读取、搜索、编辑，但改不了它的 OpenCode 设置 |
 | Full access | `bypassPermissions` | `danger-full-access` | `agy acp --dangerously-skip-permissions` | `full` 对应的 agent；编辑工具改不了它的 OpenCode 设置 |
+
+其他 CLI 的成员使用 Agent Client Protocol。添加时，Harness 会在空的临时文件夹里运行那款 CLI，用它自己的模型逐项试过各种权限，最多调用 7 次。只有通过的权限可以用：
+
+- **Read only** 和 **Edits**：CLI 动手前必须先询问 Harness。Read only 只允许读取和搜索，Edits 另外允许修改项目里的文件，两者都拒绝终端命令。不知道怎样让它一定先询问的 CLI，只能用 Full access。内附的 CLI 里目前只有 Qwen Code 有这项资料，这时它不会应用你自己的权限规则、hook 和 MCP 服务器。
+- **Full access**：CLI 问什么都允许。
+
+CLI 换了版本要重新检查。你写在 CLI 自己的用户设置里、无需询问就放行的规则，可能仍然有效。
 
 **Edits 不是每位成员都有沙箱。** 2026 年 12 月在 Windows 上让每位成员在项目旁边写文件：Codex 拒绝（它还能写系统临时文件夹）；Claude 和 Antigravity 都写了。Claude 会视情况判断，并考虑你交代了什么；Antigravity 的 `--sandbox` 拦不住它的文件工具和 shell。
 
@@ -188,7 +195,7 @@ src/host/          扩展控制器、对话存储、面板
   telegram/        bot：Bot API、对话同步与命令、绑定
 src/webview/       React 对话界面
 src/test/          单元测试（npm test）与针对真实 CLI 的手动冒烟脚本
-docs/cli-bridges/  其他 CLI 的桥接说明
+docs/cli-bridges/  其他 CLI 的桥接与接入说明
 ```
 
 ## 许可与致谢

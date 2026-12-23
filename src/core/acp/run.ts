@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { t } from '../../i18n';
 import { shortPath } from '../agents/claude';
 import { TurnTimers } from '../agents/turnTimers';
@@ -7,7 +8,7 @@ import type { AgentEvent, AskUser, RunOutcome, TaskTimer, Usage } from '../types
 import { AcpConnection, AcpError } from './connection';
 import { AcpForms } from './forms';
 import type { Steer, Steered } from './inbox';
-import type { PermissionPolicy } from './permission';
+import { CHANGING, changedPaths, type PermissionPolicy } from './permission';
 
 /** After a stop, how long the CLI gets to answer the cancelled prompt before its process tree is ended. */
 const CANCEL_GRACE_MS = 5000;
@@ -26,7 +27,8 @@ export interface AcpTurnSpec {
   env?: NodeJS.ProcessEnv;
   /** Resume this session; a new one otherwise. */
   sessionId?: string;
-  prompt: string;
+  /** Without one the session is only opened: `hello` tells what the CLI offers, and no model is called. */
+  prompt?: string;
   /** Config options to set after the session is created or resumed, in order (a model before its thought level). */
   config: (options: ConfigOption[]) => [string, string][];
   policy: PermissionPolicy;
@@ -49,17 +51,50 @@ export interface AcpTurnSpec {
    * call ends one, or some other work in the background.
    */
   timer?: (toolCall: any) => { timer: TaskTimer; description?: string } | 'cancels' | undefined;
+  /**
+   * For a CLI held to its access (P01S32C02 D8): the mode in which it asks before it acts. The session is put into it
+   * before the prompt goes out, and the turn ends when the CLI leaves it or changes something without having asked.
+   */
+  askMode?: string;
+  /** Why the turn can't go on, once the CLI has answered `initialize`. Nothing is opened before it has an answer. */
+  greeted?: (init: any) => Promise<string | undefined>;
+  /** Every permission request, with all that is known of its tool call, and how it was answered. */
+  onAsk?: (toolCall: any, allowed: boolean) => void;
 }
 
 export interface ConfigOption {
   id: string;
+  category?: string;
   currentValue?: string;
   options?: unknown[];
+}
+
+/** The values a select option offers; they may come in groups. */
+export function optionValues(option: ConfigOption | undefined): string[] {
+  return (option?.options ?? []).flatMap((o: any) => (Array.isArray(o?.options) ? o.options : [o])).flatMap((o: any) => (typeof o?.value === 'string' ? [o.value] : []));
+}
+
+/** The option for `kind` ("mode", "model"): the CLI may give it another id and say what it is by its category. */
+export function optionFor(options: ConfigOption[], kind: string): ConfigOption | undefined {
+  return options.find((o) => o.category === kind) ?? options.find((o) => o.id === kind);
+}
+
+/** What a CLI said about itself when a session was opened. */
+export interface AcpHello {
+  version?: string;
+  /** It can go on with an earlier session. */
+  resumes: boolean;
+  models: string[];
 }
 
 export interface AcpOutcome extends RunOutcome {
   /** The session's context window from the last `usage_update`. */
   window?: { used: number; size: number };
+  hello?: AcpHello;
+  /** The CLI wants the user to log in first. */
+  login?: boolean;
+  /** Harness ended the turn: the CLI changed something without asking, or left the mode in which it asks. */
+  broke?: 'unasked' | 'mode';
 }
 
 /**
@@ -82,10 +117,16 @@ export async function runAcpTurn(spec: AcpTurnSpec, onEvent: (e: AgentEvent) => 
     killTimer = setTimeout(() => conn.kill(), CANCEL_GRACE_MS);
   };
   signal.addEventListener('abort', onAbort, { once: true });
+  // The CLI can't be trusted to wind down by itself then: its process tree goes at once.
+  s.end = () => conn.kill();
+  let hello: AcpHello | undefined;
   try {
     const clientCapabilities = spec.askUser ? { elicitation: { form: {} } } : {};
     const init = await conn.request('initialize', { protocolVersion: 1, clientCapabilities, clientInfo: { name: 'harness', version: '1' } });
     spec.log.info(`${spec.cli}: ACP ${init?.protocolVersion}, ${init?.agentInfo?.name ?? '?'} ${init?.agentInfo?.version ?? ''}`.trim());
+    const unfit = await spec.greeted?.(init);
+    if (signal.aborted) return s.outcome(true);
+    if (unfit) return { ok: false, text: '', sessionId: spec.sessionId, error: unfit, sessionLost: false };
     const caps = init?.agentCapabilities ?? {};
     const where = { cwd: spec.cwd, mcpServers: [] };
     let opened: any;
@@ -99,7 +140,10 @@ export async function runAcpTurn(spec: AcpTurnSpec, onEvent: (e: AgentEvent) => 
       }
       s.open(spec.sessionId, false);
     } else {
-      opened = await conn.request('session/new', where);
+      opened = await conn.request('session/new', where).catch((e) => {
+        s.login = e instanceof AcpError && !conn.closed && /auth|log ?in|sign ?in|credential|api.?key/i.test(e.message);
+        throw e;
+      });
       if (!opened?.sessionId) throw new Error(t().cli.noAnswer(spec.cli));
       s.open(String(opened.sessionId), true);
     }
@@ -108,8 +152,13 @@ export async function runAcpTurn(spec: AcpTurnSpec, onEvent: (e: AgentEvent) => 
       options = (await conn.request('session/set_config_option', { sessionId: s.sessionId, configId, value }))?.configOptions ?? options;
     }
     const current = (id: string) => options.find((o) => o.id === id)?.currentValue;
+    hello = { version: init?.agentInfo?.version, resumes: !!(caps.sessionCapabilities?.resume || caps.loadSession), models: optionValues(optionFor(options, 'model')) };
+    // Last before the prompt: nothing set after it can move the CLI out of it.
+    if (spec.askMode) options = await enterMode(conn, s, spec.cli, spec.askMode, opened, options);
     const model = [current('model'), current('thought_level')].filter(Boolean).join('-');
     if (signal.aborted) return s.outcome(true);
+    const { prompt: first } = spec;
+    if (first === undefined) return { ok: true, text: '', sessionId: s.sessionId, hello };
 
     if (spec.askUser && init?.protocolVersion === 1) s.forms = new AcpForms(spec.askUser);
     prompting = true;
@@ -131,13 +180,13 @@ export async function runAcpTurn(spec: AcpTurnSpec, onEvent: (e: AgentEvent) => 
       // Not yet: a prompt sent before the model began is read together with the first one, or not, and nothing tells
       // which. While a form waits for its answer, agy refuses more prompts (1.5.32, seen live).
       s.steerable = (on) => spec.onSteerable?.(on && open && !signal.aborted ? send : undefined);
-      send(spec.prompt);
+      send(first);
       // The session ID first, as before: whoever listens keeps it before anything else of the turn.
       s.begin();
       if (model) onEvent({ kind: 'model', model });
     });
     prompting = false;
-    return s.outcome(signal.aborted);
+    return { ...s.outcome(signal.aborted), hello };
   } catch (e) {
     s.failure ??= e;
     return s.outcome(signal.aborted);
@@ -147,6 +196,26 @@ export async function runAcpTurn(spec: AcpTurnSpec, onEvent: (e: AgentEvent) => 
     await conn.close();
     clearTimeout(killTimer);
   }
+}
+
+/**
+ * Puts the session into the mode in which the CLI asks first. A CLI that reports no modes, doesn't have this one or
+ * won't take it gets no prompt. It answers the setting with its options, or accepts it and reports any other mode as an update.
+ */
+async function enterMode(conn: AcpConnection, s: TurnState, cli: string, mode: string, opened: any, options: ConfigOption[]): Promise<ConfigOption[]> {
+  const { sessionId } = s;
+  const option = optionFor(options, 'mode');
+  s.mode = undefined;
+  if (optionValues(option).includes(mode)) {
+    options = (await conn.request('session/set_config_option', { sessionId, configId: option!.id, value: mode }))?.configOptions ?? options;
+    s.mode = optionFor(options, 'mode')?.currentValue ?? s.mode;
+  } else if (opened?.modes?.availableModes?.some((m: any) => m?.id === mode)) {
+    await conn.request('session/set_mode', { sessionId, modeId: mode });
+    s.mode ??= mode;
+  } else throw new Error(t().cli.noAskMode(cli, mode));
+  if (s.mode !== mode) throw new Error(t().cli.wrongMode(cli, mode, s.mode ?? '?'));
+  s.heldMode = mode;
+  return options;
 }
 
 /**
@@ -224,6 +293,18 @@ class TurnState {
   private toolsSinceText = false;
   private lastMessage?: string;
   private readonly tools = new Map<string, boolean>();
+  /** All the CLI said about each tool call: a permission request may name the call only (P01S32C02 D8). */
+  private readonly calls = new Map<string, any>();
+  /** The calls it asked about. */
+  private readonly asked = new Set<string>();
+  /** The mode the CLI last reported, and the one it must stay in once the prompt is out. */
+  mode?: string;
+  heldMode?: string;
+  /** Ends the CLI now. */
+  end: () => void = () => {};
+  login = false;
+  /** Why Harness ended the turn itself: that is what the reply says, not how the CLI went. */
+  private broke?: { why: string; how: 'unasked' | 'mode' };
   private readonly unknown = new Set<string>();
   private window?: { used: number; size: number };
   private readonly timers: TurnTimers;
@@ -348,8 +429,13 @@ class TurnState {
       }
     }
     if (method !== 'session/request_permission') throw new AcpError(method, -32601, `Method not found: ${method}`);
-    const tc = params?.toolCall ?? {};
-    const d = this.spec.policy(tc, this.spec.cwd);
+    const tc = this.known(params?.toolCall ?? {});
+    const d = this.broke ? { allow: false as const, what: this.broke.why } : this.spec.policy(tc, this.spec.cwd);
+    const call = String(tc.toolCallId ?? '');
+    this.asked.add(call);
+    const same = this.tools.has(call) ? undefined : this.underWay(tc);
+    if (same) this.asked.add(same);
+    this.spec.onAsk?.(tc, d.allow);
     const kinds: { optionId: string; kind?: string }[] = params?.options ?? [];
     // Never "always": every request is judged on its own.
     const pick = d.allow ? kinds.find((o) => o.kind === 'allow_once') : (kinds.find((o) => o.kind === 'reject_once') ?? kinds.find((o) => /reject/.test(o.kind ?? '')));
@@ -382,17 +468,56 @@ class TurnState {
       case 'agent_thought_chunk':
         this.speaks();
         return this.begins();
-      // Not shown, as in print mode: thoughts, the echo of our prompt, commands, modes, config, plans, titles.
+      case 'current_mode_update':
+        return this.inMode(u.currentModeId);
+      case 'config_option_update':
+        return this.inMode(Array.isArray(u.configOptions) ? optionFor(u.configOptions, 'mode')?.currentValue : undefined);
+      // Not shown, as in print mode: thoughts, the echo of our prompt, commands, plans, titles.
       case 'user_message_chunk':
       case 'available_commands_update':
-      case 'current_mode_update':
-      case 'config_option_update':
       case 'plan':
       case 'session_info_update':
         return;
       default:
         return this.skip(String(u.sessionUpdate));
     }
+  }
+
+  /** The CLI is in `mode` now. Out of the one it is held to, it may act without asking. */
+  private inMode(mode: unknown): void {
+    if (typeof mode !== 'string') return;
+    this.mode = mode;
+    if (this.heldMode && mode !== this.heldMode) this.break('mode', t().cli.leftMode(this.spec.cli, mode));
+  }
+
+  private break(how: 'unasked' | 'mode', why: string): void {
+    if (this.broke) return;
+    this.broke = { why, how };
+    this.spec.log.info(`${this.spec.cli}: ended by Harness: ${why}`);
+    this.end();
+  }
+
+  /**
+   * The call under way that a request under an id of its own is about: the one that changes the same files. It never
+   * speaks for a call that begins later.
+   */
+  private underWay(tc: any): string | undefined {
+    const files = (call: any) => changedPaths(call).map((p) => resolve(this.spec.cwd, p));
+    const named = new Set(files(tc));
+    for (const [open, over] of this.tools) {
+      const paths = over || this.asked.has(open) ? [] : files(this.calls.get(open));
+      if (paths.length && paths.every((p) => named.has(p))) return open;
+    }
+    return undefined;
+  }
+
+  /** The call with everything said about it so far; a field left out or empty takes nothing back. */
+  private known(u: any): any {
+    const id = String(u?.toolCallId ?? '');
+    const said = Object.fromEntries(Object.entries(u ?? {}).filter(([, v]) => v !== undefined && v !== null && !(Array.isArray(v) && !v.length)));
+    const all = { ...(id && this.calls.get(id)), ...said };
+    if (id) this.calls.set(id, all);
+    return all;
   }
 
   outcome(aborted: boolean): AcpOutcome {
@@ -404,6 +529,8 @@ class TurnState {
     // Once the session is open, a failure is about this turn (a model, a limit), never a reason to drop the session.
     const base = { text, sessionId: this.sessionId ?? this.spec.sessionId, usage: this.usage(), window: this.window, sessionLost: this.sessionId ? false : undefined };
     if (aborted) return { ...base, ok: false, error: t().cli.stopped };
+    if (this.broke) return { ...base, ok: false, error: this.broke.why, broke: this.broke.how };
+    if (this.login) return { ...base, ok: false, error: t().cli.login(this.spec.cli), login: true };
     if (quota) return { ...base, ok: false, error: quota };
     if (this.failure) return { ...base, ok: false, error: this.failureText() };
     const stop = this.replies.at(-1)?.stopReason;
@@ -456,6 +583,11 @@ class TurnState {
     const id = String(u.toolCallId ?? '');
     if (!id) return;
     this.flush();
+    const call = this.known(u);
+    // Done without a word to Harness: this can't undo it, only keep the CLI from going on (P01S32C02 D8).
+    if (this.heldMode && u.status === 'completed' && !this.tools.get(id) && CHANGING.has(call.kind) && !this.asked.has(id) && !this.spec.policy(call, this.spec.cwd).allow) {
+      this.break('unasked', t().cli.unasked(this.spec.cli, truncate(String(call.title || call.kind), 120)));
+    }
     if (!this.tools.has(id)) {
       this.tools.set(id, false);
       this.toolsSinceText = true;

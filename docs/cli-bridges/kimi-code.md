@@ -8,7 +8,7 @@
 | Verified on | 2026-12-08 (documentation review; not run on a machine) |
 | Confidence | Official docs for everything except the MIT license (Source code) |
 | Sources | [README](https://github.com/MoonshotAI/kimi-code/blob/main/README.md), [kimi command](https://github.com/MoonshotAI/kimi-code/blob/main/docs/en/reference/kimi-command.md), [agents](https://github.com/MoonshotAI/kimi-code/blob/main/docs/en/customization/agents.md), [interaction](https://github.com/MoonshotAI/kimi-code/blob/main/docs/en/guides/interaction.md), [ACP](https://github.com/MoonshotAI/kimi-code/blob/main/docs/en/reference/kimi-acp.md), [npm](https://www.npmjs.com/package/@moonshot-ai/kimi-code) |
-| Harness tier | 2 — bridge only for now; Harness is to detect it and list its agents, not dispatch work to it |
+| Harness tier | 2 — can join as a member once the user's check in **Harness: Add a member** has passed; until then, bridge it |
 | ACP | Yes: `kimi acp` |
 
 Read [README.md](README.md) first: it holds the bridging rules every caller must follow.
@@ -62,4 +62,4 @@ kimi -p (Get-Content -Raw -Encoding UTF8 prompt.txt) --output-format stream-json
 - The task must be read-only but no restricted `--agent-file` or `deny` rule is in place, because `-p` auto-approves.
 - It would use a paid account the user has not approved.
 
-This CLI speaks ACP. To make it a member instead of bridging it, see README.md, Onboarding.
+This CLI speaks ACP, and Harness ships a descriptor for it: the user can make it a member with **Harness: Add a member**, which checks it first. The descriptor Harness ships for it has no `restricted` entry, so it works with full access only: no option leaves out a project's allow rules once its folder is trusted, and on macOS and Linux it edits files of a Git repository without asking.

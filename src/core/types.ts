@@ -392,6 +392,12 @@ export interface AgentStatus {
   error?: string;
 }
 
+/** Why a member can't work with an access. `recheck`: checking its CLI again may change that, and calls its model up to so many times. */
+export interface Barred {
+  why: string;
+  recheck?: number;
+}
+
 export interface AgentAdapter {
   readonly id: AgentId;
   /**
@@ -414,6 +420,13 @@ export interface AgentAdapter {
    * input too, so they go off there as well.
    */
   readonly inputKeepsTimers?: boolean;
+  /**
+   * Why the member can't work with this access now, nothing when it can. Without it, any access will do. Never raised for
+   * it: work it can't do goes to someone else or isn't started (P01S32C02 D9).
+   */
+  barred?(access: Autonomy): Barred | undefined;
+  /** Its CLI can't go on with an earlier session: every run opens one and is shown the chat from the start (P01S32C02 D10). */
+  forgets?(): boolean;
   /** Can ask teammates and answer them during a run. Apart from `userQuestions`: a CLI may only reach the user. */
   readonly memberQuestions?: boolean;
   /** Picks the model and effort together, for a CLI whose models need more than the usual order (`usualModel`). */
@@ -677,6 +690,8 @@ export interface ChatMessage {
    * (P01S14).
    */
   turnEnded?: boolean;
+  /** Members whose CLI may do this work once it has been checked again, which is offered here with what it costs (P01S32C02 D7, D11). */
+  recheck?: { agent: AgentId; calls: number }[];
   /** A CLI command the CEO ran directly, e.g. "/compact": no review, rerun or relay. */
   command?: string;
   /** The CEO stopped this turn only (P01S14C02): its background tasks go on and wake it to report here. */
@@ -787,6 +802,20 @@ export function shownAutonomy(prefs: Pick<Prefs, 'mode' | 'autonomy'>, discussio
   return prefs.mode === 'brainstorm' ? (discussion ?? 'readonly') : prefs.autonomy;
 }
 
+/** What a member's own CLI was seen to do when Harness checked it (P01S32C02 D7), for its card. */
+export interface CliAccessView {
+  /** Why the last check no longer holds: no work until the next one. */
+  stale?: string;
+  access?: Record<Autonomy, { verdict: 'passed' | 'failed' | 'unverified' | 'skipped'; why?: string }>;
+  /** Why no access works although one passed: the CLI couldn't be stopped. */
+  stop?: string;
+  /** It goes on with its session; otherwise every turn is told the chat anew. */
+  resumes?: boolean;
+  /** How many times a check calls the CLI's model at most; none when there is nothing to check. */
+  calls?: number;
+  checking?: boolean;
+}
+
 export interface AgentView {
   id: AgentId;
   label: string;
@@ -811,6 +840,10 @@ export interface AgentView {
   commands?: boolean;
   /** A member the user added: whether it takes work nobody named it for, as things stand now (P01S32C01). */
   autoPick?: boolean;
+  /** Why it can't work with an access, by that access; an access left out is fine (P01S32C02 D9). */
+  barred?: Partial<Record<Autonomy, string>>;
+  /** A member on a CLI descriptor: what its check found. */
+  cliAccess?: CliAccessView;
 }
 
 export interface TelegramView {

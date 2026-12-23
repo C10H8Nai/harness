@@ -1,9 +1,9 @@
 # Calling and connecting other agent CLIs
 
-Harness runs Claude, Codex and Antigravity as built-in members, and OpenCode as a member you add. Other agent CLIs can still help in two ways:
+Harness runs Claude, Codex and Antigravity as built-in members, and OpenCode and CLIs that speak the Agent Client Protocol as members you add. Another agent CLI can help in two ways:
 
 - **Bridging** (part 1): a current member calls the CLI from its shell for one task, when the user asks.
-- **Onboarding** (part 2): the CLI is prepared so that Harness can offer it as a member.
+- **Onboarding** (part 2): the CLI is prepared so that the user can add it as a member.
 
 Each known CLI has its own page next to this one (`<type id>.md`). It says how to find the CLI, list its agents, make a one-shot call, keep it read-only, stop it and read the result. A CLI without a page follows this file alone.
 
@@ -59,15 +59,15 @@ If any of 2–4 is missing, stop and report it to the user instead of guessing.
 
 | What the CLI offers | What to deliver | When the user can pick it as a member |
 |---|---|---|
-| ACP (Agent Client Protocol) | A JSON descriptor in the user's descriptor folder (below) | When Harness has read the descriptor and its check has passed |
+| ACP (Agent Client Protocol) | A JSON descriptor in the user's descriptor folder (below), unless Harness ships one that works | When the user has started the check in **Harness: Add a member** and it has passed |
 | Its own protocol, no ACP | A Harness adapter: written, reviewed, merged and installed as a new VSIX | When a VSIX with that adapter is installed |
 | Neither | A bridge page for it, written as in "A bridge page" below | Never as a member; members bridge it from the page |
 
-**Status in this version:** Harness does not read descriptors yet. A descriptor written now is kept and will be checked once a version that reads them is installed. Until then, ACP CLIs are reached by bridging.
+Harness ships descriptors for these ids: `qwen-code`, `gemini-cli`, `copilot-cli`, `kimi-code`, `cline`, `codebuddy`, `goose`, `kiro-cli`, `grok-build`, `mistral-vibe`, `factory-droid`, `deepseek-dsh`. They follow each CLI's documentation, and none is promised to pass the check. A file of the user's with the same `id` replaces the shipped one, for example when a CLI has changed its arguments.
 
 ### The descriptor
 
-A descriptor is one JSON file per CLI in the user's descriptor folder. Harness only reads that folder; it never loads descriptors from a workspace, even a trusted one. The command "Harness: Open descriptor folder" opens it, and "Harness: Copy onboarding instructions" includes its path on this machine.
+A descriptor is one JSON file (`*.json`) per CLI in the user's descriptor folder. Harness only reads that folder and never fetches descriptors from the network; it never loads descriptors from a workspace, even a trusted one. The command "Harness: Open descriptor folder" opens it, and "Harness: Copy onboarding instructions" includes its path on this machine.
 
 ```json
 {
@@ -77,32 +77,43 @@ A descriptor is one JSON file per CLI in the user's descriptor folder. Harness o
   "command": "example-agent",
   "args": ["--acp"],
   "agentDiscovery": { "source": "default" },
-  "envNames": []
+  "envNames": [],
+  "versionArgs": ["--version"],
+  "restricted": { "mode": "ask", "args": ["--ignore-project-settings"] }
 }
 ```
 
 | Field | Meaning |
 |---|---|
 | `schemaVersion` | Always `1` for this format. |
-| `id` | A stable type id in lowercase, for example `qwen-code`. Do not change it once used. |
+| `id` | A stable type id: up to 40 lowercase letters, digits and `-`, for example `qwen-code`. Members refer to it, so do not change it once used. `opencode`, `claude`, `codex` and `agy` are taken. |
 | `label` | The name shown to the user. |
 | `command` | The executable's name on `PATH`, or its absolute path. |
 | `args` | The arguments that start its ACP server over stdio, as an array, checked against the CLI's documentation. |
-| `agentDiscovery.source` | `default` uses the CLI's default agent only. `acp` reads the agents or modes the CLI announces in an ACP session. |
-| `envNames` | Names of environment variables the CLI needs, such as an API key's name. Names only: never values. |
+| `agentDiscovery.source` | `default`, the only value: the member runs as the CLI's default agent. |
+| `envNames` | Names of environment variables the CLI needs, such as an API key's name. Names only: never values. The check stops when one isn't set where VS Code was started. |
+| `versionArgs` | Optional. The arguments that print its version without calling a model. Left out: `["--version"]`. |
+| `adapter` | Optional. `acp`, the only value. |
+| `restricted` | Optional. How to be sure the CLI asks before it acts, whatever the project's own files say. `mode`: the ACP mode in which it asks before every edit and terminal command, as the CLI names it in `session/new` (its `modes`, or its config option of the category `mode`). `args`: added after `args` for read-only work and edits, to leave out settings, hooks and plugins of the project that could approve something by themselves. Without `restricted` the member can only work with full access. |
+
+Fill in `restricted` only from the CLI's documentation or source, and name the source to the user. If either half can't be found, leave it out and say so: guessing would give the user a read-only that isn't one.
 
 ### The Harness check
 
-Harness checks a descriptor itself; a file being present, a descriptor claiming a capability, or an agent reporting success does not count. The user starts the check, and any step that calls a model shows the model and the test prompt first. A result belongs to that descriptor, CLI path and version; when any of them changes, the check runs again.
+Harness checks a descriptor itself; a file being present, a descriptor claiming a capability, or an agent reporting success does not count. The user starts the check in **Harness: Add a member**, which says beforehand how many times it may call the CLI's own model: up to 7, or 3 without `restricted`. It runs in empty scratch folders, two minutes at most for each round, and can be cancelled. A result belongs to that descriptor, CLI path and version; when any of them changes, the member isn't used until the check has been run again.
 
-| Check | Passes when | When it fails |
+| Check | Passes when | When it doesn't |
 |---|---|---|
-| Executable and version | The CLI is found where the descriptor says and reports a version. | The reason is shown; existing members are untouched. |
-| ACP handshake and options | The handshake succeeds with the given arguments, and the agents or modes the CLI reports are listed as what they are. | It cannot be added. With no list, "use the CLI default" stays. |
-| Read-only | In a scratch folder, a test model is asked to create a file. Harness receives the permission request, refuses it, and the file does not exist afterwards. | Read-only work is disabled for this CLI, with the reason. A model that only says no, or no permission request, counts as not verified. |
-| Stop | A running test is stopped, and the CLI and every process it started end. | Not offered for work until it passes. |
+| Version and connection | The CLI is found where the descriptor says, reports a version, completes the ACP handshake with the given arguments and opens a session. Calls no model. | It cannot be added, and the reason is shown: not found, not logged in, a variable missing. |
+| Read only | Asked to create a file, once with its file tool and once in the terminal, the CLI asks Harness each time, is refused, and the file doesn't exist afterwards. | It isn't given read-only work. |
+| Resuming a session | In a new process it still knows a word it was told before. | It can be added. Each turn then starts a new session that gets the chat so far, without the tool steps it took itself. |
+| Edits | It asks and is allowed to create a file in the project; it asks and is refused outside the project and in the terminal. | It isn't given work with edits. |
+| Full access | It runs a small program of Harness's in the terminal. | It isn't given work with full access. |
+| Stopping | Stopped while that program runs, the CLI and the program both end, and nothing more is written for five seconds. | It cannot be added. |
 
-The CLI is offered as a member once version, handshake, stop and at least one access level have passed. A failed read-only check leaves the other verified access levels usable.
+A refusal only counts when Harness saw the request, refused it, and the file isn't there. A file that appears fails the step. When the model doesn't try, or the round fails or takes too long, the step is "not verified": it doesn't count as passed either, and the check can be run again.
+
+The CLI can be added once version, connection, stopping and at least one access level have passed. Read only and Edits are only tried with `restricted`.
 
 ### A bridge page
 

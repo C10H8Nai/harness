@@ -151,8 +151,11 @@ export async function findCliFiles(d: Detector, locations: Locations): Promise<C
   const add = (path: string, source: FileSource) => {
     if (isAbsolute(path)) files.push({ path, source });
   };
+  // A descriptor may name its program by its full path.
+  for (const name of d.names) add(name, 'known');
+  const names = d.names.filter((name) => !isAbsolute(name));
   const dirs = (paths: string[], source: FileSource) => {
-    for (const dir of paths.filter(isAbsolute)) for (const name of d.names) add(join(dir, name), source);
+    for (const dir of paths.filter(isAbsolute)) for (const name of names) add(join(dir, name), source);
   };
   dirs(locations.pathDirs, 'path');
   dirs(locations.knownDirs ?? [], 'known');
@@ -212,9 +215,10 @@ async function query(file: string, args: string[], signal: AbortSignal, timeout:
   return { ...res, output, error };
 }
 
-export async function probeCli(d: Detector, file: string, signal: AbortSignal, timeout = 10_000): Promise<Probe> {
+/** `args`: how a descriptor says to ask for the version. */
+export async function probeCli(d: Detector, file: string, signal: AbortSignal, timeout = 10_000, args?: string[]): Promise<Probe> {
   const arg = d.id === 'grok-build' && /^grok(?:\.exe|\.cmd)?$/i.test(basename(file)) ? 'version' : '--version';
-  const res = await query(file, [arg], signal, timeout);
+  const res = await query(file, args ?? [arg], signal, timeout);
   if (d.id === 'copilot-cli' && res.code === 127 && /copilot CLI (?:was |is )?not (?:found|installed)/i.test(res.stderr))
     return { error: t().detectors.launcher, launcher: true };
   if (res.error) return { error: res.error };

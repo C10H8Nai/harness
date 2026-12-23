@@ -8,7 +8,7 @@
 | Verified on | 2026-12-08 (documentation review; not run on a machine) |
 | Confidence | Official docs for all behavior and the proprietary license (npm: `UNLICENSED`) |
 | Sources | [npm](https://www.npmjs.com/package/droid), [droid exec overview](https://docs.factory.ai/cli/droid-exec/overview.md), [Custom droids](https://docs.factory.ai/cli/configuration/custom-droids.md), [ACP Registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json) |
-| Harness tier | 2 — bridge only for now; Harness is to detect it and list its agents, not dispatch work to it |
+| Harness tier | 2 — can join as a member once the user's check in **Harness: Add a member** has passed; until then, bridge it |
 | ACP | Yes: `droid exec --output-format acp-daemon` (single-process variant: `--output-format acp`) |
 
 Read [README.md](README.md) first: it holds the bridging rules every caller must follow.
@@ -60,4 +60,4 @@ droid exec -f prompt.txt -o stream-json
 - You would need `--auto high` or `--skip-permissions-unsafe`.
 - It would use a plan or credits the user has not approved.
 
-This CLI speaks ACP. To make it a member instead of bridging it, see README.md, Onboarding.
+This CLI speaks ACP, and Harness ships a descriptor for it: the user can make it a member with **Harness: Add a member**, which checks it first. The descriptor Harness ships for it has no `restricted` entry, so it works with full access only: its documentation doesn't name the ACP setting in which it always asks, and it runs a project's hooks even in an untrusted folder.

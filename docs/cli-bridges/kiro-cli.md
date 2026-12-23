@@ -8,12 +8,12 @@
 | Verified on | 2026-12-08 (documentation review; not run on a machine) |
 | Confidence | Official docs for all behavior and the proprietary license |
 | Sources | [Installation](https://kiro.dev/docs/getting-started/installation.md), [Headless mode](https://kiro.dev/docs/cli/headless.md), [Chat](https://kiro.dev/docs/cli/chat/), [Setup](https://kiro.dev/docs/cli/setup.md), [ACP](https://kiro.dev/docs/cli/acp.md), [V3](https://kiro.dev/docs/cli/v3.md), [ACP Registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json) |
-| Harness tier | 2 — bridge only for now; Harness is to detect it and list its agents, not dispatch work to it |
+| Harness tier | 2 — can join as a member once the user's check in **Harness: Add a member** has passed; until then, bridge it |
 | ACP | Yes: `kiro-cli acp` (JSON-RPC 2.0 over stdio; `--agent-engine v3` selects V3) |
 
 Read [README.md](README.md) first: it holds the bridging rules every caller must follow.
 
-Windows note: the ACP Registry lists only macOS and Linux builds. The PowerShell installer exists, but whether `kiro-cli acp` works on Windows needs a real test (Not verified).
+Windows note: the ACP Registry listed only macOS and Linux builds at first and has Windows ones since (seen 2026-12-23). Whether `kiro-cli acp` works on Windows needs a real test (Not verified).
 
 ## 1. Find it
 - `kiro-cli --version`. It does not call a model.
@@ -62,4 +62,4 @@ Get-Content -Raw -Encoding UTF8 prompt.txt | kiro-cli chat --v3 --no-interactive
 - You are on Windows and `kiro-cli acp` is untested.
 - It would use a subscription or credits the user has not approved.
 
-This CLI speaks ACP. To make it a member instead of bridging it, see README.md, Onboarding.
+This CLI speaks ACP, and Harness ships a descriptor for it: the user can make it a member with **Harness: Add a member**, which checks it first. The descriptor Harness ships for it has no `restricted` entry, so it works with full access only: it has no ACP mode in which it always asks, which that entry needs. From 3.9.0, `--agent-engine=v3 --workspace-trust=untrusted` is documented to make it ask and to leave a project's settings out.
