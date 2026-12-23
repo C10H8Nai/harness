@@ -183,7 +183,7 @@ export interface CliCheck {
   models: string[];
 }
 
-/** The most times the check of this CLI calls its model. */
+/** The most turns the check gives this CLI. In each it calls its model once or more, as it sees fit. */
 export function checkCalls(d: CliDescriptor): number {
   return d.restricted ? 7 : 3;
 }

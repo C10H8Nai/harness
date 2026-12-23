@@ -142,9 +142,9 @@ bot 只在 VS Code 開著時運作：擴充套件以 long polling 向 Telegram �
 | 可編輯 | `--permission-mode auto` | `workspace-write` 加網路 | `agy -p --dangerously-skip-permissions --sandbox` | `auto` 對應的 agent；可以在專案和成員自己的設定資料夾讀取、搜尋、編輯，但改不了它的 OpenCode 設定 |
 | 完全存取 | `bypassPermissions` | `danger-full-access` | `agy acp --dangerously-skip-permissions` | `full` 對應的 agent；編輯工具改不了它的 OpenCode 設定 |
 
-其他 CLI 的成員走 Agent Client Protocol。加入時，Harness 會在空的暫存資料夾執行那款 CLI，用它自己的模型逐項試過各種權限，最多呼叫 7 次。只有通過的權限可以用：
+其他 CLI 的成員走 Agent Client Protocol。加入時，Harness 會在空的暫存資料夾執行那款 CLI，用它自己的模型逐項試過各種權限，最多 7 輪。只有通過的權限可以用：
 
-- **唯讀**與**可編輯**：CLI 動手前必須先問 Harness。唯讀只允許讀取和搜尋，可編輯另外允許修改專案裡的檔案，兩者都拒絕終端指令。不知道怎麼讓它一定先問的 CLI，只能用完全存取。內附的 CLI 裡目前只有 Qwen Code 有這項資料，這時它不會套用你自己的權限規則、hook 與 MCP 伺服器。
+- **唯讀**與**可編輯**：CLI 動手前必須先問 Harness。唯讀只允許讀取和搜尋，可編輯另外允許修改專案裡的檔案，CLI 來問的終端指令兩者都拒絕；`git status` 這類只查看的指令，Qwen Code 不問就會執行。不知道怎麼讓它一定先問的 CLI，只能用完全存取。內附的 CLI 裡目前只有 Qwen Code 有這項資料，這時它不會套用你自己的權限規則、hook 與 MCP 伺服器。
 - **完全存取**：CLI 問什麼都允許。
 
 CLI 換了版本要重新檢查。你寫在 CLI 自己的使用者設定裡、不必詢問就放行的規則，可能仍然有效。

@@ -4,8 +4,8 @@
 |---|---|
 | Type ID | `qwen-code` |
 | Executable | `qwen` (Windows: npm shim `qwen.cmd`) |
-| Verified version | 0.29.6 (latest published version on 2026-12-08; not run locally) |
-| Verified on | 2026-12-08 (documentation review; not run on a machine) |
+| Verified version | 0.31.0 for the ACP server and the Harness check; the rest is from the documentation of 0.29.6 |
+| Verified on | 2026-12-23 (ACP, on Windows, with a scripted model in place of a real one), 2026-12-08 (documentation review) |
 | Confidence | Official docs for detection, headless call, agents, permissions, ACP; Source code for the license (Apache-2.0) |
 | Sources | [Quickstart](https://github.com/QwenLM/qwen-code/blob/main/docs/users/quickstart.md), [Headless mode](https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/headless.md), [Subagents](https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/sub-agents.md), [Approval mode](https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/approval-mode.md), [Zed/ACP](https://github.com/QwenLM/qwen-code/blob/main/docs/users/integration-zed.md), [npm](https://www.npmjs.com/package/@qwen-code/qwen-code) |
 | Harness tier | 2 — can join as a member once the user's check in **Harness: Add a member** has passed; until then, bridge it |
@@ -64,4 +64,4 @@ Get-Content -Raw -Encoding UTF8 prompt.txt | qwen -p "Follow the instructions on
 - It asks for permission interactively.
 - It would spend a paid quota the user has not approved.
 
-This CLI speaks ACP, and Harness ships a descriptor for it: the user can make it a member with **Harness: Add a member**, which checks it first. For read-only work and edits Harness starts it with `--safe-mode --exclude-tools agent` in its `default` mode. That leaves out permission rules (the user's own `deny` rules too), hooks, MCP servers and skills from settings, and subagents, which edit without asking.
+This CLI speaks ACP, and Harness ships a descriptor for it: the user can make it a member with **Harness: Add a member**, which checks it first. For read-only work and edits Harness starts it with `--safe-mode --exclude-tools agent` in its `default` mode. That leaves out permission rules (the user's own `deny` rules too), hooks, MCP servers and skills from settings, and subagents, which edit without asking. Seen with 0.31.0: without these arguments, a project whose settings allow everything makes it write files unasked. It runs commands that only look (`git status`, `git diff`) without asking, asks about every other command, and ends its turn at the first refusal without another word.
