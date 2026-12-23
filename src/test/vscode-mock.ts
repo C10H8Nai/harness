@@ -87,7 +87,8 @@ export const mock = {
   updateFails: undefined as string | undefined,
   /**
    * Answers for the quick inputs, in order: an item's label to pick, or the text to type (typed again while it is
-   * refused); `←` presses Back, `✕` closes it. A function answers from what the input shows.
+   * refused); `←` presses Back, `✕` closes it, `…` leaves it open until it goes away by itself. A function answers
+   * from what the input shows.
    */
   quickInputs: [] as (string | ((shown: QuickShown) => string))[],
   /** What each quick input showed when it was answered. */
@@ -146,6 +147,7 @@ function quickInput(kind: 'pick' | 'input') {
       const next = mock.quickInputs.shift();
       const a = typeof next === 'function' ? next(shown) : next;
       if (a === undefined || a === '✕') return hide.fire();
+      if (a === '…') return;
       if (a === '←') return button.fire(QuickInputButtons.Back);
       if (kind === 'pick') {
         const item = w.items.find((i: any) => i.label === a);
@@ -270,6 +272,9 @@ export const window = {
     mock.infos.push(m);
     return buttons.find((b) => b === mock.infoButton);
   },
+  /** Runs the task at once; nothing cancels it. */
+  withProgress: async (_: unknown, task: (progress: { report(v: unknown): void }, token: { onCancellationRequested(fn: () => void): void }) => Promise<unknown>) =>
+    task({ report: () => {} }, { onCancellationRequested: () => {} }),
   showQuickPick: async (items: { label: string; id?: string }[]) => items.find((i) => i.id === mock.quickPick || i.label === mock.quickPick),
   createQuickPick: () => quickInput('pick'),
   createInputBox: () => quickInput('input'),
@@ -389,3 +394,4 @@ export function fakePanel(viewColumn = 1) {
 export const extensions = { getExtension: (_id: string) => undefined };
 
 export const QuickPickItemKind = { Separator: -1 };
+export const ProgressLocation = { Notification: 15 };

@@ -1239,6 +1239,22 @@ textarea:focus-visible {
   text-align: center;
 }
 
+.recheck {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  margin-bottom: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.notice + .recheck {
+  justify-content: center;
+  margin-top: -6px;
+  text-align: center;
+}
+
 .round-header {
   display: flex;
   align-items: center;
@@ -3220,6 +3236,34 @@ kbd {
 
 .picker-empty.error {
   color: var(--vscode-errorForeground);
+  white-space: normal;
+}
+
+.cli-access .picker-empty {
+  white-space: normal;
+}
+
+.cli-access-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 3px 8px;
+}
+
+.cli-access-row .codicon {
+  color: var(--muted);
+}
+
+.cli-access-row.passed .codicon {
+  color: var(--vscode-testing-iconPassed, var(--vscode-foreground));
+}
+
+.cli-access-row.failed .codicon {
+  color: var(--vscode-errorForeground);
+}
+
+.cli-access-row .picker-option-desc {
+  margin-left: 6px;
   white-space: normal;
 }
 

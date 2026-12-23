@@ -84,17 +84,25 @@ export function pickReviewer(prefs: Prefs, reviewer?: AgentId): Prefs {
 }
 
 /**
- * Why Review can't start in this chat with `reviewer` (automatic when undefined), or undefined when it can: shown
+ * Why Review can't start in this chat with `reviewer` (automatic when undefined) on `author`'s work, or undefined when it can: shown
  * at the button, where the CEO is looking, rather than as a notice at the end of the chat.
  */
-export function reviewBlocked(agents: AgentView[], reviewer?: AgentId): string | undefined {
+export function reviewBlocked(agents: AgentView[], reviewer?: AgentId, author?: AgentId): string | undefined {
   const s = t();
-  if (!reviewer) return agents.filter(usable).length < 2 ? s.notices.reviewNeedsSecond : undefined;
+  const lacks = (a: AgentView) => s.notices.roleWhy.access(s.composer.autonomy.readonly.label, a.barred?.readonly ?? '');
+  if (!reviewer) {
+    const here = agents.filter(usable);
+    if (here.length < 2) return s.notices.reviewNeedsSecond;
+    // The author is never the one: somebody else has to be able to read (P01S32C02 D9).
+    return here.some((a) => a.id !== author && !a.barred?.readonly) ? undefined
+      : s.notices.nobodyAble(s.composer.autonomy.readonly.label, here.filter((a) => a.barred?.readonly).map((a) => `${a.label} (${a.barred!.readonly})`).join(', '));
+  }
   const a = agents.find((x) => x.id === reviewer);
   if (!a) return undefined;
   if (!a.installed) return s.agents.notInstalled;
   if (!a.enabled) return s.agents.disabledInSettings;
   if (a.excluded) return s.agents.notInChat;
+  if (a.barred?.readonly) return lacks(a);
   const spent = spentUntil(a.limits);
   return spent === undefined ? undefined : s.notices.reviewerOutOfQuota(a.label, formatReset(spent));
 }

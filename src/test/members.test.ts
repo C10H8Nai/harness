@@ -11,9 +11,10 @@ import { mentionTaken } from '../core/orchestrator';
 import { panelMemory, readPanelMemory } from '../core/restore';
 import { registerMembers } from '../core/roster';
 import { Router } from '../core/router';
-import { AGENT_IDS, messageText, type AgentAdapter, type AgentId, type AgentView, type Prefs, type ViewState } from '../core/types';
+import { AGENT_IDS, messageText, type AgentAdapter, type AgentId, type AgentView, type ChatMessage, type Prefs, type ViewState } from '../core/types';
 import { ChatSession } from '../host/session';
 import { startHost, until } from './session-host';
+import { notices as noticesOf, send, team as standIns } from './stand-in-team';
 import { fakeWebview, memento, mock } from './vscode-mock';
 
 process.env.CODEX_HOME = mkdtempSync(join(tmpdir(), 'harness-members-'));
@@ -400,6 +401,100 @@ test('members: «Another iteration» hands the ready plan\'s tasks of an agent w
   await session.run({ type: 'continueTeam', id: report.id });
   assert.deepEqual(report.plan?.map((t) => [t.agent, t.status]), [['claude', 'done']]);
   assert.ok(!worked(from).includes('codex'));
+});
+
+test('members: one whose CLI can\'t be held to an access gets only the work it can do, and nobody\'s access is raised (P01S32C02)', async () => {
+  const why = 'it never asks';
+  const barred: Partial<Record<AgentId, Partial<Record<'readonly' | 'auto' | 'full', string>>>> = { gemini: { readonly: why, auto: why } };
+  const asksGemini = (p: string) => (leadPlans(p) ? plan([{ id: 'a1', agent: 'gemini' }, { id: 'a2', agent: 'codex' }]) : /pass it on/.test(p.split('---').at(-1)!) ? 'Your turn, @gemini.' : 'claude: done');
+  const errors: Partial<Record<AgentId, (p: string) => string | undefined>> = {};
+  const t = standIns({ barred, errors, replies: { claude: asksGemini } });
+  const chat = t.chat({ ...PREFS, autonomy: 'auto' });
+  const messages = () => chat.orch.conversation.messages;
+  const last = (match: (m: ChatMessage) => boolean) => messages().filter(match).at(-1)!;
+  const set = (more: Partial<Prefs>) => chat.setPrefs({ ...PREFS, autonomy: 'auto', ...more });
+  const edits = 'can’t work with “Edits”';
+  const from = () => t.runs.length;
+
+  // Named: told why, what it can work with, and where to check it again.
+  await send(chat, '@gemini tidy the imports');
+  assert.deepEqual(t.worked(), []);
+  const told = messages().at(-1)!;
+  assert.ok(messageText(told).startsWith(`Gemini ${edits}`), messageText(told));
+  assert.match(messageText(told), /it never asks.*It can work with: Full access\.$/);
+  assert.deepEqual(told.recheck, [{ agent: 'gemini', calls: 7 }]);
+
+  // The lead gives it a task: someone who can do it with this access gets it.
+  let start = from();
+  set({ mode: 'team' });
+  await send(chat, 'Build the board screen with tests');
+  const planned = last((m) => m.kind === 'plan');
+  assert.ok(planned.plan!.every((x) => x.agent !== 'gemini' && x.status === 'done'), JSON.stringify(planned.plan));
+  assert.ok(!t.worked(start).includes('gemini'));
+
+  // A colleague calls it, a retry falls to it, a review looks for someone.
+  set({ agents: ['claude', 'gemini'] });
+  await send(chat, '@claude check the parser and pass it on');
+  assert.match(noticesOf(chat).at(-1)!, /^Not handing the turn over: Gemini \(can’t work with “Edits”/);
+  const byClaude = last((m) => m.agent === 'claude' && m.status === 'done')!;
+  start = from();
+  await chat.run({ type: 'review', id: byClaude.id });
+  assert.match(noticesOf(chat).at(-1)!, /^Nobody here can work with “Read only”.*Gemini \(it never asks\)/);
+  await chat.run({ type: 'review', id: byClaude.id, reviewer: 'gemini' });
+  assert.match(noticesOf(chat).at(-1)!, /^Gemini can’t work with “Read only”/);
+  assert.deepEqual(t.worked(start), []);
+
+  // Its answer was given with full access; retried with less, a colleague does it and is told why.
+  set({ autonomy: 'full' });
+  await send(chat, '@gemini tidy the tests');
+  const byGemini = last((m) => m.agent === 'gemini' && m.status === 'done')!;
+  set({});
+  start = from();
+  await chat.run({ type: 'rerun', id: byGemini.id, stronger: false });
+  assert.equal(t.worked(start).length, 1);
+  assert.notEqual(t.worked(start)[0], 'gemini');
+  assert.match(messages().at(-1)!.route!.reason, /instead of Gemini, who can’t work with this access/);
+  await chat.run({ type: 'review', id: byGemini.id });
+  assert.notEqual(messages().at(-1)!.agent, 'gemini');
+
+  // The lead's check failed with full access. Retried with less and without that lead, it doesn't go to one who needs full.
+  errors.claude = (p) => (p.includes('team-status') ? 'no answer' : undefined);
+  set({ mode: 'team', autonomy: 'full', agents: ['claude', 'codex', 'gemini'] });
+  await send(chat, 'Build the login screen with tests');
+  const check = last((m) => m.kind === 'report');
+  assert.deepEqual([check.agent, check.status, check.route!.autonomy], ['claude', 'error', 'full']);
+  for (const agents of [['gemini'], ['codex', 'gemini']] as AgentId[][]) {
+    set({ mode: 'team', autonomy: 'readonly', agents });
+    start = from();
+    await chat.run({ type: 'rerun', id: check.id, stronger: false });
+    assert.deepEqual(t.runs.slice(start).map((r) => [r.agent, r.autonomy]), agents.length === 1 ? [] : [['codex', 'readonly']]);
+  }
+  delete errors.claude;
+  set({ agents: ['claude', 'gemini'] });
+
+  // Aside is read-only whatever the chat has.
+  set({ autonomy: 'full' });
+  const release = t.hold('claude');
+  const work = send(chat, '@claude refactor the long module');
+  await until(() => chat.orch.running, 'Claude at work');
+  start = from();
+  await send(chat, '@gemini is it right?', true);
+  assert.ok(!t.worked(start).includes('gemini'));
+  assert.match(noticesOf(chat).at(-1)!, /^Gemini can’t work with “Read only”/);
+  release();
+  await work;
+
+  // Found out while the team works: what it had left goes to the others.
+  delete barred.gemini;
+  set({ mode: 'team', roles: { lead: 'claude' } });
+  start = from();
+  const busy = t.hold('codex');
+  const run = send(chat, 'Build the list screen with tests');
+  await until(() => t.worked(start).includes('gemini') && t.worked(start).includes('codex'), 'both tasks started');
+  barred.gemini = { readonly: why, auto: why, full: why };
+  busy();
+  await run;
+  assert.ok(t.worked(start).filter((a) => a === 'gemini').length === 1, 'not again after that');
 });
 
 // ---------- The extension host: each tab keeps its own pick ----------

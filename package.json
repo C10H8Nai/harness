@@ -328,9 +328,14 @@
               "type": {
                 "type": "string",
                 "enum": [
-                  "opencode"
+                  "opencode",
+                  "acp"
                 ],
                 "description": "%config.extraAgents.type%"
+              },
+              "cli": {
+                "type": "string",
+                "description": "%config.extraAgents.cli%"
               },
               "label": {
                 "type": "string",

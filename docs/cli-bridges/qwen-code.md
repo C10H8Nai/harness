@@ -8,7 +8,7 @@
 | Verified on | 2026-12-08 (documentation review; not run on a machine) |
 | Confidence | Official docs for detection, headless call, agents, permissions, ACP; Source code for the license (Apache-2.0) |
 | Sources | [Quickstart](https://github.com/QwenLM/qwen-code/blob/main/docs/users/quickstart.md), [Headless mode](https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/headless.md), [Subagents](https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/sub-agents.md), [Approval mode](https://github.com/QwenLM/qwen-code/blob/main/docs/users/features/approval-mode.md), [Zed/ACP](https://github.com/QwenLM/qwen-code/blob/main/docs/users/integration-zed.md), [npm](https://www.npmjs.com/package/@qwen-code/qwen-code) |
-| Harness tier | 2 — bridge only for now; Harness is to detect it and list its agents, not dispatch work to it |
+| Harness tier | 2 — can join as a member once the user's check in **Harness: Add a member** has passed; until then, bridge it |
 | ACP | Yes: `qwen --acp` |
 
 Read [README.md](README.md) first: it holds the bridging rules every caller must follow.
@@ -64,4 +64,4 @@ Get-Content -Raw -Encoding UTF8 prompt.txt | qwen -p "Follow the instructions on
 - It asks for permission interactively.
 - It would spend a paid quota the user has not approved.
 
-This CLI speaks ACP. To make it a member instead of bridging it, see README.md, Onboarding.
+This CLI speaks ACP, and Harness ships a descriptor for it: the user can make it a member with **Harness: Add a member**, which checks it first. For read-only work and edits Harness starts it with `--safe-mode --exclude-tools agent` in its `default` mode. That leaves out permission rules (the user's own `deny` rules too), hooks, MCP servers and skills from settings, and subagents, which edit without asking.

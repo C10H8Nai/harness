@@ -8,7 +8,7 @@
 | Verified on | 2026-12-08 (documentation review; not run on a machine) |
 | Confidence | Official docs for CLI behavior; Source code for permission modes and license (Apache-2.0) |
 | Sources | [Installation](https://github.com/aaif-goose/goose/blob/main/documentation/docs/getting-started/installation.md), [CLI commands](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/goose-cli-commands.md), [cli.rs](https://github.com/aaif-goose/goose/blob/main/crates/goose-cli/src/cli.rs), [ACP Registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json) |
-| Harness tier | 2 — bridge only for now; Harness is to detect it and list its agents, not dispatch work to it |
+| Harness tier | 2 — can join as a member once the user's check in **Harness: Add a member** has passed; until then, bridge it |
 | ACP | Yes: `goose acp` (stdio) and `goose serve` (HTTP + WebSocket, default `127.0.0.1:3284`) |
 
 Read [README.md](README.md) first: it holds the bridging rules every caller must follow.
@@ -65,4 +65,4 @@ Note: unattended runs need `GOOSE_DISABLE_KEYRING=1` and API keys passed through
 - The task is read-only but `GOOSE_MODE=chat` cannot be applied.
 - It would cost money the user has not approved.
 
-This CLI speaks ACP. To make it a member instead of bridging it, see README.md, Onboarding.
+This CLI speaks ACP, and Harness ships a descriptor for it: the user can make it a member with **Harness: Add a member**, which checks it first. The descriptor Harness ships for it has no `restricted` entry, so it works with full access only: a project's plugins run their hooks without asking, and no option turns them off.

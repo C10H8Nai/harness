@@ -8,7 +8,7 @@
 | Verified on | 2026-12-08 (documentation review; not run on a machine) |
 | Confidence | Official docs for detection, headless call, agents, permissions, ACP; Source code for the license (Apache-2.0) |
 | Sources | [CLI reference](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/cli-reference.md), [Headless mode](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/headless.md), [Subagents](https://github.com/google-gemini/gemini-cli/blob/main/docs/core/subagents.md), [Plan mode](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/plan-mode.md), [ACP mode](https://github.com/google-gemini/gemini-cli/blob/main/docs/cli/acp-mode.md), [npm](https://www.npmjs.com/package/@google/gemini-cli) |
-| Harness tier | 2 — bridge only for now; Harness is to detect it and list its agents, not dispatch work to it |
+| Harness tier | 2 — can join as a member once the user's check in **Harness: Add a member** has passed; until then, bridge it |
 | ACP | Yes: `gemini --acp` |
 
 Read [README.md](README.md) first: it holds the bridging rules every caller must follow.
@@ -73,4 +73,4 @@ Get-Content -Raw -Encoding UTF8 prompt.txt | gemini -p "Follow the instructions 
 - It asks for permission interactively, or the plan-mode run tries to write.
 - It would use a paid account or quota the user has not approved.
 
-This CLI speaks ACP. To make it a member instead of bridging it, see README.md, Onboarding.
+This CLI speaks ACP, and Harness ships a descriptor for it: the user can make it a member with **Harness: Add a member**, which checks it first. The descriptor Harness ships for it has no `restricted` entry, so it works with full access only: the setting that makes it treat a folder as untrusted, whatever was trusted before, is not documented.

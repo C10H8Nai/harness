@@ -163,6 +163,8 @@ export const en = {
   retryInterrupted: 'The previous attempt was cut off when the window closed or crashed. Finish the task.',
   takeover: (from: string) =>
     `${from} started this task but ran out of its subscription quota. It may have done part of the work: check the current state (git status / git diff, the files involved), then finish the task.`,
+  standIn: (from: string) =>
+    `You take over a task from ${from}, who can't work with the access this chat gives now. ${from} may have done part of the work: check the current state (git status / git diff, the files involved), then finish the task.`,
   taskQuote: (task: string) => `Task:\n"""\n${task}\n"""`,
 
   debate: (question: string, autonomy: Autonomy = 'readonly') =>
@@ -330,6 +332,12 @@ export const en = {
 
   readonlyGemini:
     "\n\n(Read-only mode: writing files, shell commands and MCP tools (fast batch search included) are denied, so explore the project with the file viewing, folder listing and search tools (grep_search, find_by_name). Answer right here, as text in the chat; don't create plans, artifacts or files.)",
+
+  /** For a member on a CLI descriptor: what Harness refuses, so it doesn't spend calls on it (P01S32C02 D8). */
+  accessNote: {
+    readonly: "[Harness] Read-only turn: only looking at files, searching and fetching pages is allowed. Changing files and terminal commands are refused. Answer here, as text.",
+    auto: "[Harness] In this turn you may change files inside the project folder. Terminal commands and files outside it are refused: use your file tools.",
+  },
 
   glitchGemini:
     "Your previous run stopped before you answered (a broken tool call, a cut stream or an empty reply). Carry on with the task from where you left off; don't redo finished steps.",

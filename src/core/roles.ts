@@ -1,7 +1,7 @@
 import { pickReviewer } from './members';
 import { formatReset, t } from '../i18n';
 import { spentUntil } from './quota';
-import { AGENT_IDS, type AgentId, type AgentLimits, type Effort, type Mode, type PreferencePick, type Prefs, type Role } from './types';
+import { AGENT_IDS, type AgentId, type AgentLimits, type Autonomy, type Effort, type Mode, type PreferencePick, type Prefs, type Role } from './types';
 
 /**
  * Roles the CEO may hand-pick per chat (P01S08). Each sits next to its mode in the mode menu. A picked agent keeps
@@ -45,8 +45,27 @@ export function pickedFor(prefs: Pick<Prefs, 'roles'>, role: Role): AgentId | un
 }
 
 /**
+ * What `role` works with (P01S32C02 D9): a lead plans read-only and checks the result with the chat's own access, and the
+ * only member of a chat (`members`) just answers.
+ */
+export function roleAccess(role: Role, autonomy: Autonomy, discussion: Autonomy, members: number): Autonomy[] {
+  if (role === 'moderator') return [discussion];
+  return role === 'lead' && members > 1 ? ['readonly', autonomy] : [autonomy];
+}
+
+/** Why the first of these can't be used, as the end of "X ...". `barred`: the member's own reason for one of them. */
+export function accessBlocked(access: readonly Autonomy[], barred: (access: Autonomy) => string | undefined): string | undefined {
+  for (const a of access) {
+    const why = barred(a);
+    if (why) return t().notices.roleWhy.access(t().composer.autonomy[a].label, why);
+  }
+  return undefined;
+}
+
+/**
  * Why `agent` can't take its hand-picked role now, or undefined when it can. `available`: the chat's usable members;
- * `excluded`: those left out of the chat; `scope`: the recipients a message sent ahead was limited to, if any.
+ * `excluded`: those left out of the chat; `scope`: the recipients a message sent ahead was limited to, if any;
+ * `access`: what `accessBlocked` says.
  */
 export function roleBlocked(
   agent: AgentId,
@@ -54,10 +73,12 @@ export function roleBlocked(
   excluded: readonly AgentId[],
   limits?: AgentLimits,
   scope?: readonly AgentId[],
+  access?: string,
 ): string | undefined {
   const why = t().notices.roleWhy;
   if (excluded.includes(agent)) return why.notMember;
   if (!available.includes(agent)) return why.unavailable;
+  if (access) return access;
   // Spent quota first: a team leaves out members out of quota, and that is the reason worth telling.
   const spent = spentUntil(limits);
   if (spent !== undefined) return why.outOfQuota(formatReset(spent));

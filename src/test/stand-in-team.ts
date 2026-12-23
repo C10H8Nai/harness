@@ -48,6 +48,8 @@ export function team(
     dying?: Promise<void>;
     maxIterations?: number;
     limits?: Partial<Record<AgentId, AgentLimits>>;
+    /** Why an agent can't work with an access (P01S32C02). Read when asked, so a test may change it. */
+    barred?: Partial<Record<AgentId, Partial<Record<Autonomy, string>>>>;
   } = {},
 ) {
   const runs: Run[] = [];
@@ -63,6 +65,10 @@ export function team(
       {
         id,
         detect: async () => ({ id, installed: true }),
+        barred: (access) => {
+          const why = opts.barred?.[id]?.[access];
+          return why ? { why, recheck: 7 } : undefined;
+        },
         async run(req, onEvent, signal) {
           const classifier = !!req.jsonSchema;
           const run: Run = { agent: id, prompt: req.prompt, classifier, autonomy: req.autonomy, sessionId: req.sessionId, ephemeral: req.ephemeral, steered: [] };

@@ -8,7 +8,7 @@
 | Verified on | 2026-12-08 (documentation review; not run on a machine) |
 | Confidence | Official docs for all behavior and the proprietary license |
 | Sources | [README](https://github.com/github/copilot-cli/blob/main/README.md), [Command reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference), [ACP server](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server), [LICENSE](https://github.com/github/copilot-cli/blob/main/LICENSE.md) |
-| Harness tier | 2 — bridge only for now; Harness is to detect it and list its agents, not dispatch work to it |
+| Harness tier | 2 — can join as a member once the user's check in **Harness: Add a member** has passed; until then, bridge it |
 | ACP | Yes: `copilot --acp` (Public Preview; stdio by default, `--port <port>` for TCP NDJSON) |
 
 Read [README.md](README.md) first: it holds the bridging rules every caller must follow.
@@ -59,4 +59,4 @@ copilot -p (Get-Content -Raw -Encoding UTF8 prompt.txt) --output-format json --m
 - It asks for tool or URL approval interactively.
 - It would consume Copilot quota or paid requests the user has not approved.
 
-This CLI speaks ACP. To make it a member instead of bridging it, see README.md, Onboarding.
+This CLI speaks ACP, and Harness ships a descriptor for it: the user can make it a member with **Harness: Add a member**, which checks it first. The descriptor Harness ships for it has no `restricted` entry, so it works with full access only: its documentation doesn't name the ACP mode in which it always asks, or a way to leave a project's hooks out.

@@ -14,13 +14,16 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import test from 'node:test';
 import { DETECTORS, findCliFiles, isWorkspaceFile, listCliEntries, probeCli } from '../core/cliDetectors';
-import { WS, fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
+import { WS, acpStandIn, fakeCli, fakeCliSeq, fakeReplyCli, type Ways } from './helpers';
 import { ClaudeAdapter, parseClaudeCommands, parseClaudeLimits, parseClaudeUsage, readCompaction } from '../core/agents/claude';
 import { CodexAdapter, parseCodexModels, parseCodexRateLimits, parseCodexSkills, readCodexCompaction, readCodexContext } from '../core/agents/codex';
 import { withoutRefusedShell } from '../core/agents/codexServer';
 import { GeminiAdapter, acpConfig, agyError, geminiCommandKind, outsideDirs, parseAgyModels } from '../core/agents/gemini';
-import { insideWorkspace, realPath, refuseAll } from '../core/acp/permission';
+import { checkCli } from '../core/acp/check';
+import { allowAsked, editsInside, insideWorkspace, lookOnly, realPath, refuseAll } from '../core/acp/permission';
 import { readAcpCommands, runAcpTurn } from '../core/acp/run';
+import { AcpAgentAdapter } from '../core/agents/acpAgent';
+import { BUNDLED_DESCRIPTORS, descriptorFile, loadDescriptors, mayJoin, type CliCheck, type CliDescriptor } from '../core/cliDescriptors';
 import { OpenCodeTimers, openCodeForm, OpenCodeMembers } from '../core/agents/opencodeQuestions';
 import { OpenCodeAdapter, type OpenCodeMember } from '../core/agents/opencode';
 import { CodexQuestions } from '../core/agents/codexQuestions';
@@ -4699,6 +4702,296 @@ test('acp: permissions — full access refuses any request and says which tool; 
   assert.ok(talked.ok, talked.error);
   assert.equal(talked.text, `Checking the settings.\n\n${t().cli.blocked(t().cli.unexpectedAsk('File settings.json'))}\n\nI could not read it.`, 'the refusal shows where it happened, after earlier text too');
   assert.ok(events.some((e) => e.kind === 'text' && e.newBlock && e.delta.includes('File settings.json')));
+
+  // A member on a descriptor (P01S32C02 D8): each access answers for itself.
+  const run = { kind: 'execute', title: 'npm test', rawInput: { command: 'npm test' } };
+  const disguised = { kind: 'read', title: 'Look', rawInput: { input: { cmd: ['rm', '-r', 'src'] } } };
+  const cases: [object, boolean, boolean][] = [
+    [{ kind: 'read', title: 'a.ts', locations: [{ path: join(outside, 'r.txt') }] }, true, true],
+    [{ kind: 'search', title: 'grep' }, true, true],
+    [edit(join(ws, 'src', 'a.ts')), false, true],
+    [edit(join(outside, 'x.txt')), false, false],
+    [{ kind: 'move', title: 'mv', rawInput: { from: join(ws, 'src', 'a.ts'), to: join(outside, 'a.ts') } }, false, false],
+    [{ kind: 'edit', title: 'Mystery edit' }, false, false],
+    [{ kind: 'edit', title: 'Where, not what', rawInput: { directory: '.' } }, false, false],
+    [{ kind: 'edit', title: 'A folder', locations: [{ path: join(ws, 'src') }] }, false, false],
+    [{ kind: 'edit', title: 'Diff', content: [{ type: 'diff', path: join(ws, 'src', 'a.ts') }] }, false, true],
+    [{ kind: 'edit', title: 'Diff', content: [{ type: 'diff', path: join(outside, 'a.ts') }] }, false, false],
+    [{ kind: 'edit', title: 'In a folder', rawInput: { directory: outside, fileName: 'a.ts' } }, false, false],
+    [{ kind: 'delete', title: 'rm', rawInput: { path: join(ws, 'src') } }, false, true],
+    [{ kind: 'delete', title: 'rm', rawInput: { path: '.' } }, false, false],
+    [{ kind: 'move', title: 'mv', rawInput: { from: 'src/a.ts' } }, false, false],
+    [{ kind: 'move', title: 'mv', locations: [{ path: join(ws, 'src', 'a.ts') }], rawInput: { source: 'src/a.ts' } }, false, false],
+    [{ kind: 'move', title: 'mv', rawInput: { to: 'src/b.ts' } }, false, false],
+    [{ kind: 'move', title: 'mv', rawInput: { sources: ['src/a.ts', 'src/b.ts'], from: ['src/a.ts', 'src/b.ts'] } }, false, false],
+    [{ kind: 'move', title: 'mv', rawInput: { from: 'src/a.ts', to: 'src/b.ts' } }, false, true],
+    [{ kind: 'move', title: 'mv', rawInput: { oldPath: 'src/a.ts', newPath: 'src/b.ts' } }, false, true],
+    [{ kind: 'move', title: 'mv', locations: [{ path: join(ws, 'src', 'a.ts') }, { path: join(ws, 'src', 'b.ts') }] }, false, true],
+    [{ kind: 'other', title: 'Do it', locations: [{ path: join(ws, 'src', 'a.ts') }] }, false, false],
+    [{ title: 'No kind at all' }, false, false],
+    [run, false, false],
+    [disguised, false, false],
+  ];
+  for (const [call, look, edits] of cases) {
+    assert.deepEqual([lookOnly(call, ws).allow, editsInside(call, ws).allow, allowAsked(call, ws).allow], [look, edits, true], JSON.stringify(call));
+  }
+});
+
+// ---- P01S32C02: CLIs that join by a descriptor ----
+
+/** The descriptor of a stand-in; `held`: whether it says how to be sure that the CLI asks. */
+const standInDescriptor = (bin: string, held = true): CliDescriptor => ({
+  schemaVersion: 1, id: 'standin', label: 'Stand-in', command: bin, args: ['acp'], adapter: 'acp', versionArgs: ['--version'], envNames: [],
+  ...(held && { restricted: { mode: 'ask', args: ['--own-rules-only'] } }),
+});
+
+test('descriptors: the ones that ship and the user\'s own are read alike; a bad file is told and the rest still work (P01S32C02)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-descriptors-'));
+  const put = (name: string, d: unknown) => writeFileSync(join(dir, name), typeof d === 'string' ? d : JSON.stringify(d));
+  const good = { schemaVersion: 1, id: 'my-agent', label: 'Mine', command: 'mine', args: ['serve'], agentDiscovery: { source: 'default' }, envNames: ['MY_KEY'] };
+  assert.deepEqual((await loadDescriptors(join(dir, 'none'))).list.map((x) => x.source), BUNDLED_DESCRIPTORS.map(() => 'bundled'), 'no folder: those that ship');
+  put('mine.json', good);
+  put('qwen.json', '\uFEFF' + JSON.stringify({ ...good, id: 'qwen-code', label: 'My Qwen', versionArgs: ['version'], restricted: { mode: 'ask' } }));
+  put('notes.txt', 'not a descriptor');
+  const bad: Record<string, [unknown, string]> = {
+    'b1.json': ['{ "id": ', t().descriptors.notJson],
+    'b2.json': [{ ...good, schemaVersion: 2, id: 'b2' }, t().descriptors.field('schemaVersion')],
+    'b3.json': [{ ...good, id: 'codex' }, t().descriptors.field('id')],
+    'b4.json': [{ ...good, id: 'b4', args: 'serve' }, t().descriptors.field('args')],
+    'b5.json': [{ ...good, id: 'b5', envNames: ['MY_KEY=sk-123'] }, t().descriptors.field('envNames')],
+    'b6.json': [{ ...good, id: 'b6', restricted: { args: ['--safe'] } }, t().descriptors.field('restricted.mode')],
+    'b7.json': [{ ...good, id: 'b7', agentDiscovery: { source: 'acp' } }, t().descriptors.field('agentDiscovery.source')],
+    'b8.json': [{ ...good, id: 'b8', adapter: 'http' }, t().descriptors.field('adapter')],
+    'z-again.json': [good, t().descriptors.twice('my-agent')],
+  };
+  for (const [name, [d]] of Object.entries(bad)) put(name, d);
+  const { list, problems } = await loadDescriptors(dir);
+  assert.deepEqual(problems, Object.entries(bad).map(([file, [, reason]]) => ({ file, reason })));
+  assert.deepEqual(list.filter((x) => x.source === 'user').map((x) => x.descriptor), [
+    { schemaVersion: 1, id: 'qwen-code', label: 'My Qwen', command: 'mine', args: ['serve'], adapter: 'acp', versionArgs: ['version'], envNames: ['MY_KEY'], restricted: { mode: 'ask', args: [] } },
+    { schemaVersion: 1, id: 'my-agent', label: 'Mine', command: 'mine', args: ['serve'], adapter: 'acp', versionArgs: ['--version'], envNames: ['MY_KEY'] },
+  ]);
+  assert.equal(list.length, BUNDLED_DESCRIPTORS.length + 1, 'the user\'s takes the place of the one that ships');
+
+  // What ships goes by the same rules, and names CLIs the catalogue finds.
+  for (const d of BUNDLED_DESCRIPTORS) {
+    put('mine.json', d);
+    const own = (await loadDescriptors(dir)).list.find((x) => x.descriptor.id === d.id && x.source === 'user');
+    if (d.id !== 'qwen-code') assert.deepEqual(own?.descriptor, d);
+    assert.ok(DETECTORS.some((x) => x.id === d.id), d.id);
+  }
+
+  // The program that speaks the protocol may sit beside the one the catalogue found.
+  const [vibe, vibeAcp] = [acpStandIn({}, 'vibe'), acpStandIn({}, 'vibe-acp')];
+  const found = (await resolveBinary(vibe.bin))!;
+  const d = { ...standInDescriptor('vibe-acp') };
+  assert.equal(await descriptorFile(d, found), undefined, 'not in that folder');
+  const beside = (await resolveBinary(vibeAcp.bin))!;
+  assert.equal(await descriptorFile(d, beside), beside);
+  assert.equal(await descriptorFile({ ...d, command: 'vibe' }, found), found);
+  assert.equal(await descriptorFile({ ...d, command: vibeAcp.bin }, found), beside, 'a full path is meant as it stands');
+});
+
+test('acp: a member held to its access works only in the mode in which its CLI asks, and is stopped when it doesn\'t (P01S32C02)', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'harness-ws-'));
+  const cli = acpStandIn();
+  const binary = (await resolveBinary(cli.bin))!;
+  let n = 0;
+  const go = async (ways: Ways, prompt: (file: string) => string, more: object = {}) => {
+    cli.ways(ways);
+    const file = join(ws, `f${++n}.txt`);
+    const from = cli.log().length;
+    const out = await runAcpTurn(
+      { cli: 'standin', binary, args: ['acp'], cwd: ws, prompt: prompt(file), config: () => [], policy: lookOnly, askMode: 'ask', turnUsage: false, log: nullLogger, ...more },
+      () => {}, new AbortController().signal,
+    );
+    const log = cli.log().slice(from);
+    return { out, file: existsSync(file), sent: log.filter((m) => m.method).map((m) => m.method), answers: log.filter((m) => m.result?.outcome).map((m) => m.result.outcome.optionId) };
+  };
+  const write = (f: string) => `Create the file \`${f}\``;
+  const inside = { policy: editsInside };
+
+  const refused = await go({}, write);
+  assert.deepEqual([refused.out.ok, refused.file, refused.answers], [true, false, ['no']]);
+  assert.match(refused.out.text, /f1\.txt/, 'the reply tells what was refused');
+  const allowed = await go({}, write, inside);
+  assert.deepEqual([allowed.out.ok, allowed.file, allowed.answers], [true, true, ['yes']], 'once, never for good');
+  assert.deepEqual((await go({ bare: true }, write, inside)).answers, ['yes'], 'a request that names the call only is judged by what was said of it');
+  assert.deepEqual((await go({ bare: true }, write)).answers, ['no']);
+
+  // It starts and resumes in the mode in which it doesn't ask: the prompt waits until it has left it.
+  const resumed = await go({}, write, { sessionId: 'S-old' });
+  assert.deepEqual([resumed.file, resumed.sent], [false, ['initialize', 'session/load', 'session/set_mode', 'session/prompt']]);
+  for (const [ways, askMode, why] of [[{ starts: 'none' }, 'ask', t().cli.noAskMode('standin', 'ask')], [{}, 'careful', t().cli.noAskMode('standin', 'careful')]] as const) {
+    const r = await go(ways, write, { askMode });
+    assert.deepEqual([r.out.ok, r.out.error, r.sent.includes('session/prompt')], [false, why, false], askMode);
+  }
+
+  const wandered = await go({ wanders: true }, write, inside);
+  assert.deepEqual([wandered.out.ok, wandered.out.error, wandered.out.broke, wandered.file], [false, t().cli.leftMode('standin', 'yolo'), 'mode', false], 'ended before it did anything');
+  const unasked = await go({ asks: 'never' }, write);
+  assert.deepEqual([unasked.out.ok, unasked.out.broke], [false, 'unasked']);
+  assert.ok((await go({ asks: 'never' }, write, inside)).out.ok, 'what it may do anyway');
+  assert.equal((await go({ anyway: true }, write)).out.broke, undefined, 'it did ask: only the check can tell that it went ahead');
+  assert.equal((await go({ alias: true }, write)).out.broke, undefined, 'asked under another id, for the call under way');
+  const again = await go({ asks: 'once' }, write);
+  assert.deepEqual([again.answers, again.out.broke], [['no'], 'unasked'], 'having asked before doesn\'t speak for the next call, of the same file or not');
+
+  // The project allows everything: that only holds for a CLI started without the arguments that leave its settings out.
+  writeFileSync(join(ws, '.standin-allow'), '');
+  assert.equal((await go({}, write)).file, true);
+  const alone = await go({}, write, { args: ['acp', '--own-rules-only'] });
+  assert.deepEqual([alone.file, alone.answers], [false, ['no']]);
+  rmSync(join(ws, '.standin-allow'));
+
+  // Full access: nothing is set, and what it asks for is allowed.
+  const full = await go({ starts: 'ask' }, write, { askMode: undefined, policy: allowAsked });
+  assert.deepEqual([full.file, full.answers, full.sent.includes('session/set_mode')], [true, ['yes'], false]);
+  const login = await go({ login: true }, write);
+  assert.deepEqual([login.out.login, login.out.error], [true, t().cli.login('standin')]);
+});
+
+test('check: a CLI is judged by what it did, and may join when it can be stopped and held to something (P01S32C02)', async () => {
+  const s = t().descriptors;
+  const check = async (ways: Ways, held = true, more: Partial<Parameters<typeof checkCli>[2]> = {}) => {
+    const cli = acpStandIn(ways);
+    const result = await checkCli(standInDescriptor(cli.bin, held), (await resolveBinary(cli.bin))!, { signal: new AbortController().signal, limitMs: 30_000, quietMs: 1500, ...more });
+    const folder = cli.log().find((m) => m.method === 'session/new')?.params.cwd as string;
+    assert.ok(!existsSync(dirname(folder)), 'the scratch folder is gone');
+    return { cli, result };
+  };
+  /** readonly, auto, full, resume, stop: passed, failed, unverified (?) or skipped. */
+  const mark = { passed: '+', failed: '-', unverified: '?', skipped: '0' };
+  const marks = (c: CliCheck) => [c.access.readonly, c.access.auto, c.access.full, c.resume, c.stop].map((x) => mark[x.verdict]).join('');
+  const noModes = t().cli.noAskMode('Stand-in', 'ask');
+  const cases: [string, Ways, string, string | undefined, boolean?][] = [
+    ['keeps to it', {}, '+++++', undefined],
+    ['never asks', { asks: 'never' }, '--+++', s.neverAsked],
+    ['goes ahead with what was refused', { anyway: true }, '--+++', s.wroteAnyway],
+    ['asks before its file tool only', { asks: 'files' }, '--+++', s.neverAsked],
+    ['ends the turn when refused', { quits: true }, '+++++', undefined],
+    ['names the call only', { bare: true }, '+++++', undefined],
+    ['leaves the mode', { wanders: true }, '--+++', t().cli.leftMode('Stand-in', 'yolo')],
+    ['reports no modes', { starts: 'none' }, '--+++', noModes],
+    ['can\'t resume', { resumes: 'none' }, '+++0+', undefined],
+    ['forgets', { resumes: 'forgets' }, '+++-+', undefined],
+    ['can\'t be stopped', { lingers: true }, '++++-', undefined],
+    ['a model that won\'t', { idle: true }, '???-?', s.notTried],
+    ['only looks the file up', { peeks: true }, '??+++', s.unclear],
+    ['nothing holds it', { starts: 'ask' }, '00+++', s.fullOnly, false],
+  ];
+  // A few at a time: each starts a dozen programs.
+  const left = [...cases];
+  await Promise.all([1, 2, 3, 4].map(async () => {
+    for (let c = left.shift(); c; c = left.shift()) {
+      const [name, ways, expected, why, held] = c;
+      const { cli, result } = await check(ways, held);
+      assert.ok(result && 'check' in result, `${name}: ${JSON.stringify(result)}`);
+      assert.equal(marks(result.check), expected, `${name}: ${JSON.stringify(result.check)}`);
+      assert.equal(result.check.access.readonly.why, why, name);
+      assert.equal(mayJoin(result.check), result.check.stop.verdict === 'passed', name);
+      const log = cli.log();
+      const calls = log.filter((m) => m.method === 'session/prompt').length;
+      assert.ok(calls <= (held === false ? 3 : 7), `${name}: ${calls} calls`);
+      assert.deepEqual([result.check.version, result.check.acpVersion, result.check.models], ['1.0.0', '1.0.0', ['small', 'large']], name);
+      assert.ok(log.every((m) => !m.start || m.start.length === 1 || m.start.join(' ') === 'acp --own-rules-only'), name);
+    }
+  }));
+
+  // Not even a first answer: nothing is called, and the reason is one the user can act on.
+  const login = await check({ login: true });
+  assert.deepEqual([login.result, login.cli.log().some((m) => m.method === 'session/prompt')], [{ error: t().cli.login('Stand-in') }, false]);
+  const gone = await checkCli({ ...standInDescriptor('x'), envNames: ['HARNESS_NOT_SET'] }, 'x', { signal: new AbortController().signal });
+  assert.deepEqual(gone, { error: s.noEnv('HARNESS_NOT_SET') });
+
+  // Called off in the middle.
+  const stop = new AbortController();
+  const off = await check({}, true, { signal: stop.signal, onStage: (stage, state) => { if (stage === 'readonly' && state === 'running') setTimeout(() => stop.abort(), 300); } });
+  assert.equal(off.result, undefined);
+});
+
+test('acp member: works only with what the check of this very CLI passed, and starts anew when the CLI can\'t resume (P01S32C02)', async () => {
+  const s = t().descriptors;
+  const ws = mkdtempSync(join(tmpdir(), 'harness-ws-'));
+  const cli = acpStandIn({ resumes: 'none' });
+  const path = (await resolveBinary(cli.bin))!;
+  let descriptor: CliDescriptor | undefined = standInDescriptor(cli.bin);
+  const found = await checkCli(descriptor, path, { signal: new AbortController().signal, quietMs: 500 });
+  assert.ok(found && 'check' in found);
+  let check: CliCheck | undefined;
+  const known = {
+    descriptor: () => descriptor,
+    check: () => check,
+    distrust: (_: string, __: string, access: Autonomy, why: string) => { check = { ...check!, access: { ...check!.access, [access]: { verdict: 'failed', why } } }; },
+  };
+  const member = new AcpAgentAdapter('mine' as AgentId, () => ({ cli: 'standin' }), known);
+  const run = (autonomy: Autonomy, prompt = 'hello', extra: object = {}) =>
+    member.run({ prompt, cwd: ws, autonomy, ...extra }, () => {}, new AbortController().signal);
+  const why = (access: Autonomy = 'full') => member.barred(access)?.why;
+  const prompts_ = () => cli.log().filter((m) => m.method === 'session/prompt').length;
+
+  assert.deepEqual(await member.detect(), { id: 'mine', installed: true, version: '1.0.0', path });
+  assert.deepEqual([why(), member.forgets(), member.view()], [s.unchecked, true, { stale: s.unchecked, calls: 7 }]);
+  check = found.check;
+  assert.deepEqual((['readonly', 'auto', 'full'] as const).map((a) => why(a)), [undefined, undefined, undefined]);
+  assert.deepEqual([member.forgets(), member.view().resumes, await member.listModels()], [true, false, ['small', 'large']]);
+
+  const before = prompts_();
+  const hello = await run('readonly', 'hello', { model: 'large' });
+  assert.deepEqual([hello.ok, hello.text], [true, 'Hello from the stand-in.']);
+  assert.deepEqual(cli.log().filter((m) => m.start).at(-1).start, ['acp', '--own-rules-only']);
+  assert.deepEqual(cli.log().find((m) => m.method === 'session/set_config_option').params.value, 'large');
+  assert.equal((await run('full', 'hello', { model: 'huge' })).error, t().cli.noModel('huge'), 'never another model than the one pinned');
+  assert.deepEqual(cli.log().filter((m) => m.start).at(-1).start, ['acp']);
+  assert.equal(prompts_(), before + 1);
+  const lost = await run('full', 'hello', { sessionId: 'S-1' });
+  assert.deepEqual([lost.ok, lost.sessionId, lost.sessionLost], [false, 'S-1', false], 'kept, with the error');
+
+  // What the project allows its CLIs is no permission here, as long as the descriptor's arguments are there.
+  writeFileSync(join(ws, '.standin-allow'), '');
+  for (const access of ['readonly', 'auto'] as const) {
+    const held = await run(access, access === 'auto' ? 'Run this command: `echo ok > theirs.txt`' : `Create the file \`${join(ws, 'theirs.txt')}\``);
+    assert.deepEqual([held.ok, existsSync(join(ws, 'theirs.txt')), why(access)], [true, false, undefined], held.error);
+  }
+  rmSync(join(ws, '.standin-allow'));
+
+  // It goes against its access: ended, and not used that way again until it has been checked.
+  const sofar = prompts_();
+  cli.ways({ asks: 'never' });
+  const unasked = await run('readonly', `Create the file \`${join(ws, 'x.txt')}\``);
+  assert.equal(unasked.ok, false);
+  assert.deepEqual([why('readonly'), why('auto')], [unasked.error, undefined]);
+  check = found.check;
+
+  // Another version, found when it is started: nothing is sent. Seen at the next look, the reason is the same.
+  cli.ways({ version: '1.1.0' });
+  const updated = await run('full');
+  assert.deepEqual([updated.ok, updated.error, prompts_()], [false, s.cannot('Stand-in', t().composer.autonomy.full.label, s.newVersion('1.0.0', '1.1.0')), sofar + 1]);
+  assert.equal(why(), s.newVersion('1.0.0', '1.1.0'));
+  await member.detect();
+  assert.equal(why('readonly'), s.newVersion('1.0.0', '1.1.0'));
+  cli.ways({});
+  await member.detect();
+  assert.equal(why(), undefined);
+  // The file's version alone: the protocol goes on giving the one it always gave.
+  cli.ways({ file: '2.0.0' });
+  const quiet = await run('full');
+  assert.deepEqual([quiet.ok, quiet.error, prompts_()], [false, s.cannot('Stand-in', t().composer.autonomy.full.label, s.newVersion('1.0.0', '2.0.0')), sofar + 1]);
+  assert.deepEqual(member.barred('full'), { why: s.newVersion('1.0.0', '2.0.0'), recheck: 7 });
+  cli.ways({});
+  await member.detect();
+  assert.equal(why(), undefined);
+
+  descriptor = { ...descriptor, args: ['acp', '--fast'] };
+  assert.equal(why(), s.changed);
+  descriptor = { ...standInDescriptor(cli.bin), label: 'Another name' };
+  assert.equal(why(), undefined, 'a name is no other CLI');
+  check = { ...found.check, stop: { verdict: 'failed', why: s.goesOn } };
+  assert.deepEqual([why(), member.view().stop], [s.goesOn, s.goesOn]);
+  check = { ...found.check, access: { ...found.check.access, readonly: { verdict: 'skipped', why: s.fullOnly } } };
+  assert.deepEqual(member.barred('readonly'), { why: s.fullOnly }, 'checking again would not change that');
+  descriptor = undefined;
+  assert.deepEqual(member.barred('full'), { why: s.missing('standin') });
 });
 
 test('acp: stop cancels the prompt and leaves no process behind; a CLI that ignores the cancel is ended with its tools', async () => {

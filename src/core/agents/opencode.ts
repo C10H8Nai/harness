@@ -502,7 +502,7 @@ function forms(p: string, cwd: string, rel: boolean): string[] {
   return [...new Set(out)];
 }
 
-function seconds(v: number | undefined, fallback: number): number {
+export function seconds(v: number | undefined, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback;
 }
 

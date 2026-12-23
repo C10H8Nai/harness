@@ -1,24 +1,18 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { usable } from '../../core/members';
-import { pickedFor, pickRole, roleBlocked } from '../../core/roles';
-import { AGENT_LABELS, type AgentId, type AgentView, type Prefs, type Role } from '../../core/types';
+import { pickedFor, pickRole, roleAccess } from '../../core/roles';
+import { AGENT_LABELS, type AgentId, type AgentView, type Autonomy, type Prefs, type Role } from '../../core/types';
 import { t } from '../../i18n';
-import { cx } from '../util';
-
-/** Why the agent picked for a role can't take it now, from what the view knows about the chat's agents. `scope`: the members a draft limits the role to. */
-export function pickBlocked(agents: AgentView[], agent: AgentId, scope?: readonly AgentId[]): string | undefined {
-  const a = agents.find((x) => x.id === agent);
-  const available = agents.filter(usable).map((x) => x.id);
-  const excluded = agents.filter((x) => x.excluded).map((x) => x.id);
-  return roleBlocked(agent, available, excluded, a?.limits, scope);
-}
+import { cx, pickBlocked } from '../util';
 
 /**
  * The agent picked for a mode's role, on the right of that mode in the mode menu (P01S08): "Auto" or one of this
  * chat's members. Picking changes the role only; the mode, the draft and the open menu stay. A pick that can't work
  * now keeps its name with a warning, so the CEO sees which role to pick again.
  */
-export function RolePicker({ role, agents, prefs, onPrefs }: { role: Role; agents: AgentView[]; prefs: Prefs; onPrefs: (p: Prefs, picked: Role) => void }) {
+export function RolePicker({ role, agents, prefs, discussion, onPrefs }: {
+  role: Role; agents: AgentView[]; prefs: Prefs; /** What brainstorms work with. */ discussion: Autonomy; onPrefs: (p: Prefs, picked: Role) => void;
+}) {
   const c = t().composer;
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
@@ -26,7 +20,8 @@ export function RolePicker({ role, agents, prefs, onPrefs }: { role: Role; agent
   const list = useRef<HTMLDivElement>(null);
   const picked = pickedFor(prefs, role);
   const name = picked ? (agents.find((a) => a.id === picked)?.label ?? AGENT_LABELS[picked]) : c.roleAuto;
-  const blocked = picked ? pickBlocked(agents, picked) : undefined;
+  const access = roleAccess(role, prefs.autonomy, discussion, agents.filter(usable).length);
+  const blocked = picked ? pickBlocked(agents, picked, undefined, access) : undefined;
   // The chat's usable members; a pick that can't work stays listed so the check mark still shows it.
   const choices = agents.filter((a) => usable(a) || a.id === picked);
   const title = `${c.roleTitles[role]}: ${name}${blocked ? ` (${blocked})` : ''}`;
@@ -102,7 +97,10 @@ export function RolePicker({ role, agents, prefs, onPrefs }: { role: Role; agent
             >
               <i className={cx('codicon', a.id === picked ? 'codicon-check' : 'codicon-blank')} />
               <i className={cx('role-dot', `agent-${a.id}`)} />
-              <span>{a.label}</span>
+              <span title={pickBlocked(agents, a.id, undefined, access)}>
+                {a.label}
+                {pickBlocked(agents, a.id, undefined, access) && <i className="codicon codicon-warning" />}
+              </span>
             </button>
           ))}
         </div>

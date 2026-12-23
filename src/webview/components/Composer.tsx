@@ -2,7 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, us
 import { agentName, lookOf, mentionLabel, mentionTarget } from '../../core/appearance';
 import { usable } from '../../core/members';
 import { acceptDraft, appendDraft, chatMissingNote, draftOf } from '../../core/restore';
-import { pickedFor, ROLE_OF_MODE } from '../../core/roles';
+import { pickedFor, roleAccess, ROLE_OF_MODE } from '../../core/roles';
 import { AGENT_LABELS, COMMAND_QUERY, commandName, parseNativeCommand, shownAutonomy, type AgentId, type AgentSession, type AgentView, type Autonomy, type ComposerDraft, type Mode, type NativeCommand, type PreferencePick, type Prefs, type Profile, type Role, type SendMode } from '../../core/types';
 import { t } from '../../i18n';
 import { IMAGE_FILE, isMedia } from '../../core/paths';
@@ -10,12 +10,12 @@ import type { ToWebview } from '../../protocol';
 import { usePreview } from '../previews';
 import { acceptsSuggestion, offeredSuggestion } from '../suggestion';
 // Not core/restore's appendDraft: a bridge draft keeps the user's input exactly as typed (P01S11C03).
-import { appendDraft as appendAsTyped, cx, draftRecipients, nextFollow } from '../util';
+import { appendDraft as appendAsTyped, cx, draftRecipients, nextFollow, pickBlocked } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
 import { AvatarFace } from './Looks';
 import { MembersPicker } from './MembersPicker';
 import { Recipient } from './QueueList';
-import { pickBlocked, RolePicker } from './RolePicker';
+import { RolePicker } from './RolePicker';
 
 export interface ComposerHandle {
   takeDraft(): void;
@@ -333,7 +333,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   // The role picked for the current mode can't work now (P01S08): the closed mode button says so.
   const pickAgain = (role: Role, scope?: AgentId[]) => {
     const agent = pickedFor(prefs, role);
-    const why = agent && pickBlocked(agents, agent, scope);
+    const why = agent && pickBlocked(agents, agent, scope, roleAccess(role, prefs.autonomy, discussionAutonomy ?? 'readonly', agents.filter(usable).length));
     return why ? s.notices.rolePickAgain(agents.find((a) => a.id === agent)?.label ?? AGENT_LABELS[agent], why, s.notices.roleNames[role]) : undefined;
   };
   const roleWarning = pickAgain(ROLE_OF_MODE[prefs.mode]);
@@ -343,7 +343,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     ...agents.map((a) => ({
       id: a.id,
       label: a.label,
-      hint: usable(a) ? s.agents.taglines[a.id] : !a.installed ? s.agents.notInstalled : !a.enabled ? s.agents.disabled : s.agents.notInChat,
+      hint: usable(a) ? (a.barred?.[access] ? s.notices.roleWhy.access(c.autonomy[access].label, '') : s.agents.taglines[a.id]) : !a.installed ? s.agents.notInstalled : !a.enabled ? s.agents.disabled : s.agents.notInChat,
       disabled: !usable(a),
       mention: mentionLabel(a.id, mention?.query),
       aliases: lookOf(a.id).aliases,
@@ -370,7 +370,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   const cmd = parseNativeCommand(text);
   const runner = cmd?.mention ? commandMember(cmd.mention) : undefined;
   // Read from the message as it will be sent: what is shown is what happens.
-  const recipients = draftRecipients(body, prefs, agents, follow, running && ahead, runner?.id);
+  const recipients = draftRecipients(body, prefs, agents, follow, running && ahead, runner?.id, discussionAutonomy);
   const starts = recipients?.starts && { ...recipients.starts, mode: recipients.starts.role === 'lead' ? ('team' as const) : ('brainstorm' as const) };
   const startsWarning = starts && pickAgain(starts.role, starts.among);
 
@@ -747,7 +747,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
           options={MODES.map(({ id }) => ({ id, ...(id === 'auto' ? autoMode : c.modes[id]) }))}
           onChange={(mode) => onPrefs({ ...prefs, mode }, 'mode')}
           label={c.mode}
-          aside={(mode) => <RolePicker role={ROLE_OF_MODE[mode]} agents={agents} prefs={prefs} onPrefs={onPrefs} />}
+          aside={(mode) => <RolePicker role={ROLE_OF_MODE[mode]} agents={agents} prefs={prefs} discussion={discussionAutonomy ?? 'readonly'} onPrefs={onPrefs} />}
           warn={roleWarning}
         />
         {prefs.mode !== 'brainstorm' && (

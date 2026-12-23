@@ -2,9 +2,9 @@ import { messageRows as orderedRows, messageStretches } from '../core/messageOrd
 import { usable } from '../core/members';
 import { exhaustedUntil } from '../core/quota';
 import { parseMentions } from '../core/mentions';
-import { pickedFor, roleBlocked } from '../core/roles';
+import { accessBlocked, pickedFor, roleAccess, roleBlocked } from '../core/roles';
 import { manualMembers } from '../core/roster';
-import type { AgentId, AgentLimits, AgentView, ChatMessage, ContextUsage, Followup, LimitWindow, Prefs, QueuedView, Subagent } from '../core/types';
+import type { AgentId, AgentLimits, AgentView, Autonomy, ChatMessage, ContextUsage, Followup, LimitWindow, Prefs, QueuedView, Subagent } from '../core/types';
 import { formatReset, formatTokens, t } from '../i18n';
 
 export { runPieces, type Piece, type RunPiece } from '../core/messageOrder';
@@ -165,6 +165,17 @@ export function pendingRows(followups: Followup[] | undefined, queue: QueuedView
   return rows;
 }
 
+/**
+ * Why the agent picked for a role can't take it now, from what the view knows about the chat's agents. `scope`: the
+ * members a draft limits the role to; `access`: what the role works with.
+ */
+export function pickBlocked(agents: AgentView[], agent: AgentId, scope?: readonly AgentId[], access: readonly Autonomy[] = []): string | undefined {
+  const a = agents.find((x) => x.id === agent);
+  const available = agents.filter(usable).map((x) => x.id);
+  const excluded = agents.filter((x) => x.excluded).map((x) => x.id);
+  return roleBlocked(agent, available, excluded, a?.limits, scope, accessBlocked(access, (x) => a?.barred?.[x]));
+}
+
 /** Whom a draft goes to as it stands (P01S25C02). No groups: the router chooses. */
 export interface DraftRecipients {
   groups: { how: 'to' | 'guide' | 'aside'; agents: AgentId[] }[];
@@ -183,41 +194,60 @@ export interface DraftRecipients {
 /**
  * Mirrors the host (`Orchestrator.send`, `recipients`). `follow`: the member the user named last in this tab; `guiding`:
  * someone is at work and the message is sent ahead; `command`: the member whose own CLI command the draft is, run by them
- * at once with the chat's permissions. Undefined when there is nothing to tell.
+ * at once with the chat's permissions; `discussion`: what brainstorms work with. Undefined when nobody gets it, and the
+ * host says why, or there is nothing to tell.
  */
-export function draftRecipients(text: string, prefs: Prefs, agents: AgentView[], follow?: AgentId, guiding = false, command?: AgentId): DraftRecipients | undefined {
+export function draftRecipients(
+  text: string, prefs: Prefs, agents: AgentView[], follow?: AgentId, guiding = false, command?: AgentId, discussion: Autonomy = 'readonly',
+): DraftRecipients | undefined {
   const members = agents.filter(usable);
   const { agents: named, all } = parseMentions(text);
-  // Everyone called to talk: those out of quota sit out, unless nobody would be left. Sent ahead, it goes to each of them.
-  const healthy = guiding ? [] : members.filter((a) => !exhaustedUntil(a.limits));
-  const everyone = healthy.length ? healthy : members;
-  const called = (command ? members.filter((a) => a.id === command) : all ? everyone : members.filter((a) => named.includes(a.id))).map((a) => a.id);
-  if (!called.length && named.length) return undefined;
+  // Those out of quota sit out, unless nobody would be left. Sent ahead, a message goes to each it calls.
+  const healthy = (list: AgentView[]) => {
+    const ok = guiding ? [] : list.filter((a) => !exhaustedUntil(a.limits));
+    return ok.length ? ok : list;
+  };
+  const asked = command ? members.filter((a) => a.id === command) : all ? members : members.filter((a) => named.includes(a.id));
+  if (!asked.length && named.length) return undefined;
+  // Who can work with the access this will have (P01S32C02 D9): sent ahead, someone at work reads it with that work's and
+  // anyone else answers read-only. In a team, one who can only read may still plan.
+  const talk = prefs.mode === 'brainstorm' || all;
+  const team = prefs.mode === 'team' && !all && asked.length !== 1 && members.length > 1;
+  const access = talk ? discussion : prefs.autonomy;
+  const can = (a: AgentView) => !!command || (guiding ? a.busy || !a.barred?.readonly : !a.barred?.[access] || (team && !a.barred?.readonly));
+  // Quota after access: the only one who can work with it is asked, however little is left.
+  const able = asked.filter(can);
+  const called = (all ? healthy(able) : able).map((a) => a.id);
+  if (!members.some(can) || (asked.length && !called.length && (guiding || !talk || all))) return undefined;
   if (prefs.mode !== 'auto') {
     // What is sent ahead, and a CLI command, go to members one by one whatever the mode; "@all" is a discussion in team mode too.
     const role = guiding || command ? undefined : prefs.mode === 'team' && !all ? 'lead' : 'moderator';
     const agent = role && pickedFor(prefs, role);
-    const here = members.map((a) => a.id);
+    const here = (guiding ? members.filter(can) : members).map((a) => a.id);
     // The one named answers whoever leads; otherwise a lead who can't take it holds the message, even with one member here.
     const lead = role === 'lead' && !called.length ? agent : undefined;
-    const refused = lead && roleBlocked(lead, here, [], agents.find((a) => a.id === lead)?.limits);
+    const refused = lead && pickBlocked(agents, lead, undefined, roleAccess('lead', prefs.autonomy, discussion, here.length));
     if (!called.length && here.length && !refused && !(lead && here.length > 1)) {
       // Everyone here waits to be named and nobody is: nobody gets it, unless the lead has a team.
-      const waiting = manualMembers(here, prefs.agents, agents.filter((a) => a.installed && a.enabled).map((a) => a.id));
-      if (waiting.length === here.length) return undefined;
+      const ready = members.filter(role === 'lead' && here.length > 1 ? (a) => !a.barred?.readonly : can).map((a) => a.id);
+      const waiting = manualMembers(ready, prefs.agents, agents.filter((a) => a.installed && a.enabled).map((a) => a.id));
+      if (waiting.length === ready.length) return undefined;
     }
-    const one = called.length ? called : here;
-    if (role === 'lead' && one.length === 1 && !refused) return { groups: [{ how: 'to', agents: one }], alone: true };
+    const one = asked.length ? asked : members;
+    if (role === 'lead' && one.length === 1 && !refused) return { groups: [{ how: 'to', agents: one.map((a) => a.id) }], alone: true };
+    // Someone has to plan, and someone to carry it out, of those with quota left unless the user named them.
+    const crew = asked.length ? asked : healthy(members);
+    if (role === 'lead' && !refused && !(crew.some((a) => !a.barred?.readonly) && crew.some((a) => !a.barred?.[access]))) return undefined;
     if (role) {
       // One name doesn't narrow a discussion down: the others join as well.
-      const listed = all || called.length > 1;
+      const listed = all || asked.length > 1;
       const among = role === 'lead' ? called : all ? [] : named;
       return { groups: listed && called.length ? [{ how: 'to', agents: called }] : [], starts: { role, ...(agent && { agent }), ...(among.length > 1 && { among }) } };
     }
     follow = undefined;
   }
   const owner = prefs.mode === 'auto' ? pickedFor(prefs, 'owner') : undefined;
-  const talking = !called.length && follow !== owner && members.some((a) => a.id === follow) ? follow : undefined;
+  const talking = !called.length && follow !== owner && members.some((a) => a.id === follow && can(a)) ? follow : undefined;
   const to = called.length ? called : [talking ?? owner].filter((id) => id !== undefined);
   const busy = (id: AgentId) => !!agents.find((a) => a.id === id)?.busy;
   const groups = guiding && !command

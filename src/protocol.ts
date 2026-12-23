@@ -82,6 +82,8 @@ export type ToHost =
   | { type: 'memberAgents'; agent: AgentId }
   /** The CLI agent one permission runs as; none: the CLI's default. */
   | { type: 'setMemberAgent'; agent: AgentId; permission: Autonomy; cliAgent?: string }
+  /** Check a member's CLI again (P01S32C02 D11): it calls the CLI's model a few times. */
+  | { type: 'recheck'; agent: AgentId }
   /** Whether a member the user added takes work nobody named it for. */
   | { type: 'setAutoPick'; agent: AgentId; on: boolean }
   | { type: 'command'; command: 'settings' | 'refresh' | 'limits' | 'log' | 'trust' | 'telegram' | 'addMember' };

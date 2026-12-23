@@ -42,6 +42,11 @@ test('review picker: the buttons say why a review cannot start, before anything 
   assert.equal(reviewBlocked([view('claude'), view('codex', { excluded: true })]), 'A review needs a second available agent.');
   const reset = { fiveHour: { usedPercent: 100, resetsAt: Date.now() / 1000 - 60 }, updatedAt: 0 };
   assert.equal(reviewBlocked([view('codex', { limits: reset })], 'codex'), undefined, 'a window that already reset does not');
+  // A review only reads: someone whose CLI can't be held to that doesn't review, and the author is no one else (P01S32C02).
+  const held = [view('claude'), view('codex', { barred: { readonly: 'it never asks' } })];
+  assert.equal(reviewBlocked(held, 'codex'), 'can’t work with “Read only” (it never asks)');
+  assert.match(reviewBlocked(held, undefined, 'claude')!, /^Nobody here can work with “Read only”.*codex \(it never asks\)/);
+  assert.equal(reviewBlocked(held, undefined, 'codex'), undefined);
 });
 
 /** A chat whose agents are stand-ins: every run is recorded (the classifier's apart) and none starts a CLI. */

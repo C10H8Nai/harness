@@ -39,9 +39,9 @@ export function ReviewButton({ message, choice, busy }: { message: ChatMessage; 
 
   const members = choice.agents.filter(usable);
   const picked = choice.reviewer ? choice.agents.find((x) => x.id === choice.reviewer) : undefined;
-  const autoBlocked = reviewBlocked(choice.agents);
+  const autoBlocked = reviewBlocked(choice.agents, undefined, message.agent);
   // Shown on the buttons themselves: the CEO may be scrolled up to an older answer, far from the chat's end.
-  const why = reviewBlocked(choice.agents, choice.reviewer);
+  const why = reviewBlocked(choice.agents, choice.reviewer, message.agent);
   const choose = (id?: AgentId) => {
     choice.pick(id);
     setOpen(undefined);
@@ -88,6 +88,7 @@ export function ReviewButton({ message, choice, busy }: { message: ChatMessage; 
               <span>
                 <span className="picker-option-label">{x.label}</span>
                 {x.id === message.agent && <span className="picker-option-desc">{r.author}</span>}
+                {x.barred?.readonly && <span className="picker-option-desc">{s.notices.roleWhy.access(s.composer.autonomy.readonly.label, x.barred.readonly)}</span>}
               </span>
             </button>
           ))}

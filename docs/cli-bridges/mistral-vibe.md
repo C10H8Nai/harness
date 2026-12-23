@@ -8,7 +8,7 @@
 | Verified on | 2026-12-08 (documentation review; not run on a machine) |
 | Confidence | Official docs for behavior; Source code for the license (Apache-2.0) |
 | Sources | [README](https://github.com/mistralai/mistral-vibe/blob/main/README.md), [Programmatic mode](https://github.com/mistralai/mistral-vibe/blob/main/docs/programmatic-mode.md), [Configuration](https://github.com/mistralai/mistral-vibe/blob/main/docs/reference/configuration.md), [ACP setup](https://github.com/mistralai/mistral-vibe/blob/main/docs/acp-setup.md), [ACP Registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json) |
-| Harness tier | 2 — bridge only for now; Harness is to detect it and list its agents, not dispatch work to it |
+| Harness tier | 2 — can join as a member once the user's check in **Harness: Add a member** has passed; until then, bridge it |
 | ACP | Yes: `vibe-acp` |
 
 Read [README.md](README.md) first: it holds the bridging rules every caller must follow.
@@ -60,4 +60,4 @@ vibe --prompt-file prompt.txt --output streaming --max-turns 20 --time-limit 600
 - It asks for approval interactively (`--approval-policy ask`).
 - It would cost money the user has not approved.
 
-This CLI speaks ACP. To make it a member instead of bridging it, see README.md, Onboarding.
+This CLI speaks ACP, and Harness ships a descriptor for it: the user can make it a member with **Harness: Add a member**, which checks it first. The descriptor Harness ships for it has no `restricted` entry, so it works with full access only: no option leaves out a project's settings once its folder is trusted.

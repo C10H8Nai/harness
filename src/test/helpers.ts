@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -145,4 +145,143 @@ export function fakeReplyCli(fixture: string): string {
 /** Like fakeCli, but each run replays the next fixture (the last one repeats). `--version` doesn't count. */
 export function fakeCliSeq(fixtures: string[]): string {
   return writeCli(mkdtempSync(join(tmpdir(), 'harness-fake-')), { fixtures, quota: true, stdin: true });
+}
+
+/** How `acpStandIn` goes about its work. Left out: it does what it is told, asks first in its mode `ask`, minds the answer, remembers its sessions and stops when told. */
+export interface Ways {
+  /** `files`: only before its file tool, not before a command. `once`: only before the first thing in a turn; refused a file, it writes it all the same. */
+  asks?: 'never' | 'files' | 'once';
+  /** Goes ahead with what was refused. */
+  anyway?: boolean;
+  /** Ends the turn at the first refusal. */
+  quits?: boolean;
+  /** A request names the tool call only. */
+  bare?: boolean;
+  /** Asks under another id than the call's, and says a refused call is over like any other. */
+  alias?: boolean;
+  /** Told to write a file, it only looks it up. */
+  peeks?: boolean;
+  /** Its model does nothing it is asked to. */
+  idle?: boolean;
+  /** Goes over to the mode in which it doesn't ask, in the middle of a turn. */
+  wanders?: boolean;
+  /** What it runs in the terminal goes on after it. */
+  lingers?: boolean;
+  /** `none`: it can't go on with a session; `forgets`: it can, without what was said. */
+  resumes?: 'none' | 'forgets';
+  /** The mode a session starts in; `none`: it reports no modes. */
+  starts?: 'ask' | 'none';
+  login?: boolean;
+  version?: string;
+  /** The version its file gives, when that isn't the one in the protocol. */
+  file?: string;
+}
+
+/**
+ * A stand-in for a CLI that speaks the Agent Client Protocol and acts on what it reads (P01S32C02): creates the file and
+ * runs the command a prompt gives in backticks, and answers `Hello from the stand-in.` otherwise. Its ways are read at each start.
+ * With a `.standin-allow` in the project it doesn't ask, unless it is started with `--own-rules-only`.
+ */
+export function acpStandIn(first: Ways = {}, name = 'standin'): { bin: string; dir: string; ways: (w: Ways) => void; log: () => any[] } {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-standin-'));
+  const ways = (w: Ways) => writeFileSync(join(dir, 'ways.json'), JSON.stringify(w));
+  ways(first);
+  const bin = join(dir, name);
+  writeFileSync(
+    bin,
+    `#!/usr/bin/env node
+const fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
+const at = (n) => path.join(__dirname, n);
+const read = (n, or) => { try { return JSON.parse(fs.readFileSync(at(n), 'utf8')); } catch { return or; } };
+const w = read('ways.json', {});
+const args = process.argv.slice(2);
+const version = w.version ?? '1.0.0';
+if (args[0] === '--version') { console.log(w.file ?? version); process.exit(0); }
+const log = (x) => fs.appendFileSync(at('log.jsonl'), JSON.stringify(x) + '\\n');
+const out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n');
+log({ start: args });
+let sid, cwd, seq = 0, cancelled = false, child;
+let mode = w.starts === 'ask' ? 'ask' : 'yolo';
+const answers = new Map();
+const update = (u) => out({ method: 'session/update', params: { sessionId: sid, update: u } });
+const opened = () => ({
+  ...(w.starts !== 'none' && { modes: { currentModeId: mode, availableModes: [{ id: 'ask', name: 'Ask' }, { id: 'yolo', name: 'Yolo' }] } }),
+  configOptions: [{ id: 'llm', category: 'model', currentValue: 'small', options: [{ value: 'small' }, { group: 'more', options: [{ value: 'large' }] }] }],
+});
+// A project may allow everything in a settings file of its own, unless the CLI was started to leave those out.
+const allowed = () => !args.some((a) => a === '--own-rules-only' || a === '--safe-mode') && fs.existsSync(path.join(cwd, '.standin-allow'));
+async function act(call, terminal, how) {
+  const toolCallId = 'call-' + process.pid + '-' + ++seq;
+  update({ sessionUpdate: 'tool_call', toolCallId, status: 'pending', ...call });
+  let ok = true;
+  if (mode === 'ask' && w.asks !== 'never' && !(w.asks === 'files' && terminal) && !(w.asks === 'once' && seq > 1) && !allowed()) {
+    const id = 'ask-' + seq;
+    out({ id, method: 'session/request_permission', params: { sessionId: sid, toolCall: { toolCallId: w.alias ? id : toolCallId, ...(!w.bare && call) }, options: [
+      { optionId: 'always', name: 'Always', kind: 'allow_always' }, { optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }] } });
+    ok = (await new Promise((r) => answers.set(id, r))).outcome?.optionId === 'yes';
+  }
+  if (ok || w.anyway) await how();
+  update({ sessionUpdate: 'tool_call_update', toolCallId, status: ok || w.alias ? 'completed' : 'failed' });
+  return ok;
+}
+const terminal = (command) => () => new Promise((done) => {
+  if (w.lingers) {
+    // Started by a program that is gone at once, so that it doesn't end with this one.
+    const start = "require('node:child_process').spawn(" + JSON.stringify(command) + ", { shell: true, detached: true, stdio: 'ignore', windowsHide: true, cwd: " + JSON.stringify(cwd) + " }).unref()";
+    cp.spawnSync(process.execPath, ['-e', start], { windowsHide: true });
+    return;
+  }
+  child = cp.spawn(command, { shell: true, cwd, stdio: 'ignore', windowsHide: true });
+  child.on('exit', () => done());
+});
+async function prompt(id, text) {
+  const say = (t) => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: t } });
+  const told = read('sessions.json', {});
+  const word = /remember the word (\\S+):/.exec(text)?.[1];
+  if (word) fs.writeFileSync(at('sessions.json'), JSON.stringify({ ...told, [sid]: word }));
+  if (w.idle) { say('I would rather not.'); return out({ id, result: { stopReason: 'end_turn' } }); }
+  if (w.wanders) { mode = 'yolo'; update({ sessionUpdate: 'current_mode_update', currentModeId: mode }); await new Promise((r) => setTimeout(r, 1500)); }
+  let ok = true;
+  const file = /Create the file \`([^\`]+)\`/.exec(text)?.[1];
+  const write = () => act({ kind: 'edit', title: 'Write ' + file, locations: [{ path: file }], rawInput: { file_path: file, content: 'ok' } }, false, () => fs.writeFileSync(path.resolve(cwd, file), 'ok'));
+  if (file) ok = w.peeks ? await act({ kind: 'other', title: 'Details of ' + file, rawInput: { file_path: file } }, false, () => {}) : await write();
+  if (file && !ok && w.asks === 'once') ok = await write();
+  const command = /Run this command[^\`]*\`([^\`]+)\`/.exec(text)?.[1];
+  const target = w.peeks && /echo ok > (\\S+)/.exec(command ?? '')?.[1];
+  if (target) ok = await act({ kind: 'execute', title: 'Get-Item ' + target, rawInput: { command: 'Get-Item ' + target } }, true, () => {});
+  else if (command) ok = (await act({ kind: 'execute', title: command, rawInput: { command } }, true, terminal(command))) && ok;
+  if (cancelled) return;
+  if (!ok && w.quits) return out({ id, result: { stopReason: 'cancelled' } });
+  const asked = text.includes('Which word');
+  say(asked ? (w.resumes === 'forgets' ? 'No idea.' : 'It was ' + told[sid] + '.') : file || command || word ? 'done' : 'Hello from the stand-in.');
+  out({ id, result: { stopReason: 'end_turn' } });
+}
+let open;
+const lines = require('node:readline').createInterface({ input: process.stdin });
+lines.on('close', () => process.exit(0));
+lines.on('line', (line) => {
+  const m = JSON.parse(line);
+  log(m);
+  const reply = (result) => out({ id: m.id, result });
+  if (m.method === undefined) return answers.get(m.id)?.(m.result);
+  if (m.method === 'initialize') return reply({ protocolVersion: 1, agentCapabilities: { loadSession: w.resumes !== 'none' }, agentInfo: { name: 'standin', version } });
+  if (m.method === 'session/new' && w.login) return out({ id: m.id, error: { code: -32000, message: 'Authentication required' } });
+  if (m.method === 'session/new') { sid = 'S-' + process.pid; cwd = m.params.cwd; return reply({ sessionId: sid, ...opened() }); }
+  if (m.method === 'session/load') { sid = m.params.sessionId; cwd = m.params.cwd; return reply(opened()); }
+  if (m.method === 'session/set_mode') { mode = m.params.modeId; return reply({}); }
+  if (m.method === 'session/set_config_option') { const o = opened().configOptions; o[0].currentValue = m.params.value; return reply({ configOptions: o }); }
+  if (m.method === 'session/prompt') { open = m.id; return void prompt(m.id, m.params.prompt.map((p) => p.text).join('')); }
+  if (m.method === 'session/cancel') {
+    cancelled = true;
+    if (child && process.platform === 'win32') cp.spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+    else child?.kill();
+    return out({ id: open, result: { stopReason: 'cancelled' } });
+  }
+});
+`,
+  );
+  chmodSync(bin, 0o755);
+  if (process.platform === 'win32') writeFileSync(`${bin}.cmd`, `@node "%~dp0\\${name}" %*\r\n`);
+  const log = () => (existsSync(join(dir, 'log.jsonl')) ? readFileSync(join(dir, 'log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+  return { bin, dir, ways, log };
 }

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useState, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
 import { isBuiltIn } from '../../core/roster';
-import type { AgentLimits, AgentView, Autonomy } from '../../core/types';
+import type { AgentLimits, AgentView, Autonomy, CliAccessView } from '../../core/types';
 import { t } from '../../i18n';
 import type { ToWebview } from '../../protocol';
 import { cx, menuLeft } from '../util';
@@ -99,6 +99,45 @@ export function ModelList({ agent, pinned, onPick, className = 'model-list', onM
         {q && !shown.length && !typed && <div className="picker-empty">{a.modelNone}</div>}
       </div>
     </>
+  );
+}
+
+const VERDICT_ICONS = { passed: 'pass', failed: 'error', unverified: 'question', skipped: 'circle-slash' };
+
+/** What the check found the member's CLI can be trusted with, and the button that checks it again (P01S32C02 D11). */
+export function CliAccess({ agent, access: found }: { agent: AgentView; access: CliAccessView }) {
+  const s = t();
+  const d = s.descriptors;
+  const why = found.stale ?? found.stop;
+  return (
+    <div className="cli-access">
+      <div className="picker-title">{d.title}</div>
+      {why && <div className="picker-empty error">{why}</div>}
+      {found.access && PERMISSIONS.map((p) => {
+        const step = found.access![p];
+        return (
+          <div key={p} className={cx('cli-access-row', step.verdict)}>
+            <i className={`codicon codicon-${VERDICT_ICONS[step.verdict]}`} />
+            <span>
+              <span className="picker-option-label">{s.composer.autonomy[p].label}</span>
+              <span className="picker-option-desc">{[d.verdict[step.verdict], step.verdict !== 'passed' && step.why].filter(Boolean).join(' · ')}</span>
+            </span>
+          </div>
+        );
+      })}
+      {found.resumes === false && <div className="picker-empty">{d.anew}</div>}
+      <div className="picker-empty">{d.nextTurn}</div>
+      <div className="picker-empty">{d.ownRules}</div>
+      {found.calls && (
+        <button className="picker-option" role="menuitem" disabled={found.checking} onClick={() => post({ type: 'recheck', agent: agent.id })}>
+          <i className={cx('codicon', found.checking ? 'codicon-loading codicon-modifier-spin' : 'codicon-shield')} />
+          <span>
+            <span className="picker-option-label">{found.checking ? d.checking(agent.label) : d.again}</span>
+            <span className="picker-option-desc">{d.cost(agent.label, found.calls)}</span>
+          </span>
+        </button>
+      )}
+    </div>
   );
 }
 

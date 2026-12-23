@@ -8,7 +8,7 @@
 | Verified on | 2026-12-08 (documentation review; not run on a machine) |
 | Confidence | Official docs for all behavior and the proprietary license |
 | Sources | [Terminal UI](https://docs.grok.com/build/getting-started/terminal-ui.md), [CLI reference](https://docs.grok.com/build/cli/reference.md), [Headless and scripting](https://docs.grok.com/build/cli/headless-scripting.md), [Permissions](https://docs.grok.com/build/features/permissions.md), [Grok Build docs](https://docs.grok.com/build), [ACP Registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json) |
-| Harness tier | 2 — bridge only for now; Harness is to detect it and list its agents, not dispatch work to it |
+| Harness tier | 2 — can join as a member once the user's check in **Harness: Add a member** has passed; until then, bridge it |
 | ACP | Yes: `grok agent stdio` (older: `cursor-agent acp`) |
 
 Read [README.md](README.md) first: it holds the bridging rules every caller must follow.
@@ -42,7 +42,7 @@ grok -p (Get-Content -Raw -Encoding UTF8 prompt.txt) --output-format streaming-j
 - Time limit: 10 minutes; the caller kills the process if exceeded.
 
 ## 4. Permissions and where data goes
-- Read-only: `--tools <list>` / `--disallowed-tools <list>`, or `--allow` / `--deny` rules (`deny` always wins), plus `--sandbox <profile>` for file and network isolation. A project `.grok/config.toml` cannot raise the `permission_mode` set in `~/.grok/config.toml`.
+- Read-only: `--tools <list>` / `--disallowed-tools <list>`, or `--allow` / `--deny` rules (`deny` always wins), plus `--sandbox <profile>` for file and network isolation. A project `.grok/config.toml` cannot raise the `permission_mode` set in `~/.grok/config.toml`, but it can add `allow` rules.
 - Editable: `auto` classifier or `ask` mode with `--allow` / `--deny`; headless `dontAsk` mode.
 - Full access: `--always-approve` (aliases `--yolo`, `--dangerously-skip-permissions`; still obeys `deny` and `PreToolUse` hooks).
 - Needs a SpaceXSI account or `XAI_API_KEY` (proprietary). Billing: Not verified.
@@ -61,4 +61,4 @@ grok -p (Get-Content -Raw -Encoding UTF8 prompt.txt) --output-format streaming-j
 - It asks for permission interactively.
 - It would use a paid account the user has not approved.
 
-This CLI speaks ACP. To make it a member instead of bridging it, see README.md, Onboarding.
+This CLI speaks ACP, and Harness ships a descriptor for it: the user can make it a member with **Harness: Add a member**, which checks it first. The descriptor Harness ships for it has no `restricted` entry, so it works with full access only: a project's `.grok/config.toml` can add `allow` rules, and no option leaves them out.

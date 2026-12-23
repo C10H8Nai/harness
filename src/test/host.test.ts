@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
-import { fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
+import { acpStandIn, fakeCli, fakeCliSeq, fakeReplyCli } from './helpers';
 import { setLooks } from '../core/appearance';
 import { ViewChannel } from '../host/viewChannel';
 import { ViewReceiver } from '../viewSync';
@@ -16,6 +16,7 @@ import { newConversation } from '../core/orchestrator';
 import { ConversationStore } from '../host/store';
 import { BRIDGE_BRANDS } from '../host/cliBridges';
 import * as vscode from './vscode-mock';
+import { t as i18n } from '../i18n';
 
 // Hermetic: no quota from this machine's own Codex sessions.
 process.env.CODEX_HOME = mkdtempSync(join(tmpdir(), 'harness-codex-'));
@@ -1279,8 +1280,8 @@ test('CLI bridges: guides ship with the extension; drafts wait for the user; onb
     assert.match(kimi, /## Part 2 — Onboarding/);
     assert.doesNotMatch(kimi, /## Part 1/);
     assert.match(kimi, /^# Kimi Code CLI$/m);
-    for (const field of ['schemaVersion', 'id', 'label', 'command', 'args', 'agentDiscovery', 'envNames']) assert.ok(kimi.includes(`"${field}"`), field);
-    for (const check of ['Executable and version', 'ACP handshake and options', 'Read-only', 'Stop']) assert.ok(kimi.includes(`| ${check} |`), check);
+    for (const field of ['schemaVersion', 'id', 'label', 'command', 'args', 'agentDiscovery', 'envNames', 'versionArgs', 'restricted']) assert.ok(kimi.includes(`"${field}"`), field);
+    for (const check of ['Version and connection', 'Read only', 'Resuming a session', 'Edits', 'Full access', 'Stopping']) assert.ok(kimi.includes(`| ${check} |`), check);
     m.quickPick = '';
     await m.commands.get('harness.copyOnboarding')!();
     assert.match(m.clipboard, /## Part 2 — Onboarding/);
@@ -1308,7 +1309,7 @@ test('CLI detectors: tier-three onboarding comes from the installed guide and ti
   const oldPath = process.env.PATH;
   const log = join(bin, 'calls');
   writeFileSync(log, '');
-  for (const name of ['aider', 'qwen']) {
+  for (const name of ['aider', 'qwen', 'vibe']) {
     const file = join(bin, name);
     writeFileSync(
       file,
@@ -1329,8 +1330,8 @@ test('CLI detectors: tier-three onboarding comes from the installed guide and ti
     rmSync(bin, { recursive: true, force: true });
   });
   const m = vscode.mock;
-  mkdirSync(join(m.workspaceDir, '.qwen', 'agents'), { recursive: true });
-  writeFileSync(join(m.workspaceDir, '.qwen', 'agents', 'worker.md'), '---\nname: Local Worker\ndescription: reads files\n---\nprivate prompt');
+  mkdirSync(join(m.workspaceDir, '.vibe', 'agents'), { recursive: true });
+  writeFileSync(join(m.workspaceDir, '.vibe', 'agents', 'worker.toml'), 'name = "Local Worker"\ndescription = "reads files"\n');
   webview.send({ type: 'ready' });
   m.quickInputs = ['Aider', 'Copy onboarding instructions'];
   await m.commands.get('harness.addMember')!();
@@ -1339,7 +1340,7 @@ test('CLI detectors: tier-three onboarding comes from the installed guide and ti
   const trusted = m.trusted;
   try {
     m.trusted = false;
-    m.quickInputs = ['Qwen Code', shown => {
+    m.quickInputs = ['Mistral Vibe', shown => {
       assert.ok(!shown.items?.includes('Local Worker'), 'restricted mode ignores project definitions');
       return '✕';
     }];
@@ -1348,11 +1349,23 @@ test('CLI detectors: tier-three onboarding comes from the installed guide and ti
   } finally {
     m.trusted = trusted;
   }
+  // Vibe's protocol server is a program of its own, not here: it can't join, and says so.
+  m.quickInputs = [
+    'Mistral Vibe',
+    (shown) => {
+      assert.ok(shown.items?.includes('Local Worker'), JSON.stringify(shown));
+      assert.ok(!shown.items?.some((item) => /save/i.test(item)));
+      assert.match(shown.placeholder!, /vibe-acp isn’t in the same folder/);
+      return '✕';
+    },
+  ];
+  await m.commands.get('harness.addMember')!();
+  assert.deepEqual(m.quickInputs, []);
+  // One with a descriptor is checked first: until it has been, there is nothing to save.
   m.quickInputs = [
     'Qwen Code',
     (shown) => {
-      assert.ok(shown.items?.includes('Local Worker'));
-      assert.ok(!shown.items?.some((item) => /save/i.test(item)));
+      assert.deepEqual(shown.items, ['Start the check', 'Open the bridge guide', 'Ask a member to call this CLI', 'Copy onboarding instructions']);
       return 'Open the bridge guide';
     },
   ];
@@ -1366,6 +1379,101 @@ test('CLI detectors: tier-three onboarding comes from the installed guide and ti
       .split('\n')
       .every((args) => args === '["--version"]'),
   );
+});
+
+test('add member: a CLI with a descriptor joins after its check, works with what passed, and is checked again when it changes (P01S32C02)', async () => {
+  const s = i18n().descriptors;
+  const cli = acpStandIn({ asks: 'never', resumes: 'none' });
+  const { root, webview, last, dispose, context } = startHost({ 'harness.language': 'en', 'harness.extraAgents': [], 'harness.agents.claude.enabled': false, 'harness.agents.codex.enabled': false, 'harness.agents.gemini.enabled': false });
+  const m = vscode.mock;
+  const dir = join(root, 'global', 'cli-descriptors');
+  mkdirSync(dir, { recursive: true });
+  const mine = { schemaVersion: 1, id: 'my-cli', label: 'My CLI', command: cli.bin, args: ['acp'], envNames: [], restricted: { mode: 'ask', args: ['--own-rules-only'] } };
+  const write = (d: object) => writeFileSync(join(dir, 'mine.json'), JSON.stringify(d));
+  write(mine);
+  writeFileSync(join(dir, 'broken.json'), '{');
+  // Never loaded from the project, trusted or not.
+  mkdirSync(join(m.workspaceDir, 'cli-descriptors'));
+  writeFileSync(join(m.workspaceDir, 'cli-descriptors', 'theirs.json'), JSON.stringify({ ...mine, id: 'theirs', label: 'Theirs' }));
+  const members = () => m.settings['harness.extraAgents'] as any[];
+  const wizard = async (answers: typeof m.quickInputs) => {
+    m.quickShown = [];
+    m.quickInputs = [...answers];
+    await webview.send({ type: 'command', command: 'addMember' });
+    assert.deepEqual([m.quickInputs, m.warnings], [[], []], JSON.stringify(m.quickShown));
+    return m.quickShown;
+  };
+  const card = () => last()!.agents.find((a) => a.id === 'mine');
+  const talk = async (text: string) => {
+    const before = last()!.conversation.messages.length;
+    webview.send({ type: 'send', text, prefs: last()!.prefs });
+    await until(() => last()!.conversation.messages.length > before && !last()!.running, text, 30_000);
+    return last()!.conversation.messages.at(-1)!;
+  };
+  const prompts = () => cli.log().filter((x) => x.method === 'session/prompt').map((x) => x.params.prompt[0].text as string);
+  m.warnings = [];
+  try {
+    webview.send({ type: 'ready' });
+    await until(() => last(), 'first state');
+
+    // Left while it runs: nothing is kept. Then all of it, and the chat changes to an access it can work with.
+    let shown = await wizard(['My CLI', s.start, '←', '✕']);
+    assert.ok(shown[0].items!.includes('broken.json') && !shown[0].items!.includes('Theirs'));
+    assert.deepEqual([members(), existsSync(join(root, 'global', 'cli-checks.json'))], [[], false]);
+    shown = await wizard(['My CLI', s.start, '…', s.next, 'Mine', 'Save and enable', s.change('Full access')]);
+    const found = shown[3];
+    assert.equal(found.placeholder, s.passed('My CLI'));
+    assert.deepEqual(found.items!.map((i) => i.replace(/^\$\((.+?)\) /, '$1: ')), [s.next, s.again, 'error: Read only', 'circle-slash: Goes on with a session', 'error: Edits', 'pass: Full access', 'pass: Stops when told']);
+    assert.deepEqual(members(), [{ id: 'mine', type: 'acp', cli: 'my-cli', label: 'Mine', enabled: true, autoPick: true }], 'found by its command: no path');
+    await until(() => last()!.prefs.autonomy === 'full' && card()?.cliAccess?.access, 'the card');
+    assert.notEqual(context.globalState.get('harness.prefs')?.autonomy, 'full', 'for this chat only: a new one starts from what it did');
+    assert.deepEqual(card()!.barred, { readonly: s.neverAsked, auto: s.neverAsked });
+    assert.deepEqual([card()!.cliAccess!.resumes, card()!.cliAccess!.calls, card()!.models], [false, 7, ['small', 'large']]);
+
+    // It can't go on with a session: each turn starts one and is told the chat, its own words too.
+    const from = prompts().length;
+    assert.equal((await talk('My cat is called Miso.')).status, 'done');
+    assert.equal((await talk('What is my cat called?')).status, 'done');
+    const [, second] = prompts().slice(from);
+    assert.ok(second.includes('My cat is called Miso.') && second.includes('Hello from the stand-in.'), second);
+    assert.deepEqual(cli.log().filter((x) => x.method === 'session/load'), []);
+
+    // The CLI was updated: nothing is sent to it before it has been checked again, from the message itself.
+    cli.ways({ version: '2.0.0' });
+    const late = await talk('And my dog?');
+    assert.deepEqual([late.status, late.recheck, prompts().length], ['error', [{ agent: 'mine', calls: 7 }], from + 2]);
+    await until(() => card()!.cliAccess!.stale, 'told on the card');
+    assert.equal(card()!.cliAccess!.stale, s.newVersion('1.0.0', '2.0.0'));
+    const refused = await talk('And my dog?');
+    assert.deepEqual(refused.recheck, [{ agent: 'mine', calls: 7 }]);
+    webview.send({ type: 'recheck', agent: 'mine' });
+    await until(() => card()!.cliAccess!.checking, 'checking');
+    await until(() => !card()!.cliAccess!.checking && card()!.cliAccess!.access, 'checked again', 60_000);
+    assert.deepEqual([card()!.barred, card()!.cliAccess!.resumes], [{}, true]);
+    assert.equal(m.infos.at(-1), s.checked('Mine', ['Read only', 'Edits', 'Full access']));
+    assert.equal((await talk('And my dog?')).status, 'done');
+
+    // A second member on the same CLI needs no check of its own; another start does.
+    shown = await wizard(['My CLI', s.next, 'Other', 'Save as disabled']);
+    assert.equal(members()[1].label, 'Other');
+    write({ ...mine, args: ['acp', '--fast'] });
+    webview.send({ type: 'command', command: 'refresh' });
+    await until(() => card()!.cliAccess!.stale === s.changed, 'another start');
+    assert.deepEqual(Object.keys(card()!.barred!), ['readonly', 'auto', 'full']);
+
+    // Added from a brainstorm, whose access is every chat's: the user is told where it is, and nothing is changed for them.
+    cli.ways({ asks: 'never' });
+    webview.send({ type: 'prefs', prefs: { ...last()!.prefs, mode: 'brainstorm', autonomy: 'auto' }, picked: 'mode' });
+    await wizard(['My CLI', s.start, '…', s.next, 'Talker', 'Save and enable']);
+    assert.equal(m.infos.at(-1), s.talkAccess('Talker', 'Read only', ['Full access']));
+    assert.deepEqual([last()!.prefs.autonomy, last()!.discussionAutonomy], ['auto', 'readonly']);
+    rmSync(join(dir, 'mine.json'));
+    webview.send({ type: 'command', command: 'refresh' });
+    await until(() => card()!.error === s.missing('my-cli'), 'its descriptor is gone');
+    assert.equal(card()!.cliAccess!.calls, undefined, 'nothing to check');
+  } finally {
+    dispose();
+  }
 });
 
 test('native commands: the slash menu lists each CLI, a command reaches only this chat\'s session, unlisted ones are not sent (P01S16C01)', async () => {
