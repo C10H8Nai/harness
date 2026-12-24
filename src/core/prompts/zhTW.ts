@@ -53,9 +53,7 @@ export const zhTW: Prompts = {
   noTeammates: '這個對話的成員變了：目前沒有其他成員。',
   said,
 
-  get parallelNote() {
-    return `\n（${ceo('r')}把這則訊息同時交給多個 agent：他們會平行回覆。）`;
-  },
+  parallelNote: (names) => `\n（${ceo('r')}把這則訊息同時交給 ${names.join('、')}：他們會平行回覆。）`,
   /** The user's `[tag]` in the chat: CEO, their title, their name, or this word. */
   get userTag() {
     return userTag('使用者');

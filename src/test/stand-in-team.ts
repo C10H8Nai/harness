@@ -1,7 +1,7 @@
 // Stand-in agents for the "send ahead" tests (P01S04): chats whose runs are recorded and never start a CLI.
 import { tmpdir } from 'node:os';
 import { Router } from '../core/router';
-import { AGENT_IDS, messageText, type AgentAdapter, type AgentId, type AgentLimits, type Autonomy, type Prefs, type RunRequest, type SteerResult } from '../core/types';
+import { AGENT_IDS, inboxText, messageText, type AgentAdapter, type AgentId, type AgentLimits, type Autonomy, type Prefs, type RunRequest, type SteerResult } from '../core/types';
 import { ChatSession } from '../host/session';
 
 const pkg = require('../../package.json');
@@ -20,6 +20,8 @@ export interface Run {
   answeredIn?: string;
   /** Messages written into the run while it worked (P01S04C03). */
   steered: string[];
+  /** Writes the message still waiting in the adapter (`steer: 'waiting'`). */
+  letThrough?: () => void;
 }
 
 const stopped = (signal: AbortSignal) => new Promise<void>((r) => (signal.aborted ? r() : signal.addEventListener('abort', () => r())));
@@ -78,9 +80,19 @@ export function team(
           if (steer && req.inbox) {
             req.inbox.write = (text, taken, claim) => {
               // Still behind an earlier one when the run ends, so it was never written.
-              if (steer === 'waiting') return new Promise((r) => missed.push(() => r('missed')));
+              if (steer === 'waiting') {
+                return new Promise((r) => {
+                  missed.push(() => r('missed'));
+                  run.letThrough = () => {
+                    if (claim?.() === false) return r('missed');
+                    run.steered.push(inboxText(text));
+                    taken?.(false);
+                    r('adopted');
+                  };
+                });
+              }
               if (claim?.() === false) return Promise.resolve('missed');
-              run.steered.push(text);
+              run.steered.push(inboxText(text));
               if (steer !== 'adopted') return new Promise((r) => missed.push(() => r(steer)));
               taken?.(false);
               if (opts.echo?.[id]) onEvent({ kind: 'text', delta: opts.echo[id]! });

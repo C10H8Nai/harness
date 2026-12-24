@@ -179,8 +179,10 @@ export function pickBlocked(agents: AgentView[], agent: AgentId, scope?: readonl
 /** Whom a draft goes to as it stands (P01S25C02). No groups: the router chooses. */
 export interface DraftRecipients {
   groups: { how: 'to' | 'guide' | 'aside'; agents: AgentId[] }[];
-  /** The member talked to last, who gets it because it names nobody. Sent along, so that what was shown is what happens. */
-  follow?: AgentId;
+  /** Those named last, who get it because it names nobody. Sent along, so that what was shown is what happens. */
+  follow?: AgentId[];
+  /** Others than the owner were named last, and the draft names nobody: they can be dropped, also when none can take this one. */
+  held?: boolean;
   /** Team mode with one member named, or with only one there: the team doesn't start. */
   alone?: boolean;
   /**
@@ -192,13 +194,13 @@ export interface DraftRecipients {
 }
 
 /**
- * Mirrors the host (`Orchestrator.send`, `recipients`). `follow`: the member the user named last in this tab; `guiding`:
+ * Mirrors the host (`Orchestrator.send`, `recipients`). `follow`: the members the user named last in this tab; `guiding`:
  * someone is at work and the message is sent ahead; `command`: the member whose own CLI command the draft is, run by them
  * at once with the chat's permissions; `discussion`: what brainstorms work with. Undefined when nobody gets it, and the
  * host says why, or there is nothing to tell.
  */
 export function draftRecipients(
-  text: string, prefs: Prefs, agents: AgentView[], follow?: AgentId, guiding = false, command?: AgentId, discussion: Autonomy = 'readonly',
+  text: string, prefs: Prefs, agents: AgentView[], follow: readonly AgentId[] = [], guiding = false, command?: AgentId, discussion: Autonomy = 'readonly',
 ): DraftRecipients | undefined {
   const members = agents.filter(usable);
   const { agents: named, all } = parseMentions(text);
@@ -244,21 +246,34 @@ export function draftRecipients(
       const among = role === 'lead' ? called : all ? [] : named;
       return { groups: listed && called.length ? [{ how: 'to', agents: called }] : [], starts: { role, ...(agent && { agent }), ...(among.length > 1 && { among }) } };
     }
-    follow = undefined;
+    follow = [];
   }
   const owner = prefs.mode === 'auto' ? pickedFor(prefs, 'owner') : undefined;
-  const talking = !called.length && follow !== owner && members.some((a) => a.id === follow && can(a)) ? follow : undefined;
-  const to = called.length ? called : [talking ?? owner].filter((id) => id !== undefined);
+  // Who can't work with this access is left out for now, and is back once they can (P01S25C04 D18).
+  const last = called.length ? [] : members.filter((a) => follow.includes(a.id) && can(a)).map((a) => a.id);
+  const talking = last.length > 1 || last[0] !== owner ? last : [];
+  const to = called.length ? called : talking.length || !owner ? talking : [owner];
+  const held = !called.length && members.some((a) => a.id !== owner && follow.includes(a.id));
   const busy = (id: AgentId) => !!agents.find((a) => a.id === id)?.busy;
   const groups = guiding && !command
     ? [{ how: 'guide' as const, agents: to.filter(busy) }, { how: 'aside' as const, agents: to.filter((id) => !busy(id)) }]
     : [{ how: 'to' as const, agents: to }];
-  return { groups: groups.filter((g) => g.agents.length), ...(talking && { follow: talking }) };
+  return { groups: groups.filter((g) => g.agents.length), ...(talking.length && { follow: talking }), ...(held && { held }) };
 }
 
-/** The member to talk to after this message (P01S25C02): the one it names alone; naming several or everyone ends it. */
-export function nextFollow(text: string, agents: AgentView[], follow?: AgentId): AgentId | undefined {
+/**
+ * The members to talk to after this message (P01S25C02, C04): those it names, one or several. Calling everyone ends it:
+ * that starts a discussion, which each message after it shouldn't.
+ */
+export function nextFollow(text: string, agents: AgentView[], follow: AgentId[] = []): AgentId[] {
   const { agents: named, all } = parseMentions(text);
-  if (all || named.length > 1) return undefined;
-  return agents.some((a) => a.id === named[0] && usable(a)) ? named[0] : follow;
+  if (all) return [];
+  const here = inChat(named, agents);
+  return here.length ? here : follow;
+}
+
+/** Those of `ids` still in the chat; the same list when nobody has left. */
+export function inChat(ids: AgentId[], agents: AgentView[]): AgentId[] {
+  const here = ids.filter((id) => agents.some((a) => a.id === id && usable(a)));
+  return here.length === ids.length ? ids : here;
 }

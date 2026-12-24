@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { createInterface } from 'node:readline';
 import { formatDuration, t } from '../../i18n';
-import type { AgentEvent, Autonomy, RunInbox, RunOutcome, RunRequest, SteerResult, TurnParts, Usage } from '../types';
+import { inboxText, type AgentEvent, type Autonomy, type InboxText, type RunInbox, type RunOutcome, type RunRequest, type SteerResult, type TurnParts, type Usage } from '../types';
 import { turnText } from '../prompts/assemble';
 import { type Logger, launcher, nullLogger, truncate, tryParseJson, whenGone } from '../proc';
 import { shortPath } from './claude';
@@ -283,7 +283,7 @@ export class CodexServer {
 const STEER_REFUSED = /^(?:no active turn to steer\b|expected active turn id\b|cannot steer a (?:review|compact) turn\b|thread not found:|Invalid request:|Input exceeds the maximum length\b)/i;
 
 interface Steer {
-  text: string;
+  text: InboxText;
   taken?: (late: boolean) => void;
   claim?: () => boolean;
   resolve: (result: SteerResult) => void;
@@ -329,7 +329,7 @@ class CodexInbox {
     this.current = { ...next, clientId };
     this.server.request('turn/steer', {
       threadId, expectedTurnId: turnId, clientUserMessageId: clientId,
-      input: [{ type: 'text', text: next.text, text_elements: [] }],
+      input: [{ type: 'text', text: inboxText(next.text), text_elements: [] }],
     }, undefined, this.deadline.signal).then(
       (reply) => this.replied(reply?.turnId === turnId ? 'adopted' : 'unconfirmed'),
       (e) => this.replied(e instanceof CodexRpcError && (!e.sent || (e.code !== GONE && STEER_REFUSED.test(e.message))) ? 'missed' : 'unconfirmed'),

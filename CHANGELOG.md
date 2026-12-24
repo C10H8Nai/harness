@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Keep talking to several members.** Name two or more members once and the messages after it that name nobody go to all of them, until you name someone else, press × above the input, or press Backspace in an empty one. Before, only a single member was kept and naming two sent your next message to the owner alone. Each of them is told who else got the message, also when it is read in the middle of a turn. When one has left the chat before a waiting message goes out, the others get it and the chat says who missed it, also when you steer with it instead. Sending the other way with Alt+Enter goes to those who can take it that way.
+
 ## 1.1.0 (2026-12-24)
 
 The first version with a package to download: get `harness-1.1.0.vsix` from [Releases](https://github.com/C10H8Nai/harness/releases). Any CLI that speaks ACP can join the team, Claude's timers work, and file links find what a reply only half names.

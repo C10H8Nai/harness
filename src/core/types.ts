@@ -210,6 +210,10 @@ export interface RunRequest {
 
 export type SteerResult = 'adopted' | 'late' | 'missed' | 'unconfirmed';
 
+/** Words for a run in progress. A function when they may change while they wait: called right before they are written. */
+export type InboxText = string | (() => string);
+export const inboxText = (text: InboxText): string => (typeof text === 'string' ? text : text());
+
 /**
  * The adapter installs write while the run can take messages, and settles every write before returning. The CLI
  * read the message in this turn (adopted) or a later turn of the same run (late), definitely missed it (read once
@@ -226,7 +230,7 @@ export interface RunInbox {
    * only in the turn the run was started for, while the user may also break its wait for a timer (P01S31 D4).
    */
   writeMember?: (text: string) => Promise<SteerResult>;
-  write?: (text: string, taken?: (late: boolean) => void, claim?: () => boolean) => Promise<SteerResult>;
+  write?: (text: InboxText, taken?: (late: boolean) => void, claim?: () => boolean) => Promise<SteerResult>;
   /**
    * Calls taken now for what the CLI has confirmed, though its place in the output has not come yet (P01S04C05): a stop
    * takes the rest back, and that place may never come.
@@ -710,6 +714,11 @@ export interface Followup {
   text: string;
   /** Who reads it. None while the router is still choosing whom the message is for. */
   agent?: AgentId;
+  /**
+   * The members it went to, when several (P01S25C04): each is told of the others. Settled as it was sent, whoever leaves
+   * or joins the chat since; only one who turns out not to read it is taken off.
+   */
+  to?: AgentId[];
   /** The run this copy targets. */
   work?: string;
   /** The CEO's message already in the chat (a free member answered it aside, or another recipient read it first). */

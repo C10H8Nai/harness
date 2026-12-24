@@ -3,7 +3,7 @@ import { relative, isAbsolute } from 'node:path';
 import { t } from '../../i18n';
 import { prompts } from '../prompts';
 import { turnText } from '../prompts/assemble';
-import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, BackgroundTask, CompactOutcome, ContextUsage, LimitWindow, NativeCommand, RunInbox, RunOutcome, RunRequest, SteerResult, TurnStop, Usage } from '../types';
+import { inboxText, type AgentAdapter, type AgentEvent, type AgentLimits, type AgentStatus, type BackgroundTask, type CompactOutcome, type ContextUsage, type InboxText, type LimitWindow, type NativeCommand, type RunInbox, type RunOutcome, type RunRequest, type SteerResult, type TurnStop, type Usage } from '../types';
 import { type Logger, nullLogger, resolveBinary, runJsonl, runText, type StdinPipe, truncate, tryParseJson } from '../proc';
 import { acceptsQuestions } from '../questions';
 import { ClaudeQuestions } from './claudeQuestions';
@@ -346,9 +346,11 @@ class Inbox {
 
   readonly open = (pipe: StdinPipe): void => {
     this.pipe = pipe;
-    const put = (open: boolean, text: string, taken?: (late: boolean) => void, claim?: () => boolean): Promise<SteerResult> =>
+    const put = (open: boolean, words: InboxText, taken?: (late: boolean) => void, claim?: () => boolean): Promise<SteerResult> =>
       new Promise((done) => {
-        if (!open || claim?.() === false || !pipe.write(userLine(text))) return done('missed');
+        if (!open || claim?.() === false) return done('missed');
+        const text = inboxText(words);
+        if (!pipe.write(userLine(text))) return done('missed');
         this.pending.push({ text: text.trim(), done, taken, turn: this.cli.inTurn() ? this.turns : undefined });
       });
     this.box.write = (text, taken, claim) => put(!this.over || (!this.closed && (this.cli.inTurn() || this.cli.background())), text, taken, claim);

@@ -146,8 +146,8 @@ interface DispatchOpts {
    * kind of turn can be the last or have more to come (a follow-up during a plan or after a summary).
    */
   predict?: boolean;
-  /** The user sent the message to several members: they reply in parallel. */
-  parallel?: boolean;
+  /** Whom the user sent the message to: several reply in parallel, and each is told who they are. */
+  parallel?: AgentId[];
   /** Messages the user sent while the member was still on its previous run (P01S04 D6). */
   followup?: boolean;
 }
@@ -579,13 +579,13 @@ export class Orchestrator {
   // ---------- Entry points ----------
 
   /**
-   * Whom a message sent now goes to (P01S25C02). `shown`: the member the panel showed for a message naming nobody.
+   * Whom a message sent now goes to (P01S25C02). `shown`: the members the panel showed for a message naming nobody.
    * Undefined when the owner or the router takes it, or when it names only members this chat can't use.
    */
-  addressees(text: string, shown?: AgentId): Addressees | undefined {
+  addressees(text: string, shown: AgentId[] = []): Addressees | undefined {
     const available = this.deps.available();
     const { agents, all } = parseMentions(text);
-    if (!agents.length && !all) return shown ? { agents: [shown], all, absent: [] } : undefined;
+    if (!agents.length && !all) return shown.length ? { agents: shown, all, absent: [] } : undefined;
     const here = all ? available : agents.filter((a) => available.includes(a));
     return here.length ? { agents: here, all, absent: agents.filter((a) => !here.includes(a)) } : undefined;
   }
@@ -659,7 +659,7 @@ export class Orchestrator {
               ...base,
               route: this.deps.router.forAgent(agent, text, ctx, undefined, this.lastTier(agent, userIdx)),
               task: ceoTask(text),
-              parallel: named.length > 1,
+              parallel: named,
               predict: true,
               kind: 'answer',
               ...(owner && { picked: true }),
@@ -698,14 +698,19 @@ export class Orchestrator {
    * `one`: it is for a single agent, who may answer it aside. One, several or everyone is read from the message as
    * written, before those outside the chat drop out. Undefined when nobody: it names only agents this chat can't use
    * (the message is posted with the reason, nobody starts), or the chat was stopped or replaced while routing.
-   * `sent`: whom it went to when it was sent (P01S25C02).
+   * `sent`: whom it went to when it was sent (P01S25C02). `together`: those of `to` who can take it this way;
+   * `gone`: who has left the chat since it was sent.
    */
-  async recipients(text: string, prefs: Prefs, sent?: Addressees): Promise<{ to: AgentId[]; one: boolean } | undefined> {
+  async recipients(text: string, prefs: Prefs, sent?: Addressees): Promise<{ to: AgentId[]; one: boolean; together?: AgentId[]; gone?: AgentId[] } | undefined> {
     const conv = this.conversation;
     const available = this.deps.available();
     const mentions = sent ?? parseMentions(text);
     const named = mentions.all && !sent ? available : mentions.agents.filter((a) => available.includes(a));
-    if (named.length) return { to: named, one: !mentions.all && mentions.agents.length === 1 };
+    if (named.length) {
+      const together = named.filter((a) => this.currentWork(a) || !this.barred(a, 'readonly'));
+      const gone = sent?.agents.filter((a) => !available.includes(a));
+      return { to: named, one: !mentions.all && mentions.agents.length === 1, together, ...(gone?.length && { gone }) };
+    }
     const refuse = (why: (anchor: string) => void) => {
       why(this.add({ role: 'user', parts: [{ type: 'text', text }], status: 'done' }).id);
       return undefined;
@@ -736,15 +741,16 @@ export class Orchestrator {
    * A side question (P01S04): idle members answer now, next to the work going on in this chat. Read-only whatever the
    * chat allows, each in a CLI session of its own, and nobody their answers mention takes the turn. `id`: the message
    * sent ahead, when busy recipients have copies of it hanging (D7 a): they will read it as a reply to this one.
+   * `together` and `gone`: whom it went to and who missed it (`recipients`), whether the text names them or not (P01S25C04).
    */
-  async ask(text: string, prefs: Prefs, agents: AgentId[], id?: string): Promise<void> {
+  async ask(text: string, prefs: Prefs, agents: AgentId[], id?: string, together?: AgentId[], gone: AgentId[] = []): Promise<void> {
     const conv = this.conversation;
     const user = this.add({ role: 'user', parts: [{ type: 'text', text }], status: 'done' });
     const userIdx = conv.messages.indexOf(user);
     const copies = (conv.followups ?? []).filter((f) => id && f.id === id);
     for (const f of copies) f.posted = user.id;
-    const mentions = parseMentions(text);
-    this.mentionNotices(mentions.agents, user.id);
+    const mentions = together ? { agents: together, all: false } : parseMentions(text);
+    this.mentionNotices([...new Set([...parseMentions(text).agents, ...gone])], user.id);
     const ctx = this.routeContext(prefs, userIdx, 'readonly');
     try {
       await Promise.all(
@@ -754,8 +760,7 @@ export class Orchestrator {
           // The owner answering aside is still the owner (P01S08): a retry stays with them.
           const picked = this.ownerOf(mentions, prefs, [agent]) === agent;
           const task = ceoTask(text);
-          const parallel = agents.length + copies.length > 1;
-          return this.side(agent, this.dispatch({ route, task, kind: 'answer', replyTo: user.id, contextUntil: userIdx - 1, seenAfter: userIdx, side: true, parallel, predict: true, ...(picked && { picked: true }) }));
+          return this.side(agent, this.dispatch({ route, task, kind: 'answer', replyTo: user.id, contextUntil: userIdx - 1, seenAfter: userIdx, side: true, parallel: together, predict: true, ...(picked && { picked: true }) }));
         }),
       );
     } finally {
@@ -939,9 +944,10 @@ export class Orchestrator {
 
   /**
    * Binds a message sent ahead (at `createdAt`) to the run `agent` is busy with (D6), to be read right after that
-   * run, with its session and permissions. False when the agent isn't running anything in this chat.
+   * run, with its session and permissions. False when the agent isn't running anything in this chat. `together`
+   * and `gone`: whom it went to and who missed it (`recipients`).
    */
-  hang(id: string, text: string, agent: AgentId, createdAt: number): boolean {
+  hang(id: string, text: string, agent: AgentId, createdAt: number, together: AgentId[] = [], gone: AgentId[] = []): boolean {
     const work = this.currentWork(agent);
     if (!work) return false;
     // Sent after Stop: read once that run is gone, as after stopping this member alone (P01S25).
@@ -952,7 +958,8 @@ export class Orchestrator {
     const list = (this.conversation.followups ??= []);
     // In the order sent, also after the router took its time placing an earlier one.
     const at = list.findIndex((f) => f.createdAt > createdAt);
-    list.splice(at < 0 ? list.length : at, 0, { id, text, agent, work: work.id, createdAt });
+    const notes = this.outside(gone).notes;
+    list.splice(at < 0 ? list.length : at, 0, { id, text, agent, work: work.id, createdAt, ...(together.length > 1 && { to: together }), ...(notes.length && { notes }) });
     this.deps.onChange();
     return true;
   }
@@ -1003,7 +1010,9 @@ export class Orchestrator {
     };
     // What Harness says about it comes first, the user's words last (P01S27 D1).
     const note = work?.turnEnded ? prompts().waitNote : prompts().steerNote;
-    const how = await write(`${note.trim()}\n${ceoTask(f.text)}`, take, claim);
+    // Worded as it is written: while it waits in the adapter, another one it went to may be stopped before reading it.
+    const text = () => [note.trim(), togetherNote(f.to), ceoTask(f.text)].filter(Boolean).join('\n');
+    const how = await write(text, take, claim);
     if (how === 'adopted' || how === 'late') take(how === 'late');
     else if (conv.followups?.includes(f)) {
       delete f.steering;
@@ -1819,7 +1828,7 @@ export class Orchestrator {
         const predict = !o.predict ? '' : standing.ruleInTurn ? `${PREDICT_TRIGGER}\n${prompts().predictRule}` : PREDICT_TRIGGER;
         // Worded now, so a run that waits for its CLI says them in the language of the moment it was sent.
         const timers = session ? this.restoredTimers(route.agent, session.id) : [];
-        const notes = [timers.length && prompts().timersBack(timers.map((x) => x.id)), o.side && prompts().sideNote, o.parallel && prompts().parallelNote, o.followup && prompts().followupNote]
+        const notes = [timers.length && prompts().timersBack(timers.map((x) => x.id)), o.side && prompts().sideNote, togetherNote(o.parallel), o.followup && prompts().followupNote]
           .filter((n): n is string => !!n);
         const turn: TurnParts = { renamed, news, context, notes, predict, task: o.task };
         const req: RunRequest = {
@@ -1967,13 +1976,17 @@ export class Orchestrator {
     // Members picked out of the chat since: the copy isn't delivered.
     if (!this.deps.available().includes(agent)) {
       this.cannotRun(agent, anchor.id);
-      return undefined;
+      return this.unreadBy(conv, agent, list);
     }
     // The hand-picked owner out of quota by now (P01S08): the CEO is told to pick again, nobody else reads it.
-    if (o.picked && o.kind === 'answer' && !this.roleReady(agent, 'owner', [o.route.autonomy], anchor.id)) return undefined;
+    if (o.picked && o.kind === 'answer' && !this.roleReady(agent, 'owner', [o.route.autonomy], anchor.id)) return this.unreadBy(conv, agent, list);
     // The run itself may have shown that its CLI can't be held to this access.
-    if (!this.mayWork(agent, o.route.autonomy, anchor.id)) return undefined;
-    const asked = ceoTask(list.map((f) => f.text).join('\n\n'));
+    if (!this.mayWork(agent, o.route.autonomy, anchor.id)) return this.unreadBy(conv, agent, list);
+    // Read in one go, each message sent to several says so itself: the next one may be for this member alone.
+    const shared = list.map((f) => togetherNote(f.to));
+    const asked = shared.some(Boolean)
+      ? list.map((f, i) => [shared[i], ceoTask(f.text)].filter(Boolean).join('\n')).join('\n\n')
+      : ceoTask(list.map((f) => f.text).join('\n\n'));
     const base = {
       route: { ...o.route, reason: t().reasons.followup },
       kind: 'answer' as const,
@@ -2011,9 +2024,14 @@ export class Orchestrator {
     const user = this.add({ role: 'user', parts: [{ type: 'text', text: f.text }], status: 'done' });
     // Copies for other busy members now reply to this message too.
     for (const g of this.conversation.followups ?? []) if (g.id === f.id) g.posted = user.id;
-    this.mentionNotices(parseMentions(f.text).agents.filter((a) => a !== reader), user.id);
-    for (const note of f.notes ?? []) this.notice(note, user.id);
+    const { notes } = this.outside(parseMentions(f.text).agents.filter((a) => a !== reader));
+    for (const note of new Set([...notes, ...(f.notes ?? [])])) this.notice(note, user.id);
     return user;
+  }
+
+  /** `agent` doesn't get these after all: those who still wait to read them are not told otherwise (P01S25C04). */
+  private unreadBy(conv: Conversation, agent: AgentId, list: Followup[]): undefined {
+    for (const f of conv.followups ?? []) if (f.to && list.some((g) => g.id === f.id)) f.to = f.to.filter((a) => a !== agent);
   }
 
   /**
@@ -2023,6 +2041,7 @@ export class Orchestrator {
    */
   private unreadable(conv: Conversation, agent: AgentId, list: Followup[]): void {
     const writing = new Set((conv.followups ?? []).filter((f) => f.sent || f.unconfirmed).map((f) => f.id));
+    this.unreadBy(conv, agent, list);
     for (const f of list.filter((g) => writing.has(g.id))) this.notice(t().notices.sittingOut(agentName(agent)), this.post(f, agent).id);
     this.giveBack(conv, list.filter((g) => !writing.has(g.id)));
   }
@@ -2046,6 +2065,7 @@ export class Orchestrator {
     if (!list.length) return;
     const others = conv.followups!.filter((f) => !list.includes(f));
     conv.followups = others;
+    this.unreadBy(conv, agent, list);
     const note = t().notices.guideMissed(agentName(agent));
     const alone: Followup[] = [];
     for (const f of list) {
@@ -2423,13 +2443,21 @@ export class Orchestrator {
 
   /** Notices under `anchor` about the named agents this chat can't use. True when some of them are left out of it. */
   private mentionNotices(named: AgentId[], anchor: string): boolean {
+    const { notes, outsiders } = this.outside(named);
+    for (const note of notes) this.notice(note, anchor);
+    return outsiders;
+  }
+
+  /** What to say about those of `named` who aren't at work in this chat; `outsiders`: some were left out of it. */
+  private outside(named: AgentId[]): { notes: string[]; outsiders: boolean } {
     const available = this.deps.available();
     const leftOut = this.deps.excluded?.() ?? [];
     const outsiders = named.filter((a) => leftOut.includes(a));
     const missing = named.filter((a) => !available.includes(a) && !leftOut.includes(a));
-    if (outsiders.length) this.notice(t().notices.notMember(labels(outsiders)), anchor);
-    if (missing.length) this.notice(t().notices.unavailable(labels(missing)), anchor);
-    return outsiders.length > 0;
+    const notes: string[] = [];
+    if (outsiders.length) notes.push(t().notices.notMember(labels(outsiders)));
+    if (missing.length) notes.push(t().notices.unavailable(labels(missing)));
+    return { notes, outsiders: outsiders.length > 0 };
   }
 
   /**
@@ -2574,6 +2602,11 @@ function tidy(conv: Conversation): void {
 
 function ceoTask(text: string): string {
   return prompts().said(prompts().userTag, text);
+}
+
+/** Tells each member a message went to who the others are, which its text may not say (P01S25C04 D19). None for one alone. */
+function togetherNote(to: readonly AgentId[] = []): string {
+  return to.length > 1 ? prompts().parallelNote(to.map(agentName)).trim() : '';
 }
 
 function handoffTask(from: ChatMessage[]): string {

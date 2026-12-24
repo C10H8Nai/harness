@@ -85,9 +85,7 @@ export const en = {
   noTeammates: 'The members of this chat changed: there are no other members now.',
   said,
 
-  get parallelNote() {
-    return `\n(${ceo(true)} addressed this message to several agents: they reply in parallel.)`;
-  },
+  parallelNote: (names: string[]) => `\n(${ceo(true)} addressed this message to ${names.join(', ')}: they reply in parallel.)`,
   /** The user's `[tag]` in the chat: CEO, their title, their name, or this word. */
   get userTag() {
     return userTag('User');

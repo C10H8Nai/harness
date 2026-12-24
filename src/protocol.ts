@@ -17,9 +17,9 @@ export type ToHost =
   | { type: 'draftReceived' }
   /**
    * `priority`: "Send ahead" (P01S04), only for a busy chat; without it (older views, Telegram) — a plain send.
-   * `to`: the member the panel showed for a message naming nobody (P01S25C02), instead of the owner or the router's pick.
+   * `to`: the members the panel showed for a message naming nobody (P01S25C02, C04), instead of the owner or the router's pick.
    */
-  | { type: 'send'; text: string; prefs: Prefs; to?: AgentId; priority?: boolean; /** Sent from Telegram (P01S08). */ phone?: boolean }
+  | { type: 'send'; text: string; prefs: Prefs; to?: AgentId[]; priority?: boolean; /** Sent from Telegram (P01S08). */ phone?: boolean }
   /** `@member /name args`: one of the member's own CLI commands (P01S16C01). */
   | { type: 'nativeCommand'; text: string; agent: AgentId; name: string; args: string; prefs: Prefs; chat: string }
   /** The slash menu opened for this member: list its commands for the workspace folder. */

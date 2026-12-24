@@ -1,4 +1,4 @@
-import type { RunInbox, SteerResult } from '../types';
+import { inboxText, type InboxText, type RunInbox, type SteerResult } from '../types';
 
 /**
  * What became of a prompt sent mid-turn. The CLI first confirms it (`confirmed`); `adopted` follows where the output
@@ -9,7 +9,7 @@ export type Steered = 'confirmed' | Exclude<SteerResult, 'late'>;
 export type Steer = (text: string, settled: (how: Steered) => void) => void;
 
 interface Message {
-  text: string;
+  text: InboxText;
   taken?: (late: boolean) => void;
   claim?: () => boolean;
   resolve: (how: SteerResult) => void;
@@ -61,7 +61,7 @@ export class AcpInbox {
         taken?.(false);
         resolve('adopted');
       };
-      this.steer(text, (how) => {
+      this.steer(inboxText(text), (how) => {
         if (how === 'confirmed') this.confirmed.add(book);
         else if (how === 'adopted') {
           // Unless a stop has booked it already.

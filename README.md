@@ -88,7 +88,7 @@ This is a fork of [Harness](https://github.com/DimitriyKuschel/harness) by Dimit
 
 **While the team works**
 
-- Messages sent while a member is busy either wait in the queue or steer the turn it is running (Claude, Codex, and Gemini at full access). The recipients show before you send.
+- Messages sent while a member is busy either wait in the queue or steer the turn it is running (Claude, Codex, and Gemini at full access). The recipients show before you send, and a message that names nobody goes to whoever you named last, one member or several.
 - Stop one member or everyone; take back a message that hasn't been read. Claude's background work keeps running after "Stop this turn only" and reports back in the same reply.
 - Ask Claude to check something every 20 minutes: its own timers wake it in the same reply, which shows the next time, and you can talk to it meanwhile. They end when the window closes or reloads. When Codex or Gemini waits for a timer of its own, the reply shows it the same way.
 - Commands show which runner they use and what they run; Claude's tools show their progress.

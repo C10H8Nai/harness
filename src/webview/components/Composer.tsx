@@ -10,7 +10,7 @@ import type { ToWebview } from '../../protocol';
 import { usePreview } from '../previews';
 import { acceptsSuggestion, offeredSuggestion } from '../suggestion';
 // Not core/restore's appendDraft: a bridge draft keeps the user's input exactly as typed (P01S11C03).
-import { appendDraft as appendAsTyped, cx, draftRecipients, nextFollow, pickBlocked } from '../util';
+import { appendDraft as appendAsTyped, cx, draftRecipients, inChat, nextFollow, pickBlocked } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
 import { AvatarFace } from './Looks';
 import { MembersPicker } from './MembersPicker';
@@ -162,11 +162,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
 
   const [handoffRequested, setHandoffRequested] = useState(false);
 
-  /** The member a message naming nobody goes to: the one named last (P01S25C02). Kept by this view alone, until it is closed or reloaded. */
-  const [follow, setFollow] = useState<AgentId>();
+  /** Whom a message naming nobody goes to: those named last (P01S25C02, C04). Kept by this view alone, until it is closed or reloaded. */
+  const [follow, setFollow] = useState<AgentId[]>([]);
   const owner = pickedFor(prefs, 'owner');
-  const followGone = !!follow && !agents.some((a) => a.id === follow && usable(a));
-  useEffect(() => setFollow(undefined), [chat, prefs.mode, owner, followGone]);
+  useEffect(() => setFollow([]), [chat, prefs.mode, owner]);
+  // Who leaves the chat is dropped for good; the others stay.
+  useEffect(() => setFollow((list) => inChat(list, agents)), [agents]);
 
   useEffect(() => {
     const restore = ({ data }: MessageEvent) => {
@@ -370,7 +371,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   const cmd = parseNativeCommand(text);
   const runner = cmd?.mention ? commandMember(cmd.mention) : undefined;
   // Read from the message as it will be sent: what is shown is what happens.
-  const recipients = draftRecipients(body, prefs, agents, follow, running && ahead, runner?.id, discussionAutonomy);
+  const recipientsOf = (priority: boolean) => draftRecipients(body, prefs, agents, follow, running && priority, runner?.id, discussionAutonomy);
+  const recipients = recipientsOf(ahead);
   const starts = recipients?.starts && { ...recipients.starts, mode: recipients.starts.role === 'lead' ? ('team' as const) : ('brainstorm' as const) };
   const startsWarning = starts && pickAgain(starts.role, starts.among);
 
@@ -462,7 +464,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
       return;
     }
     if (!body) return;
-    post({ type: 'send', text: body, prefs, ...(recipients?.follow && { to: recipients.follow }), ...(priority && { priority: true }) });
+    // Alt+Enter sends it the other way, which not everyone may be able to take.
+    const to = recipientsOf(priority)?.follow;
+    post({ type: 'send', text: body, prefs, ...(to && { to }), ...(priority && { priority: true }) });
     if (prefs.mode === 'auto') setFollow(nextFollow(body, agents, follow));
     setText('');
     setAttachments([]);
@@ -516,8 +520,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
       }
     }
     // Emptying a draft by holding the key down doesn't count: a press of its own does.
-    if (e.key === 'Backspace' && !text && !e.repeat && !e.nativeEvent.isComposing && recipients?.follow) {
-      setFollow(undefined);
+    if (e.key === 'Backspace' && !text && !e.repeat && !e.nativeEvent.isComposing && follow.length) {
+      setFollow([]);
       return;
     }
     if (offer && acceptsSuggestion(e)) {
@@ -647,8 +651,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
                 </span>
               ))
             )}
-            {recipients.follow && (
-              <button className="icon-button subtle" title={c.recipient.back} onClick={() => { setFollow(undefined); area.current?.focus(); }}>
+            {recipients.held && (
+              <button className="icon-button subtle" title={c.recipient.back} onClick={() => { setFollow([]); area.current?.focus(); }}>
                 <i className="codicon codicon-close" />
               </button>
             )}
