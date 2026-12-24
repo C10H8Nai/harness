@@ -56,7 +56,8 @@ export type ToHost =
   | { type: 'dropChatMissing' }
   /** The CEO says the agent has quota again (renewed or upgraded plan). */
   | { type: 'resetQuota'; agent: AgentId }
-  | { type: 'openFile'; path: string }
+  /** `exact`: the path is the file's own, as for a picture on screen; when it is gone, no other is looked for. */
+  | { type: 'openFile'; path: string; exact?: boolean }
   | { type: 'openLink'; url: string }
   | { type: 'copy'; text: string }
   /**
@@ -65,9 +66,9 @@ export type ToHost =
    */
   | { type: 'attach'; uris: string[]; files: { name: string; data: string }[]; image?: string }
   /** Pictures for image paths: attachments above the input, images a message names. */
-  | { type: 'preview'; paths: string[] }
+  | { type: 'preview'; chat: string; paths: string[] }
   /** What a media file holds and its first picture, for the player a message shows. */
-  | { type: 'lookMedia'; path: string }
+  | { type: 'lookMedia'; chat: string; path: string }
   | { type: 'openMedia'; path: string; id: number; request: MediaRequest }
   /** Takes back an `openMedia`, answered or not. */
   | { type: 'closeMedia'; id: number }
@@ -98,9 +99,12 @@ export type ToWebview =
   | { type: 'takeDraft' }
   /** The answer to `attach`, for the view that asked: paths to attach to the draft. */
   | { type: 'attached'; paths: string[] }
-  /** The answer to `preview`: a data URL per path, empty when there is no picture to show. */
-  | { type: 'previews'; items: { path: string; data: string }[] }
-  | { type: 'mediaLook'; path: string; look: MediaLook | MediaProblem; volume?: { key: string; own?: Volume; level: number } }
+  /**
+   * The answer to `preview`: a data URL per path, empty when there is no picture to show, and the file it is of.
+   * `pending`: the project is being searched for it, and another answer follows. The same goes for `mediaLook`.
+   */
+  | { type: 'previews'; chat: string; pending?: boolean; items: { path: string; data: string; file?: string }[] }
+  | { type: 'mediaLook'; chat: string; path: string; pending?: boolean; file?: string; look: MediaLook | MediaProblem; volume?: { key: string; own?: Volume; level: number } }
   /** A file was set in another view. */
   | { type: 'mediaVolumes'; key: string; volume: Volume }
   /** Another chat started playing. */

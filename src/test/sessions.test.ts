@@ -219,6 +219,11 @@ test('tabs: the editor title action opens a fresh chat in the active group for t
   b.setActive(false);
   window.tabGroups.activeTabGroup.viewColumn = 1;
   assert.notEqual(b.viewColumn, 1, 'a different group now has a non-team editor');
+  // A click on a file in the chat that hasn't the focus yet: next to that chat, not over it.
+  writeFileSync(join(mock.workspaceDir, 'clicked.md'), '');
+  await b.webview.send({ type: 'openFile', path: 'clicked.md' });
+  await until(() => mock.opened.at(-1)?.path.endsWith('clicked.md') || undefined, 'opened');
+  assert.equal(mock.opened.at(-1)!.viewColumn, b.viewColumn + 1);
   await mock.commands.get('harness.newTab')!();
   const c = mock.panels.at(-1)!;
   const state = await snapshot(c.webview);

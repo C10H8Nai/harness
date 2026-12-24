@@ -25,7 +25,8 @@ export function splitAttachments(text: string): { text: string; images: string[]
     const whole = line.trim();
     if (ABSOLUTE.test(whole) && mediaPath(whole)) add(whole);
     else for (const [, ticked, quoted] of line.matchAll(/`([^`]+)`|"([^"]+)"/g)) {
-      if (ticked) add(ticked);
+      // A line of its own is an attachment, whatever its name looks like.
+      if (ticked && (whole === `\`${ticked}\`` || isFileRef(ticked))) add(ticked);
       else if (ABSOLUTE.test(quoted) && mediaPath(quoted)) add(quoted);
     }
   }
@@ -59,6 +60,18 @@ const ABSOLUTE = /^(?:[a-z]:[\\/]|\/(?!\/))/i;
 function hasScheme(path: string): boolean {
   return /^[a-z][a-z0-9+.-]*:/i.test(path) && !/^[a-z]:[\\/]/i.test(path);
 }
+
+// Names may be in any script (`docs/設計.md`); a reference may point at a line, line:col or a range (`a.ts:12-30`).
+const FILE_REF = /^(?:\.{1,2}[\\/]|\/)?[\p{L}\p{N}_@.\-[\]]+(?:[\\/][\p{L}\p{N}_@.\-[\] ]+)*\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+(?::\d+|-\d+)?)?$/u;
+const DRIVE_REF = /^[a-z]:[\\/][^<>:"|?*]*\.[a-z][a-z0-9]{0,7}(?::\d+(?::\d+|-\d+)?)?$/i;
+// A file or an option with more after it (`tools/a.mjs --fix b.ts`), or a program with a path (`git diff docs/a.png`).
+const COMMAND = /\.[a-z][a-z0-9]{0,7},?\s|\s--?[a-z]/i;
+const PROGRAM = /^[a-z][\w.-]*\s[^\\/]*[\\/]|^(?:git|node|npm|npx|python3?|py|uv|pip|cp|mv|rm|ls|cat|cd|ffmpeg|ffprobe|magick|curl)\s/;
+/** Whether text that ends in a file name is a command or a list rather than one path. */
+export const isCommand = (text: string): boolean => COMMAND.test(text) || PROGRAM.test(text);
+/** Whether code in a message names one file, to open, or to show when it is a picture or media. */
+export const isFileRef = (text: string): boolean =>
+  !isCommand(text) && (DRIVE_REF.test(text) || (FILE_REF.test(text) && !/^\d[^\\/]*$/.test(text)) || !!(imagePath(text) ?? mediaPath(text)));
 
 /** Backticks contain literal paths, including spaces and percent signs. */
 export const imagePath = (path: string | undefined): string | undefined => localPath(path, (p) => IMAGE_FILE.test(p));

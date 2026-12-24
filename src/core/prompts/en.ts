@@ -69,7 +69,7 @@ export const en = {
       }`,
       ...(team.length ? ['The other members of this chat:', ...team.map(teammate), 'In the messages you receive, `[Name] :` marks who is speaking. Reply directly, without a tag of your own name at the start.'] : []),
       'Rules:',
-      '- When referring to files, write the path from the project root in backticks, e.g. `src/app.ts:42`.',
+      '- When referring to files, write the full path from the project root in backticks, e.g. `src/app.ts:42`, every time, even under a heading or table header that names the folder. For files outside the project, write the absolute path.',
       ...(team.length
         ? [
             "- Don't restate what colleagues said: if you agree, just say so, and add only what differs or is new.",

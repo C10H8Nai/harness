@@ -1,4 +1,4 @@
-import { fileLink, imagePath, mediaPath } from '../../core/paths';
+import { fileLink, isFileRef } from '../../core/paths';
 import { markdown as md } from '../replyImages';
 import { memo, useMemo, type MouseEvent } from 'react';
 import { t } from '../../i18n';
@@ -13,9 +13,6 @@ md.renderer.rules.link_open = (tokens, idx, options, _env, self) => {
   if (href) tokens[idx].attrSet('data-vscode-context', linkContext(href, 'link'));
   return self.renderToken(tokens, idx, options);
 };
-
-// Names may be in any script (`docs/設計.md`); a reference may point at a line, line:col or a range (`a.ts:12-30`).
-const FILE_REF = /^(?:\.{1,2}\/|\/)?[\p{L}\p{N}_@.\-[\]]+(?:\/[\p{L}\p{N}_@.\-[\]]+)*\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+(?::\d+|-\d+)?)?$/u;
 
 // Keep destinations clickable without letting reply text embed remote images or broken local URLs.
 md.renderer.rules.image = (tokens, idx, options, env, self) => {
@@ -39,7 +36,9 @@ md.renderer.rules.fence = (tokens, idx) => {
 
 md.renderer.rules.code_inline = (tokens, idx) => {
   const content = tokens[idx].content;
-  if ((FILE_REF.test(content) && !/^\d/.test(content)) || imagePath(content) || mediaPath(content)) {
+  // Inside a link the link says where to go, and what to copy.
+  const inLink = tokens.slice(0, idx).reduce((open, { type }) => (type === 'link_open' ? true : type === 'link_close' ? false : open), false);
+  if (!inLink && isFileRef(content)) {
     return `<code class="file-ref" data-path="${escape(content)}" data-vscode-context="${escape(linkContext(content, 'file'))}" title="${escape(t().openFile)}">${escape(content)}</code>`;
   }
   return `<code>${escape(content)}</code>`;

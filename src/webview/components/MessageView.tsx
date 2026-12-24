@@ -132,7 +132,7 @@ function MessageImage({ path, reply = false, named }: { path: string; reply?: bo
   const actions = useContext(MessageActions);
   if (reply && (!preview || givesWay)) return null;
   const picture = (
-    <button className={cx('message-image', preview === null && 'missing')} title={path} onClick={() => post({ type: 'openFile', path })}>
+    <button className={cx('message-image', preview === null && 'missing')} title={preview?.file ?? path} onClick={() => post({ type: 'openFile', path: preview?.file ?? path, exact: !!preview })}>
       {preview ? <img src={preview.src} alt={path} /> : preview === null ? path : <i className="codicon codicon-loading codicon-modifier-spin" />}
     </button>
   );
@@ -141,7 +141,7 @@ function MessageImage({ path, reply = false, named }: { path: string; reply?: bo
   return (
     <div className="reply-image">
       {picture}
-      <button className="icon-button attach-image" title={label} aria-label={label} onClick={() => actions?.attach(path)}>
+      <button className="icon-button attach-image" title={label} aria-label={label} onClick={() => actions?.attach(preview!.file)}>
         <i className="codicon codicon-attach" />
       </button>
     </div>

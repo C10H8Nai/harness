@@ -2,7 +2,7 @@ import { CodexAdapter } from '../core/agents/codex';
 // Extension host end-to-end: activation → webview → chat flows, with `vscode` mocked and
 // fake CLIs replaying recorded streams (no quota spent).
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -464,7 +464,7 @@ test('image previews: an untrusted workspace returns an empty answer even for an
     for (const trusted of [false, true]) {
       vscode.mock.trusted = trusted;
       webview.posted.length = 0;
-      webview.send({ type: 'preview', paths: ['test.png'] });
+      webview.send({ type: 'preview', chat: '', paths: ['test.png'] });
       const reply = await until(() => webview.posted.find(m => m.type === 'previews'), 'preview answer');
       assert.equal(reply.items[0].data, trusted ? 'data:image/png;base64,aW1hZ2UgYnl0ZXM=' : '');
     }
@@ -504,6 +504,157 @@ test('links in replies: a markdown link or reference to a project file opens it,
   assert.deepEqual(vscode.mock.external, []);
 
   dispose();
+});
+
+test('shortened paths: one search for repeated clicks, a choice between several, pictures without a clue, new files noticed (P01S33)', async () => {
+  const { last, webview, dispose } = startHost();
+  const at = (...path: string[]) => join(vscode.mock.workspaceDir, ...path);
+  const put = (...path: string[]) => {
+    mkdirSync(dirname(at(...path)), { recursive: true });
+    writeFileSync(at(...path), 'x');
+    return at(...path);
+  };
+  const { mock } = vscode;
+  const created = (path: string) => mock.onCreate.forEach((fn) => fn(vscode.Uri.file(path)));
+  Object.assign(mock, { searches: [], picks: [], opened: [], warnings: [], progress: [], quickPick: undefined });
+  try {
+    webview.send({ type: 'ready' });
+    const chat = (await until(() => last(), 'state')).conversation.id;
+    const first = put('甲', '說明.md');
+    let files = [first];
+    let let_go = () => {};
+    mock.search = () => new Promise((resolve) => (let_go = () => resolve(files)));
+
+    // Clicked twice while it is looked for, and once more after: one search, and it says so once it takes a while.
+    webview.send({ type: 'openFile', path: '說明.md:2' });
+    webview.send({ type: 'openFile', path: '說明.md:2' });
+    await until(() => mock.searches.length, 'the search started');
+    webview.send({ type: 'preview', chat, paths: ['later.png'] });
+    await until(() => mock.progress.length, 'says it is searching');
+    assert.deepEqual(mock.searches, ['**/說明.md'], 'a picture waits its turn');
+    let_go();
+    await until(() => mock.opened.length === 1, 'opened');
+    await until(() => mock.searches.length === 2, 'then the picture');
+    let_go();
+    assert.deepEqual([mock.opened[0].path, mock.opened[0].selection?.startLine], [first, 1]);
+    webview.send({ type: 'openFile', path: '說明.md' });
+    await until(() => mock.opened.length === 2, 'opened again');
+    assert.deepEqual([mock.searches, mock.progress.length], [['**/說明.md', '**/later.png'], 1]);
+
+    // The user adds a second one: the choice shows both, and closing it opens nothing.
+    const second = put('乙', '說明.md');
+    files = [first, second];
+    mock.search = () => files;
+    created(at('other.txt'));
+    webview.send({ type: 'openFile', path: '說明.md' });
+    await until(() => mock.opened.length === 3, 'another file changes nothing');
+    created(second);
+    webview.send({ type: 'openFile', path: '說明.md' });
+    await until(() => mock.picks.length === 1, 'asked');
+    assert.deepEqual(mock.picks[0].sort(), ['乙/說明.md', '甲/說明.md']);
+    mock.quickPick = '乙/說明.md';
+    webview.send({ type: 'openFile', path: '說明.md' });
+    await until(() => mock.opened.length === 4, 'the one chosen');
+    assert.equal(mock.opened[3].path, second);
+    mock.quickPick = undefined;
+    mock.clipboard = 'before';
+    await mock.commands.get('harness.copyLink')!({ link: '說明.md', linkKind: 'file', chat });
+    assert.equal(mock.clipboard, 'before', 'backing out copies nothing');
+
+    // Cancelled while a picture is searched for: no file, no word that it is missing, and the next click is not cancelled too.
+    const third = put('丙', '下一個.md');
+    let done = () => {};
+    mock.search = (glob) => (glob.includes('busy') ? new Promise((resolve) => (done = () => resolve([]))) : [third]);
+    const busy = mock.searches.length;
+    webview.send({ type: 'preview', chat, paths: ['busy.png'] });
+    await until(() => mock.searches.length > busy, 'busy');
+    mock.progress.length = 0;
+    webview.send({ type: 'openFile', path: '沒有.md' });
+    await until(() => mock.progress.length, 'searching');
+    mock.cancelProgress!();
+    await new Promise((r) => setTimeout(r, 50));
+    webview.send({ type: 'openFile', path: '下一個.md' });
+    await new Promise((r) => setTimeout(r, 50));
+    done();
+    await until(() => mock.opened.length === 5, 'the next one opens');
+    assert.deepEqual([mock.warnings, mock.opened[4].path], [[], third]);
+
+    // A folder the chat named before it was there says which of two new files is meant.
+    mock.search = undefined;
+    webview.send({ type: 'send', text: '@claude 會放在 `丁/`', prefs: last()!.prefs });
+    await until(() => last()!.conversation.messages.length > 1 && !last()!.running, 'answered');
+    webview.send({ type: 'openFile', path: '新的.md' });
+    await until(() => mock.warnings.length === 1, 'not there yet');
+    const [meant, other] = [put('丁', '新的.md'), put('戊', '新的.md')];
+    mock.search = () => [other, meant];
+    mock.picks.length = 0;
+    [meant, other].forEach(created);
+    webview.send({ type: 'openFile', path: '新的.md' });
+    await until(() => mock.opened.length === 6 || mock.picks.length, 'opened without asking');
+    assert.equal(mock.opened[5]?.path, meant);
+  } finally {
+    mock.search = undefined;
+    dispose();
+  }
+});
+
+test('pictures by a shortened path: those in place first, the rest in one search, none when several fit (P01S33)', async () => {
+  const { last, webview, dispose } = startHost();
+  const { mock } = vscode;
+  const at = (...path: string[]) => join(mock.workspaceDir, ...path);
+  for (const path of ['root.png', 'art/cover.png', 'a/two.png', 'b/two.png']) {
+    mkdirSync(dirname(at(path)), { recursive: true });
+    writeFileSync(at(path), 'x');
+  }
+  mock.searches.length = 0;
+  mock.search = () => ['art/cover.png', 'a/two.png', 'b/two.png'].map((path) => at(path));
+  try {
+    webview.send({ type: 'ready' });
+    const chat = (await until(() => last(), 'state')).conversation.id;
+    const gone = Array.from({ length: 20 }, (_, i) => `gone-${i}.png`);
+    webview.posted.length = 0;
+    for (const path of [...gone, 'cover.png', 'two.png', 'root.png']) webview.send({ type: 'preview', chat, paths: [path] });
+    const items = () => webview.posted.filter((m) => m.type === 'previews').flatMap((m) => m.items);
+    await until(() => new Set(items().map((i) => i.path)).size === 23, 'every path answered without waiting for a search');
+    assert.deepEqual([items().filter((i) => i.data).map((i) => i.file), mock.searches.length], [['root.png'], 0]);
+    const found = await until(() => items().find((i) => i.path === 'cover.png' && i.data), 'found later');
+    assert.equal(found.file, 'art/cover.png');
+    assert.equal(mock.searches.length, 1);
+    const answers = (path: string) => webview.posted.filter((m) => m.type === 'previews' && m.items[0].path === path).map((m) => [!!m.pending, !!m.items[0].data]);
+    await until(() => answers('two.png').length === 2, 'a last answer for each');
+    assert.deepEqual([answers('cover.png'), answers('two.png')], [[[true, false], [false, true]], [[true, false], [false, false]]], 'two of that name: neither');
+    webview.send({ type: 'lookMedia', chat, path: 'gone.mp3' });
+    webview.send({ type: 'preview', chat, paths: ['gone-1.png'] });
+    await until(() => mock.searches.length === 2, 'only what was not looked for yet');
+    assert.equal(mock.searches[1], '**/gone.mp3');
+    // Only the first folder is searched unasked, and a share a search led to is not read.
+    assert.deepEqual(new Set(mock.searchedIn.slice(-2)), new Set(['test-project']));
+    mock.search = () => ['\\\\host\\share\\far.png', '\\\\host\\share\\far.mp3'];
+    webview.posted.length = 0;
+    webview.send({ type: 'preview', chat, paths: ['far.png'] });
+    webview.send({ type: 'lookMedia', chat, path: 'far.mp3' });
+    const far = await until(() => (webview.posted.filter((m) => 'path' in m || m.type === 'previews').length === 4 ? webview.posted : undefined), 'two answers each');
+    assert.deepEqual(far.flatMap((m) => (m.type === 'previews' ? [m.items[0].file ?? '-'] : m.type === 'mediaLook' ? [m.file ?? m.look] : [])).sort(), ['-', '-', 'missing', 'missing']);
+    // A picture on screen is that file: once it is gone, a copy of its name elsewhere doesn't open.
+    mock.search = () => [at('backup/art/cover.png')];
+    mkdirSync(dirname(at('backup/art/cover.png')), { recursive: true });
+    renameSync(at('art/cover.png'), at('backup/art/cover.png'));
+    Object.assign(mock, { executed: [], warnings: [] });
+    webview.send({ type: 'openFile', path: 'art/cover.png', exact: true });
+    await until(() => mock.warnings.length === 1, 'said to be gone');
+    assert.deepEqual(mock.executed, []);
+    webview.send({ type: 'openFile', path: 'art/cover.png' });
+    await until(() => mock.executed.length === 1, 'by its name it is found');
+    // A chat this tab has left: whole paths still work, nothing is guessed from the one it shows now.
+    webview.posted.length = 0;
+    webview.send({ type: 'preview', chat: 'another', paths: ['cover.png'] });
+    webview.send({ type: 'preview', chat: 'another', paths: ['root.png'] });
+    await until(() => items().length === 2, 'answered');
+    assert.deepEqual(items().map((i) => !!i.data).sort(), [false, true]);
+  } finally {
+    mock.search = undefined;
+    dispose();
+  }
 });
 
 test('english UI: the view state, page language, handoff prompt and labels follow harness.language', async () => {
