@@ -70,7 +70,7 @@ test('looks: the user gets a name too; agents learn it and can’t take it', () 
 test('looks: the user picks a title; cleared, their name stands in, then a plain word', () => {
   // Never set: CEO, word for word as before.
   assert.deepEqual(addressed({}), { kind: 'default' });
-  assert.equal(prompts().parallelNote, '\n(The CEO addressed this message to several agents: they reply in parallel.)');
+  assert.equal(prompts().parallelNote(['Claude', 'Codex']), '\n(The CEO addressed this message to Claude, Codex: they reply in parallel.)');
   assert.equal(t().notices.stopQueued, 'the CEO has a new message, it goes first.');
   assert.match(prompts().lead('x', 'r'), /^\[CEO\] : x\n\nThe CEO gave this/);
   const cases: [AgentLook, string, RegExp][] = [

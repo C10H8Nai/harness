@@ -232,11 +232,11 @@ export class ChatSession {
       }
       // Busy recipients keep a pending copy. Others answer aside, read-only, even when the work ended while the
       // router was choosing: what was sent ahead keeps its rules.
-      const idle = r.to.filter((agent) => !this.orch.hang(id, text, agent, sent));
+      const idle = r.to.filter((agent) => !this.orch.hang(id, text, agent, sent, r.together, r.gone));
       found(r.to.filter((agent) => !idle.includes(agent)));
       this.persist();
       this.changed();
-      if (idle.length) await this.orch.ask(text, prefs, idle, id);
+      if (idle.length) await this.orch.ask(text, prefs, idle, id, r.together, r.gone);
     } finally {
       found([]);
     }

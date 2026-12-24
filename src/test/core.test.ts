@@ -43,7 +43,7 @@ import { exhaustedUntil, quotaError } from '../core/quota';
 import { manualMembers, registerMembers } from '../core/roster';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
 import { appendDraft, contextText, latestSubagents, menuLeft, messageRows, subagentTime, toolIcon } from '../webview/util';
-import { AGENT_IDS, AGENT_LABELS, COMMAND_QUERY, commandName, messageText, parseNativeCommand, stopWork, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type AgentSession, type Autonomy, type BackgroundTask, type ChatMessage, type Conversation, type NativeCommand, type Prefs, type RunInbox, type RunRequest, type ToolPart } from '../core/types';
+import { AGENT_IDS, AGENT_LABELS, COMMAND_QUERY, commandName, inboxText, messageText, parseNativeCommand, stopWork, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type AgentSession, type Autonomy, type BackgroundTask, type ChatMessage, type Conversation, type InboxText, type NativeCommand, type Prefs, type RunInbox, type RunRequest, type ToolPart } from '../core/types';
 import { MemberQuestions } from '../core/memberQuestions';
 
 const pkg = require('../../package.json');
@@ -1229,7 +1229,10 @@ test('codex steer: two early messages wait for turn/started and are sent one at 
   assert.ok(inbox.write, 'available before acquire');
   const cuts: string[] = [];
   // One taken back before its turn to be written doesn't hold up the next (P01S25C03).
-  const writes = ['one', 'withdrawn', 'two'].map((text) => inbox.write!(text, () => cuts.push(text), () => text !== 'withdrawn'));
+  // Its words are asked for as it is written: they may change while it waits (P01S25C04).
+  let sent = false;
+  const writes = ['one', 'withdrawn', 'two'].map((text) => inbox.write!(() => (sent ? text : 'too early'), () => cuts.push(text), () => text !== 'withdrawn'));
+  sent = true;
   await eventually(() => cuts.length === 2, 'both taken while still active');
   writeFileSync(hold, '');
   assert.ok((await run).ok);
@@ -4550,8 +4553,8 @@ test('P01S04C05: Gemini reads messages in the turn; what it was saying ends abov
   const seen: AgentEvent[] = [];
   const cuts: string[] = [];
   const results: Promise<string>[] = [];
-  const write = (text: string, claim = true) => {
-    results.push(inbox.write!(text, () => cuts.push(text + ' | ' + seen.map((e) => (e.kind === 'text' ? e.delta : e.kind === 'tool' ? e.id : '')).join('')), () => claim));
+  const write = (text: string, claim = true, words: InboxText = text) => {
+    results.push(inbox.write!(words, () => cuts.push(text + ' | ' + seen.map((e) => (e.kind === 'text' ? e.delta : e.kind === 'tool' ? e.id : '')).join('')), () => claim));
   };
   const adapter = new GeminiAdapter(() => fake.bin);
   const run = adapter.run({ prompt: 'x', cwd: fake.dir, autonomy: 'full', inbox }, (e) => {
@@ -4561,8 +4564,10 @@ test('P01S04C05: Gemini reads messages in the turn; what it was saying ends abov
   }, new AbortController().signal);
   await eventually(() => !!inbox.write, 'the inbox');
   // Before the CLI has started: held, so one taken back is never sent.
-  write('at the start');
+  let start = 'as it was sent';
+  write('at the start', true, () => start);
   write('taken back', false);
+  start = 'at the start';
   const out = await run;
   assert.ok(out.ok, out.error);
   assert.deepEqual(cuts, ['at the start | 1. One, two.', 'during a tool | 1. One, two.Noted.t1', 'while thinking | 1. One, two.Noted.t1t2']);
@@ -5526,7 +5531,7 @@ function memberPage(names = ['a', 'b', 'c', 'd', 'e']) {
     const agent = name as AgentId;
     const owner: ChatMessage = { id: name, role: 'agent', agent, parts: [], status: 'streaming', createdAt: 0 };
     const inputs: string[] = [];
-    const inbox: RunInbox = { write: async (text) => { inputs.push(text); return 'adopted'; } };
+    const inbox: RunInbox = { write: async (text) => { inputs.push(inboxText(text)); return 'adopted'; } };
     const run = registry.open(agent, owner, inbox);
     const call = (name: 'ask_member' | 'reply_member', args: object) => {
       const log: any[] = [];
@@ -5857,7 +5862,7 @@ function memberSession(autonomy: Autonomy = 'readonly', local = false) {
     run(req, _event, signal) {
       if (agent === 'codex') peak = Math.max(peak, ++concurrent);
       const inputs: string[] = [];
-      if (req.inbox) req.inbox.write = async (text, taken) => { inputs.push(text); taken?.(false); return 'adopted'; };
+      if (req.inbox) req.inbox.write = async (text, taken) => { inputs.push(inboxText(text)); taken?.(false); return 'adopted'; };
       return new Promise((resolve) => {
         const finish = (text = 'ok', error?: string, usage?: { input: number; output: number; cached: number }) => {
           if (agent === 'codex') concurrent--;

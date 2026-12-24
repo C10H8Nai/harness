@@ -63,9 +63,7 @@ export const ru: Prompts = {
   noTeammates: 'Участники этого чата изменились: других участников сейчас нет.',
   said,
 
-  get parallelNote() {
-    return `\n(${ceo('nom', true)} адресовал это сообщение нескольким агентам — они отвечают параллельно.)`;
-  },
+  parallelNote: (names) => `\n(${ceo('nom', true)} адресовал это сообщение нескольким агентам: ${names.join(', ')} — они отвечают параллельно.)`,
   get userTag() {
     return userTag('Пользователь');
   },
