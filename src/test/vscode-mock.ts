@@ -24,8 +24,24 @@ export class Uri {
 
 export class Disposable {
   constructor(private readonly fn: () => void) {}
+  static from(...all: { dispose(): void }[]) {
+    return new Disposable(() => all.forEach((d) => d.dispose()));
+  }
   dispose() {
     this.fn();
+  }
+}
+
+export class RelativePattern {
+  constructor(readonly base: { name: string }, readonly pattern: string) {}
+}
+
+export class CancellationTokenSource {
+  private readonly fns: (() => void)[] = [];
+  readonly token = { isCancellationRequested: false, onCancellationRequested: (fn: () => void) => void this.fns.push(fn) };
+  cancel() {
+    this.token.isCancellationRequested = true;
+    for (const fn of this.fns) fn();
   }
 }
 
@@ -65,12 +81,25 @@ export const mock = {
   commands: new Map<string, (...a: any[]) => any>(),
   panels: [] as ReturnType<typeof fakePanel>[],
   executed: [] as string[],
-  opened: [] as { path: string; selection?: Range }[],
+  opened: [] as { path: string; selection?: Range; viewColumn?: number }[],
   warnings: [] as string[],
   confirmNextWarning: false,
   clipboard: '',
   /** Answers for the next pickers and prompts: an item's label or id, a string, a button label. */
   quickPick: undefined as string | undefined,
+  /** The labels each picker offered. */
+  picks: [] as string[][],
+  /** Searches of the project so far, by glob, and what the next ones find: absolute paths. */
+  searches: [] as string[],
+  /** For each of them, the workspace folder searched; `*`: all. */
+  searchedIn: [] as string[],
+  search: undefined as ((glob: string) => string[] | Promise<string[]>) | undefined,
+  /** Who watches the project's files: for new ones, and for those gone. */
+  onCreate: new Set<(uri: Uri) => void>(),
+  onDelete: new Set<(uri: Uri) => void>(),
+  /** Titles of the progress notifications, and what cancels the latest. */
+  progress: [] as string[],
+  cancelProgress: undefined as (() => void) | undefined,
   inputBox: undefined as string | undefined,
   infoButton: undefined as string | undefined,
   infos: [] as string[],
@@ -229,7 +258,25 @@ export const workspace = {
     },
     stat: async (u: Uri) => stat(u.fsPath),
   },
-  findFiles: async () => [] as Uri[],
+  findFiles: async (include: string | RelativePattern, _exclude?: string, _max?: number, token?: { isCancellationRequested: boolean }) => {
+    const glob = typeof include === 'string' ? include : include.pattern;
+    mock.searches.push(glob);
+    mock.searchedIn.push(typeof include === 'string' ? '*' : include.base.name);
+    const found = (await mock.search?.(glob)) ?? [];
+    return token?.isCancellationRequested ? [] : found.map((path) => Uri.file(path));
+  },
+  createFileSystemWatcher: () => {
+    // Its own listeners only: the host of the test before may still be closing.
+    const own: Disposable[] = [];
+    const on = (fns: Set<(uri: Uri) => void>) => (fn: (uri: Uri) => void) => {
+      const listener = new Disposable(() => fns.delete(fn));
+      fns.add(fn);
+      own.push(listener);
+      return listener;
+    };
+    return { onDidCreate: on(mock.onCreate), onDidDelete: on(mock.onDelete), dispose: () => own.forEach((d) => d.dispose()) };
+  },
+  onDidChangeWorkspaceFolders: () => new Disposable(() => {}),
 };
 
 const outputChannel = () => ({ info: () => {}, error: () => {}, show: () => {}, dispose: () => {} });
@@ -254,8 +301,8 @@ export const window = {
     panel.setActive(true);
     return panel;
   },
-  showTextDocument: async (uri: Uri, opts?: { selection?: Range }) => {
-    mock.opened.push({ path: uri.fsPath, selection: opts?.selection });
+  showTextDocument: async (uri: Uri, opts?: { selection?: Range; viewColumn?: number }) => {
+    mock.opened.push({ path: uri.fsPath, selection: opts?.selection, viewColumn: opts?.viewColumn });
   },
   showWarningMessage: async (m: string, options?: { modal?: boolean }, button?: string) => {
     mock.warnings.push(m);
@@ -272,10 +319,15 @@ export const window = {
     mock.infos.push(m);
     return buttons.find((b) => b === mock.infoButton);
   },
-  /** Runs the task at once; nothing cancels it. */
-  withProgress: async (_: unknown, task: (progress: { report(v: unknown): void }, token: { onCancellationRequested(fn: () => void): void }) => Promise<unknown>) =>
-    task({ report: () => {} }, { onCancellationRequested: () => {} }),
-  showQuickPick: async (items: { label: string; id?: string }[]) => items.find((i) => i.id === mock.quickPick || i.label === mock.quickPick),
+  /** Runs the task at once; `mock.cancelProgress` cancels it. */
+  withProgress: async (o: { title?: string }, task: (progress: { report(v: unknown): void }, token: { onCancellationRequested(fn: () => void): void }) => Promise<unknown>) => {
+    mock.progress.push(o.title ?? '');
+    return task({ report: () => {} }, { onCancellationRequested: (fn) => void (mock.cancelProgress = fn) });
+  },
+  showQuickPick: async (items: { label: string; id?: string }[]) => {
+    mock.picks.push(items.map((i) => i.label));
+    return mock.quickPick === undefined ? undefined : items.find((i) => i.id === mock.quickPick || i.label === mock.quickPick);
+  },
   createQuickPick: () => quickInput('pick'),
   createInputBox: () => quickInput('input'),
   showInputBox: async () => mock.inputBox,

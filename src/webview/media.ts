@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import type { MediaLook, MediaProblem, MediaRequest, MediaSource, Volume } from '../core/media';
 import type { ToWebview } from '../protocol';
+import { currentChat } from './previews';
 import { post } from './vscode';
 
 /** A value every player on the panel shares. */
@@ -20,7 +21,8 @@ function shared<T>(value: T) {
   };
 }
 
-const looks = shared<ReadonlyMap<string, MediaLook | MediaProblem>>(new Map());
+/** By chat, as for pictures. `file`: the one the player is for. */
+const looks = shared<ReadonlyMap<string, { look: MediaLook | MediaProblem; file: string }>>(new Map());
 type Opened = MediaSource | MediaProblem | 'same';
 const opening = new Map<number, (source: Opened) => void>();
 let requests = 0;
@@ -33,9 +35,12 @@ window.addEventListener('message', ({ data }: MessageEvent<ToWebview>) => {
       const { keys, files } = volumes.get();
       // A file never set takes the default when it shows up: a new default is for the players after it.
       const next = own ? new Map(files).set(key, own) : files.has(key) ? files : new Map(files).set(key, { level, muted: false });
-      volumes.set({ keys: new Map(keys).set(data.path, key), files: next });
+      volumes.set({ keys: new Map(keys).set(data.file ?? data.path, key), files: next });
     }
-    looks.set(new Map(looks.get()).set(data.path, data.look));
+    const key = `${data.chat}\n${data.path}`;
+    // What plays goes on while the project is searched for it again.
+    if (data.pending && looks.get().has(key)) return;
+    looks.set(new Map(looks.get()).set(key, { look: data.look, file: data.file ?? data.path }));
   }
   // The same file set in another chat.
   if (data?.type === 'mediaVolumes') {
@@ -49,14 +54,14 @@ window.addEventListener('message', ({ data }: MessageEvent<ToWebview>) => {
   if (data?.type === 'stopMedia') active?.release();
 });
 
-export const lookMedia = (path: string): void => post({ type: 'lookMedia', path });
+export const lookMedia = (path: string): void => post({ type: 'lookMedia', chat: currentChat(), path });
 
 /** Read again for every player that comes near: the file may have been made anew since an earlier message. */
-export function useMediaLook(path: string, near: boolean): MediaLook | MediaProblem | undefined {
+export function useMediaLook(path: string, near: boolean): { look: MediaLook | MediaProblem; file: string } | undefined {
   useEffect(() => {
     if (near) lookMedia(path);
   }, [path, near]);
-  return looks.use().get(path);
+  return looks.use().get(`${currentChat()}\n${path}`);
 }
 
 /** Takes a request back, also one without an answer yet: then none comes. */

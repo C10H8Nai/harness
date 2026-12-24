@@ -4,6 +4,8 @@ import type { ToWebview } from '../protocol';
 import { post } from './vscode';
 
 interface Preview {
+  /** The file it shows, which the same path may not mean later or in another chat. */
+  file: string;
   src: string;
   width: number;
   height: number;
@@ -18,14 +20,14 @@ function checksum({ data }: ImageData): number {
 }
 
 /** Keep original dimensions for attachment labels, but retain only the thumbnail for large stills. */
-async function thumbnail(data: string): Promise<Preview | null> {
+async function thumbnail(data: string, file: string): Promise<Preview | null> {
   if (!data) return null;
   const image = new Image();
   image.src = data;
   await image.decode();
   const { naturalWidth: width, naturalHeight: height } = image;
   // A canvas holds only the first frame, so animations are told apart by their bytes.
-  if (data.startsWith('data:image/gif;')) return { src: data, width, height, look: data };
+  if (data.startsWith('data:image/gif;')) return { file, src: data, width, height, look: data };
   const scale = Math.min(1, 1024 / Math.max(width, height));
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(width * scale));
@@ -34,24 +36,34 @@ async function thumbnail(data: string): Promise<Preview | null> {
   if (!context) return null;
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
   const look = [data.slice(0, data.indexOf(';')), width, height, checksum(context.getImageData(0, 0, canvas.width, canvas.height))].join(' ');
-  return { src: scale < 1 ? canvas.toDataURL('image/png') : data, width, height, look };
+  return { file, src: scale < 1 ? canvas.toDataURL('image/png') : data, width, height, look };
+}
+
+// A short path may name another file in another chat, so what is kept goes by chat.
+let chat = '';
+const inChat = (path: string) => `${chat}\n${path}`;
+export const currentChat = (): string => chat;
+/** Called before the panel shows another chat. */
+export function enterChat(id: string): void {
+  chat = id;
 }
 
 // undefined while loading, null for a missing or undecodable file. One result updates every visible mention.
 const cache = new Map<string, Preview | null>();
 const listeners = new Map<string, Set<() => void>>();
 const queued = new Set<string>();
+// By chat too: the answer for the chat before must not count as the one for this chat.
 const loading = new Set<string>();
 
 // Bound the number of full-size images in transit. Serialize refreshes of a given path through decode.
 function pump() {
   for (const path of queued) {
     if (loading.size >= 2) break;
-    if (loading.has(path)) continue;
+    if (loading.has(inChat(path))) continue;
     queued.delete(path);
     if (!listeners.has(path)) continue;
-    loading.add(path);
-    post({ type: 'preview', paths: [path] });
+    loading.add(inChat(path));
+    post({ type: 'preview', chat, paths: [path] });
   }
 }
 
@@ -77,14 +89,17 @@ window.addEventListener('message', (e: MessageEvent<ToWebview>) => {
       if (!path) continue;
       // A picture already on screen stays there until its new version arrives.
       if (listeners.has(path)) request(path);
-      else cache.delete(path);
+      else cache.delete(inChat(path));
     }
   }
   if (e.data?.type !== 'previews') return;
-  for (const { path, data } of e.data.items) {
-    void thumbnail(data).catch(() => null).then(preview => {
-      loading.delete(path);
-      cache.set(path, preview);
+  const { chat: from, pending } = e.data;
+  for (const { path, data, file = path } of e.data.items) {
+    void thumbnail(data, file).catch(() => null).then(preview => {
+      const key = `${from}\n${path}`;
+      loading.delete(key);
+      // A picture on screen stays while the project is searched for it again.
+      if (!pending || !cache.get(key)) cache.set(key, preview);
       for (const notify of listeners.get(path) ?? []) notify();
       pump();
     });
@@ -97,9 +112,9 @@ export function usePreview(file: string | undefined, refresh = false) {
   const subscribe = useCallback((notify: () => void) => {
     return path ? listen(path, notify) : () => {};
   }, [path]);
-  const preview = useSyncExternalStore(subscribe, () => path ? cache.get(path) : null);
+  const preview = useSyncExternalStore(subscribe, () => path ? cache.get(inChat(path)) : null);
   useEffect(() => {
-    if (path && (refresh || (!cache.has(path) && !loading.has(path)))) request(path);
+    if (path && (refresh || (!cache.has(inChat(path)) && !loading.has(inChat(path))))) request(path);
   }, [path, refresh]);
   return preview;
 }
@@ -118,7 +133,7 @@ export function useGivesWay(file: string, preview: Preview | null | undefined, n
     return () => stops.forEach((stop) => stop());
   }, [others]);
   return useSyncExternalStore(subscribe, () => others.some((other) => {
-    const copy = cache.get(other);
-    return other === path || (copy === undefined ? queued.has(other) || loading.has(other) : !!copy && copy.look === preview?.look);
+    const copy = cache.get(inChat(other));
+    return other === path || (copy === undefined ? queued.has(other) || loading.has(inChat(other)) : !!copy && copy.look === preview?.look);
   }));
 }

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { ATTACH_DIR, imagePreview, onAgentsHost, pickedImage, previewPath, promptPath, saveAttachment } from '../core/attach';
 import { MediaPlayback, playback, rememberVolume, startVolume, volumeKey, type MediaLook, type MediaSource, type Probe, type Volumes } from '../core/media';
-import { fileLink, splitAttachments } from '../core/paths';
+import { namedFiles } from '../core/fileRefs';
+import { fileLink, isFileRef, splitAttachments } from '../core/paths';
 import { pinMedia, replyImages } from '../webview/replyImages';
 import type { ChatMessage } from '../core/types';
 
@@ -57,6 +58,75 @@ test('attachments: files on disk are named by path, files that arrive as bytes a
   assert.ok(!onAgentsHost('https', false));
 });
 
+test('file references: what a chat named finds a shortened path, within the project and its drive (P01S33)', async () => {
+  const above = mkdtempSync(join(tmpdir(), 'harness-refs-'));
+  const cwd = join(above, 'project');
+  const put = (...path: string[]) => {
+    const file = join(above, ...path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, '');
+    return file;
+  };
+  const says = (...texts: string[]) => texts.map((text, i) => ({ id: `${i}`, role: 'agent', status: 'done', createdAt: 0, parts: [{ type: 'text', text }] }) as ChatMessage);
+  const card = put('project', 'team', '聖誕 賀卡', '教學.png');
+  const code = put('project', 'app', 'src', 'main.ts');
+  put('project', 'backup', 'src', 'main.ts');
+  const [a, b] = ['甲', '乙'].map((dir) => put('project', 'docs', dir, '說明.md'));
+  put('cover.png');
+  const outside = put('elsewhere', 'deep', 'notes.md');
+  put('elsewhere', 'top.md');
+
+  assert.deepEqual(await namedFiles('聖誕 賀卡/教學.png', cwd, []), [], 'nothing named yet');
+  assert.deepEqual(await namedFiles('聖誕 賀卡/教學.png', cwd, says('都在 `team/聖誕 賀卡`：')), [card], 'under a folder named above');
+  assert.deepEqual(await namedFiles('教學.png', cwd, says('圖放在team/聖誕\n[here](team/%E8%81%96%E8%AA%95%20%E8%B3%80%E5%8D%A1/)')), [card]);
+  // A whole path says which one it is, also when another folder the chat named holds one of that name.
+  const both = says('changed `app/src/main.ts:12`', 'and `backup/src` stays');
+  assert.deepEqual(await namedFiles('src/main.ts', cwd, both), [code]);
+  assert.deepEqual(await namedFiles('main.ts', cwd, says('see backup/ and `app/src`, `backup/src`')), [join(cwd, 'backup', 'src', 'main.ts'), code], 'several: latest first');
+  assert.deepEqual(await namedFiles('說明.md', cwd, says('`docs/乙`', '`docs/甲`')), [a, b]);
+  // From the project up is not the project's business; a path outside stands for its own folder only.
+  assert.deepEqual(await namedFiles('cover.png', cwd, says(`\`${card}\``)), []);
+  assert.deepEqual(await namedFiles('notes.md', cwd, says(`\`${outside}\``)), [outside]);
+  assert.deepEqual(await namedFiles('top.md', cwd, says(`\`${outside}\``)), []);
+  assert.deepEqual(await namedFiles('../cover.png', cwd, says('`docs/甲`')), [join(above, 'cover.png')], 'as written');
+  // A path with spaces is one path, in code, as a tool's work and in plain text; what a link shows is none.
+  const spaced = put('project', 'docs', 'My Files', 'plan.md');
+  put('project', 'Files', 'plan.md');
+  const old = put('project', 'docs', 'My Old Files', 'done.md');
+  put('project', 'Files', 'done.md');
+  assert.deepEqual(await namedFiles('done.md', cwd, says('`docs/My Old Files/done.md`')), [old], 'none of its words is a path');
+  for (const text of ['`docs/My Files/plan.md:3`', '"docs/My Files/plan.md"', '[Files/plan.md](<docs/My Files/plan.md>)', '[`Files/plan.md`](docs/My%20Files/plan.md#L2)']) {
+    assert.deepEqual(await namedFiles('plan.md', cwd, says(text)), [spaced], text);
+  }
+  const edited = says('');
+  edited[0].parts.push({ type: 'tool', id: 't', name: 'Edit', detail: spaced, status: 'ok' });
+  assert.deepEqual(await namedFiles('plan.md', cwd, edited), [spaced]);
+  assert.deepEqual(await namedFiles('plan.md', cwd, says('放在 docs/My Files/plan.md')), [], 'not taken for Files/plan.md');
+  assert.deepEqual(await namedFiles('plan.md', cwd, says('`git diff "docs/My Files/plan.md" Files/plan.md`')), [join(cwd, 'Files', 'plan.md'), spaced], 'a command names each');
+  // Files and folders the chat named before they were there.
+  const early = says('will write `甲甲/a.md`, `乙乙/a.md` and more in `丙丙/`');
+  const one = put('project', '甲甲', 'a.md');
+  assert.deepEqual(await namedFiles('a.md', cwd, early, 0), [one]);
+  const two = put('project', '乙乙', 'a.md');
+  assert.deepEqual(await namedFiles('a.md', cwd, early, 0), [two, one]);
+  assert.deepEqual(await namedFiles('b.md', cwd, early, 0), []);
+  const three = put('project', '丙丙', 'b.md');
+  assert.deepEqual(await namedFiles('b.md', cwd, early, 1), [three]);
+
+  // A tool names files too, and a message that grows is read again.
+  const live = says('');
+  assert.deepEqual(await namedFiles('main.ts', cwd, live), []);
+  live[0].parts.push({ type: 'tool', id: 't', name: 'Edit', detail: code, status: 'ok' });
+  assert.deepEqual(await namedFiles('main.ts', cwd, live), [code]);
+
+  for (const ref of ['docs/設計稿.md:12', 'docs/設計 稿.md:12', 'docs\\設計 稿.md:3-8', '2026/guide.md:8', 'D:\\work\\my docs\\guide.md:8', './a.ts', 'src/a.ts:4:2', 'docs/v1.0 final.md', '圖 B.png', 'half B.mp4', 'docs/My Files/cover.png', 'video/mug 2026-12-16 01-26-02.mkv', 'C:\\Pics\\My Shot.JPG']) {
+    assert.ok(isFileRef(ref), ref);
+  }
+  for (const text of ['node tools/a.mjs', 'tools/a.mjs --fix b.ts', './run.sh docs/a.md', 'C:\\node\\node.exe a.js', '1.0.rc1', 'npm test', 'https://example.com/a.md', 'git diff docs/cover.png', 'ffmpeg -i intro.wav intro.mp3', 'python studio.py pose 圖.png', 'rm cover.png', 'a.png, b.png']) {
+    assert.ok(!isFileRef(text), text);
+  }
+});
+
 test('a picture picked from a reply: named in place inside the project, copied in from outside it', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'harness-pick-'));
   writeFileSync(join(cwd, '圖 1.png'), 'inside');
@@ -99,7 +169,7 @@ test('reply images: use Markdown destinations, skip fenced examples and URLs, an
   const m: ChatMessage = {
     id: 'r', role: 'agent', status: 'done', createdAt: 0,
     parts: [
-      { type: 'text', text: '`./old.png` [still](<作品/圖 1.jpg>) [site](https://example.org/a.png)' },
+      { type: 'text', text: '`./old.png` [still](<作品/圖 1.jpg>) [site](https://example.org/a.png) `git diff docs/cover.png` `ffmpeg -i intro.wav intro.mp3`' },
       { type: 'tool', id: 't', name: 'draw', status: 'ok' },
       { type: 'text', text: '![圖](old.png) [圖二](b%20c.webp) `C:\\art\\新 圖.GIF` `https://example.org/b.png`\n\n~~~\n![no](fake.png) `skip.bmp`\n~~~\n\n    [no](example.jpg)' },
     ],

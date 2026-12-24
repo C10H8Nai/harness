@@ -18,6 +18,7 @@ import { MessageActions, MessageView, RoundHeader } from './components/MessageVi
 import type { ReviewChoice } from './components/ReviewPicker';
 import { StopChoice, type StopChoosing } from './components/StopChoice';
 import { TrustNotice } from './components/TrustNotice';
+import { enterChat } from './previews';
 import { pageSuggestion } from './suggestion';
 import { messageRows, type Piece } from './util';
 import { loadUiState, post, saveUiState } from './vscode';
@@ -86,7 +87,10 @@ export function App() {
         if (waiting && e.data.type === 'stateDelta') return;
         const next = receiver.receive(e.data);
         waiting = !next;
-        if (next) setState(next);
+        if (next) {
+          enterChat(next.conversation.id);
+          setState(next);
+        }
         else sync();
       }
       if (e.data?.type === 'turnStop') {
@@ -240,7 +244,7 @@ export function App() {
   );
 
   return (
-    <div className="app">
+    <div className="app" data-vscode-context={JSON.stringify({ chat: conversationId })}>
       <LookStyles looks={state.looks} />
       <Header state={{ ...state, agents }} prefs={prefs} onPrefs={updatePrefs} onStop={blocked ? undefined : stopRuns} />
       {(state.historyBlock || state.historyProblem) && (

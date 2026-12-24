@@ -12,16 +12,16 @@ const IDLE_MS = 60_000;
 export function MediaPlayer({ path, missing, onPlay }: { path: string; missing?: ReactNode; onPlay?: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   const near = useNear(box);
-  const look = useMediaLook(path, near);
+  const { look, file = path } = useMediaLook(path, near) ?? {};
   return (
     <div className="media-slot" ref={box}>
       {look === undefined ? null : look === 'missing' ? missing : typeof look === 'string' ? (
         <div className="media-player">
-          <Name path={path} />
-          <Problem path={path} problem={look} />
+          <Name path={file} />
+          <Problem path={file} problem={look} />
         </div>
       ) : (
-        <Player path={path} look={look} onPlay={onPlay} />
+        <Player key={file} path={file} look={look} onLook={() => lookMedia(path)} onPlay={onPlay} />
       )}
     </div>
   );
@@ -52,13 +52,14 @@ function Problem({ path, problem }: { path: string; problem: MediaProblem }) {
     <div className="media-note" role="status">
       <span>{problem === 'ffmpeg' ? s.ffmpeg : problem === 'missing' ? t().host.fileNotFound(path) : s.broken}</span>
       {problem !== 'missing' && (
-        <button className="link-button" onClick={() => post({ type: 'openFile', path })}>{s.openOutside}</button>
+        <button className="link-button" onClick={() => post({ type: 'openFile', path, exact: true })}>{s.openOutside}</button>
       )}
     </div>
   );
 }
 
-function Player({ path, look, onPlay }: { path: string; look: MediaLook; onPlay?: () => void }) {
+/** `path`: the file it is for. `onLook`: read it again, by the path the message has. */
+function Player({ path, look, onLook, onPlay }: { path: string; look: MediaLook; onLook: () => void; onPlay?: () => void }) {
   const s = t().message.media;
   const volume = useVolume(path);
   const element = useRef<HTMLVideoElement>(null);
@@ -151,7 +152,7 @@ function Player({ path, look, onPlay }: { path: string; look: MediaLook; onPlay?
       if (held) drop();
       if (!same) {
         renew(got.stamp);
-        if (look.stamp !== got.stamp) lookMedia(path);
+        if (look.stamp !== got.stamp) onLook();
       }
       setBusy(true);
       source.current = { ...got, id };
@@ -305,7 +306,7 @@ function Player({ path, look, onPlay }: { path: string; look: MediaLook; onPlay?
           aria-label={s.volume}
           onChange={(e) => setVolume(path, { level: Number(e.target.value), muted: false })}
         />
-        <button className="icon-button" title={s.openOutside} aria-label={s.openOutside} onClick={() => post({ type: 'openFile', path })}>
+        <button className="icon-button" title={s.openOutside} aria-label={s.openOutside} onClick={() => post({ type: 'openFile', path, exact: true })}>
           <i className="codicon codicon-link-external" />
         </button>
       </div>

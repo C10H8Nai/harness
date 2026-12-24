@@ -1,5 +1,5 @@
 import MarkdownIt from 'markdown-it';
-import { fileLink, imagePath, mediaPath } from '../core/paths';
+import { fileLink, imagePath, isFileRef, mediaPath } from '../core/paths';
 import { stripPlanBlock } from '../core/plan';
 import { hidePartialSuggestion } from '../core/suggestion';
 import type { ChatMessage } from '../core/types';
@@ -17,7 +17,7 @@ function* references(text: string) {
         yield fileLink(token.attrGet('href') ?? '');
       } else if (token.type === 'link_close') inLink = false;
       else if (token.type === 'image') yield fileLink(token.attrGet('src') ?? '');
-      else if (!inLink && token.type === 'code_inline') yield token.content;
+      else if (!inLink && token.type === 'code_inline' && isFileRef(token.content)) yield token.content;
     }
   }
 }

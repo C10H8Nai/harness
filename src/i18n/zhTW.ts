@@ -434,6 +434,8 @@ export const zhTW: Strings = {
     shared: { busy: '其他視窗使用中', conflict: '衝突副本，僅供檢視', broken: '部分歷史紀錄無法讀取。', removed: '這段對話已刪除。', occupied: '這段對話正在另一個視窗使用中', retry: '重試存檔' },
     chatNotFound: '找不到這個對話。',
     fileNotFound: (file) => `找不到檔案：${file}`,
+    findingFile: (file) => `正在尋找檔案：${file}…`,
+    whichFile: (file) => `有好幾個檔案符合 ${file}，請選一個`,
     notOpened: (file) => `無法用系統預設程式開啟：${file}`,
     attachSkipped: (name) => `無法附加 ${name}：檔案是空的、超過 25 MB，或無法儲存`,
     statusBusy: '團隊工作中：開啟對話',

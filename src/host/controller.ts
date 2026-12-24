@@ -55,6 +55,7 @@ import { BRIDGE_BRANDS, bridgeDraft, descriptorDir, guideUri, onboardingText } f
 import type { Conversation } from '../core/types';
 import { ConversationStore } from './store';
 import { HistorySearch } from './historySearch';
+import { FileSearch } from './fileSearch';
 import { manageHistory } from './historyActions';
 import { renderHtml } from './html';
 import { TelegramService } from './telegram/service';
@@ -64,6 +65,8 @@ const DEFAULT_PREFS: Prefs = { mode: 'auto', profile: 'balanced', autonomy: 'aut
 const RUNS_AGENTS = new Set<ToHost['type']>(['send', 'nativeCommand', 'review', 'fix', 'rerun', 'debate', 'continueTeam', 'recheck']);
 /** What the host puts into a chat's input for the user to finish and send. */
 type InputMessage = Extract<ToWebview, { type: 'mention' | 'draft' }>;
+/** A click that takes longer than this to find its file says what it is waiting for. */
+const SLOW_SEARCH_MS = 500;
 /** Quotas go stale when the CLIs are also used outside Harness, so they are re-read now and then (no model calls). */
 const LIMITS_POLL_MS = 5 * 60_000;
 const LIMITS_MIN_GAP_MS = 60_000;
@@ -115,6 +118,11 @@ export class Controller implements vscode.Disposable {
   private extra = new Map<AgentId, ExtraAgentSetting>();
   private readonly store: ConversationStore;
   private readonly media: MediaPlayback;
+  private readonly files = new FileSearch((e) => this.log.error(`file search: ${String(e)}`));
+  /** Files being opened: a second click on a slow one joins the first. */
+  private readonly opening = new Map<string, Promise<void>>();
+  /** Pictures a search found are read one after another: they all turn up at once. */
+  private lateShow: Promise<unknown> = Promise.resolve();
   private readonly search: HistorySearch;
   private readonly sessions = new Set<ChatSession>();
   private readonly releasing = new Set<ChatSession>();
@@ -504,8 +512,9 @@ export class Controller implements vscode.Disposable {
       }
       if (m.type !== 'ready' && session === this.sidebar) this.sidebarTouched = true;
       const action = m.type === 'attach' ? this.attachFiles(webview, m)
-        : m.type === 'preview' ? this.previews(webview, m.paths)
-        : m.type === 'lookMedia' || m.type === 'openMedia' ? this.playMedia(webview, m) : this.handle(session, m);
+        : m.type === 'preview' ? this.previews(session, webview, m)
+        : m.type === 'lookMedia' ? this.lookMedia(session, webview, m)
+        : m.type === 'openMedia' ? this.openMedia(webview, m) : this.handle(session, m);
       return action.catch((e) => this.log.error(`handler: ${String(e)}`));
     });
     webview.html = renderHtml(webview, this.context.extensionUri, locale());
@@ -1143,9 +1152,9 @@ export class Controller implements vscode.Disposable {
         this.clearExhausted(m.agent);
         return this.refreshLimits([m.agent], true);
       case 'openFile':
-        return this.openFile(m.path);
+        return this.openFile(session, m.path, m.exact);
       case 'openLink':
-        return this.openLink(m.url);
+        return this.openLink(session, m.url);
       case 'copy':
         return vscode.env.clipboard.writeText(m.text);
       case 'discussionAutonomy': {
@@ -1220,30 +1229,48 @@ export class Controller implements vscode.Disposable {
     void webview.postMessage(msg);
   }
 
-  /** Pictures for the view that asked. Every path gets an answer, so the view stops waiting for the ones without a picture. */
-  private async previews(webview: vscode.Webview, paths: string[]): Promise<void> {
-    const cwd = this.cwd();
-    for (const path of paths) {
-      const data = (vscode.workspace.isTrusted && await imagePreview(path, cwd, (file) => this.media.still(file))) || '';
-      const msg: ToWebview = { type: 'previews', items: [{ path, data }] };
-      await webview.postMessage(msg);
-    }
+  /**
+   * Shows the one file a picture or player in a chat stands for, or nothing when none or several fit (P01S33 D4, D5).
+   * `name`: what the view calls it, from the project root, or as written when that is a whole path.
+   * What takes a search of the project gets a first answer at once, `pending`, so the pictures after it don't wait.
+   */
+  private async showFile(session: ChatSession, chat: string, path: string, show: (file?: string, name?: string, pending?: boolean) => Promise<void>): Promise<void> {
+    const { id, messages } = session.orch.conversation;
+    const safe = vscode.workspace.isTrusted && !!previewPath(path, this.cwd());
+    // The view may still show the chat this tab has just left: what that one named is no longer at hand.
+    const near = safe ? await this.files.named(path, this.cwd(), id === chat ? messages : []) : [];
+    // Checked again: where the path led may be a share that may not be read unasked.
+    const only = ([file, ...more]: string[]) =>
+      file && !more.length && previewPath(file, this.cwd()) ? show(file, isAbsolute(path) ? path : promptPath(file, this.cwd())) : show();
+    if (!safe || id !== chat || near.length || isAbsolute(path)) return only(near);
+    await show(undefined, undefined, true);
+    const found = await this.files.find(path);
+    await (this.lateShow = this.lateShow.catch(() => {}).then(() => only(found)));
   }
 
-  /** What a player in the chat asks for. Files are found the same way as pictures. */
-  private async playMedia(webview: vscode.Webview, m: Extract<ToHost, { type: 'lookMedia' | 'openMedia' }>): Promise<void> {
-    const file = vscode.workspace.isTrusted ? previewPath(m.path, this.cwd()) : undefined;
-    if (m.type === 'openMedia') {
-      for (const { webview: other } of this.sessions) if (other !== webview) void other?.postMessage({ type: 'stopMedia' } satisfies ToWebview);
-    }
-    if (m.type === 'lookMedia') {
+  /** Pictures for the view that asked. Every path gets an answer, so the view stops waiting for the ones without a picture. */
+  private async previews(session: ChatSession, webview: vscode.Webview, m: Extract<ToHost, { type: 'preview' }>): Promise<void> {
+    const cwd = this.cwd();
+    await Promise.all(m.paths.map((path) => this.showFile(session, m.chat, path, async (found, file, pending) => {
+      const data = (found && await imagePreview(found, cwd, (file) => this.media.still(file))) || '';
+      await webview.postMessage({ type: 'previews', chat: m.chat, pending, items: [{ path, data, file }] } satisfies ToWebview);
+    })));
+  }
+
+  /** What a player in the chat asks for first. Files are found the same way as pictures. */
+  private lookMedia(session: ChatSession, webview: vscode.Webview, m: Extract<ToHost, { type: 'lookMedia' }>): Promise<void> {
+    return this.showFile(session, m.chat, m.path, async (file, name, pending) => {
       const look = file ? await this.media.look(file) : 'missing';
       const saved = this.context.globalState.get<Volumes>(VOLUMES);
       const key = file && volumeKey(file);
       const volume = key ? { key, ...startVolume(saved, key, vscode.workspace.getConfiguration('harness').get('media.defaultVolume')) } : undefined;
-      await webview.postMessage({ type: 'mediaLook', path: m.path, look, volume } satisfies ToWebview);
-      return;
-    }
+      await webview.postMessage({ type: 'mediaLook', chat: m.chat, path: m.path, pending, file: name, look, volume } satisfies ToWebview);
+    });
+  }
+
+  private async openMedia(webview: vscode.Webview, m: Extract<ToHost, { type: 'openMedia' }>): Promise<void> {
+    const file = vscode.workspace.isTrusted ? previewPath(m.path, this.cwd()) : undefined;
+    for (const { webview: other } of this.sessions) if (other !== webview) void other?.postMessage({ type: 'stopMedia' } satisfies ToWebview);
     const source = file ? await this.media.open(webview, m.id, file, m.request) : 'missing';
     if (source) await webview.postMessage({ type: 'mediaSource', id: m.id, source } satisfies ToWebview);
   }
@@ -1518,11 +1545,10 @@ export class Controller implements vscode.Disposable {
     this.statusItem.tooltip = busy.length ? t().host.statusBusy : t().host.statusIdle;
   }
 
-  /** A web address opens in the browser; a markdown link to a file (`[plan](docs/plan.md#L12)`) opens in the editor. */
-  /** Links to files. VS Code opens web addresses from the panel itself, after asking about sites not trusted. */
-  private async openLink(url: string): Promise<void> {
+  /** Links to files (`[plan](docs/plan.md#L12)`). VS Code opens web addresses from the panel itself, after asking about sites not trusted. */
+  private async openLink(session: ChatSession, url: string): Promise<void> {
     const ref = fileLink(url);
-    if (ref) return this.openFile(ref);
+    if (ref) return this.openFile(session, ref);
   }
 
   /**
@@ -1531,36 +1557,62 @@ export class Controller implements vscode.Disposable {
    * A file that can't be found is copied as written.
    */
   async copyLink(context: unknown): Promise<void> {
-    const { link, linkKind } = (context ?? {}) as { link?: unknown; linkKind?: unknown };
+    const { link, linkKind, chat } = (context ?? {}) as { link?: unknown; linkKind?: unknown; chat?: unknown };
     if (typeof link !== 'string' || !link) return;
     const ref = linkKind === 'file' ? link : fileLink(link);
     if (!ref) return vscode.env.clipboard.writeText(link);
     // path, path:line, path:line:col, path:line-line
     const [, file, at] = /^(.*?)((?::\d+(?:-\d+)?(?::\d+)?)?)$/.exec(ref.trim())!;
-    const uri = await this.findFile(file);
-    await vscode.env.clipboard.writeText(uri ? `${nativePath(uri)}${at}` : ref);
+    const session = [...this.sessions].find((s) => s.orch.conversation.id === chat) ?? this.target;
+    const found = await this.findFile(session, file);
+    if (found === 'cancelled') return;
+    await vscode.env.clipboard.writeText(found ? `${nativePath(vscode.Uri.file(found))}${at}` : ref);
   }
 
-  /** The file a reply names: an absolute path, one under the workspace, or the first found by that name in it. */
-  private async findFile(file: string): Promise<vscode.Uri | undefined> {
-    const root = vscode.workspace.workspaceFolders?.[0]?.uri;
-    // Without a folder open, agents work in the home folder, and that is what attachments are saved and named against.
-    let uri: vscode.Uri | undefined = isAbsolute(file) ? vscode.Uri.file(file) : root ? vscode.Uri.joinPath(root, file) : vscode.Uri.file(join(this.cwd(), file));
-    if (uri && !(await exists(uri))) uri = undefined;
-    if (!uri && !isAbsolute(file)) {
-      const found = await vscode.workspace.findFiles(`**/${file.replace(/^\.?\//, '')}`, '**/node_modules/**', 1);
-      uri = found[0];
-    }
-    return uri;
+  /** The file a path in a chat stands for (P01S33 D1), asking the user when several fit. */
+  private async findFile(session: ChatSession, file: string, exact = false): Promise<string | 'cancelled' | undefined> {
+    // A picture or player on screen, or an attachment, is that file and no other of its name.
+    let found: string[] | undefined = await this.files.named(file, this.cwd(), exact ? [] : session.orch.conversation.messages);
+    if (!found.length && !exact && !isAbsolute(file)) found = await this.searchFor(file);
+    if (!found) return 'cancelled';
+    if (found.length < 2) return found[0];
+    const items = found.map((path) => ({ label: promptPath(path, this.cwd()), path }));
+    return (await vscode.window.showQuickPick(items, { placeHolder: t().host.whichFile(file) }))?.path ?? 'cancelled';
   }
 
-  private async openFile(ref: string): Promise<void> {
+  /** Searches the project, saying so once it takes a while; nothing when the user cancels. */
+  private async searchFor(file: string): Promise<string[] | undefined> {
+    const stop = new vscode.CancellationTokenSource();
+    const search = this.files.find(file, stop.token);
+    const slow = setTimeout(() => {
+      const location = vscode.ProgressLocation.Notification;
+      void vscode.window.withProgress({ location, title: t().host.findingFile(file), cancellable: true }, (_, token) => {
+        token.onCancellationRequested(() => stop.cancel());
+        return search;
+      });
+    }, SLOW_SEARCH_MS);
+    const found = await search.finally(() => clearTimeout(slow));
+    return stop.token.isCancellationRequested ? undefined : found;
+  }
+
+  private openFile(session: ChatSession, ref: string, exact = false): Promise<void> {
+    const key = `${session.orch.conversation.id}\n${exact}\n${ref}`;
+    const before = this.opening.get(key);
+    if (before) return before;
+    const opened = this.openNamed(session, ref, exact).finally(() => this.opening.delete(key));
+    this.opening.set(key, opened);
+    return opened;
+  }
+
+  private async openNamed(session: ChatSession, ref: string, exact: boolean): Promise<void> {
     // path, path:line, path:line:col, path:line-line (a range opens at its first line)
     const m = /^(.*?)(?::(\d+)(?:-\d+)?(?::(\d+))?)?$/.exec(ref.trim());
     const file = m?.[1] ?? ref;
     const line = m?.[2] ? Math.max(0, Number(m[2]) - 1) : undefined;
-    const uri = await this.findFile(file);
-    if (!uri) return void vscode.window.showWarningMessage(t().host.fileNotFound(file));
+    const found = await this.findFile(session, file, exact);
+    if (found === 'cancelled') return;
+    if (!found) return void vscode.window.showWarningMessage(t().host.fileNotFound(file));
+    const uri = vscode.Uri.file(found);
     // VS Code has no viewer for these, and its own player leaves most videos silent.
     if (isMedia(file) || CONVERTED_IMAGE.test(file)) {
       const opened = process.platform === 'win32' ? await openOnWindows(uri.fsPath) : await vscode.env.openExternal(uri);
@@ -1570,11 +1622,10 @@ export class Controller implements vscode.Disposable {
     // A picture opens in the image viewer: the text editor only says the file is binary.
     if (IMAGE_FILE.test(file)) return void (await vscode.commands.executeCommand('vscode.open', uri));
     const selection = line !== undefined ? new vscode.Range(line, 0, line, 0) : undefined;
-    await vscode.window.showTextDocument(uri, {
-      preview: true,
-      selection,
-      viewColumn: [...this.sessions].some((s) => s.panel?.active) ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active,
-    });
+    // Next to the chat by its column: a click can arrive before the focus does, and "beside" is then beside another editor.
+    const column = session.panel?.viewColumn;
+    const viewColumn = column ? column + 1 : [...this.sessions].some((s) => s.panel?.active) ? vscode.ViewColumn.Beside : vscode.ViewColumn.Active;
+    await vscode.window.showTextDocument(uri, { preview: true, selection, viewColumn });
   }
 
   /**
@@ -1592,6 +1643,7 @@ export class Controller implements vscode.Disposable {
       await this.store.finish();
       await this.store.setLast(keptChat(last.orch.conversation) ? last.orch.conversation.id : undefined);
       this.search.dispose();
+      this.files.dispose();
       this.store.dispose();
       await media;
     })());
@@ -1614,15 +1666,6 @@ function applyLocale(): void {
 /** A file's path as the system writes it; VS Code gives a Windows drive letter in lower case. */
 function nativePath(uri: vscode.Uri): string {
   return uri.fsPath.replace(/^[a-z]:/, (d) => d.toUpperCase());
-}
-
-async function exists(uri: vscode.Uri): Promise<boolean> {
-  try {
-    await vscode.workspace.fs.stat(uri);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 /** Object settings: user values deep-merged over defaults, so a partial override keeps the rest. */

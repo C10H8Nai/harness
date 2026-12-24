@@ -790,7 +790,7 @@ function AttachmentChip({ path, onRemove }: { path: string; onRemove: () => void
   const preview = usePreview(image ? path : undefined);
   return (
     <span className="attachment" title={path}>
-      <button className="attachment-open" onClick={() => post({ type: 'openFile', path })}>
+      <button className="attachment-open" onClick={() => post({ type: 'openFile', path, exact: true })}>
         {preview ? (
           <img src={preview.src} alt="" />
         ) : (
