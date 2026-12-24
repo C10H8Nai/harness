@@ -83,7 +83,8 @@ This is a fork of [Harness](https://github.com/DimitriyKuschel/harness) by Dimit
 - Give each member an avatar, a name (also an @name), other names and a colour; give yourself a name and a title.
 - Add OpenCode members, including local models, from **Harness: Add a member**. Start instructions for 12 CLIs that speak the Agent Client Protocol ship too, Qwen Code and GitHub Copilot CLI among them: Harness checks on your computer what each can be trusted with before it joins. Guides for bridging 15 other CLIs ship with the extension.
 - Choose the members of each tab, and who takes unnamed messages, leads the team or moderates a brainstorm.
-- A member's panel shows its context usage, its models and its quota. `@claude /` and `@codex /` list the CLI's own commands and skills for this folder.
+- A member's panel shows its context usage, its models and its quota. Name a Claude, Codex, Gemini or OpenCode member and type `/` for the CLI's own commands in this folder.
+- When Claude starts subagents, a button on its card counts them and opens each one's task, steps and report.
 
 **While the team works**
 
@@ -96,7 +97,7 @@ This is a fork of [Harness](https://github.com/DimitriyKuschel/harness) by Dimit
 
 **Files and media**
 
-- Drag or paste files and images into the message. File links in replies open, Chinese names and line ranges included, and can be copied with the right-click menu.
+- Drag or paste files and images into the message. File links in replies open, Chinese names and line ranges included, and can be copied with the right-click menu. A path a member shortened is looked up in the chat and the project; when several files fit, you choose.
 - Images named in a reply show in the chat, as do images GPT and Gemini draw. Hand an image to another member with the paper clip on its thumbnail.
 - Sound and video files a message names play in the chat. VS Code plays some formats itself; the rest go through `ffmpeg` (`harness.media.ffmpeg`), converted on the graphics card where it can. Each file remembers its own volume, and new ones start at `harness.media.defaultVolume`.
 
@@ -108,7 +109,15 @@ This is a fork of [Harness](https://github.com/DimitriyKuschel/harness) by Dimit
 
 ## Installation
 
-This fork is not on the VS Code Marketplace or Open VSX. Build the VSIX from source with Node.js 20.18.1 or later:
+This fork is not on the VS Code Marketplace or Open VSX. Download the `.vsix` file from the [latest release](https://github.com/C10H8Nai/harness/releases/latest), then run **Extensions: Install from VSIX…** in VS Code, or:
+
+```bash
+code --install-extension harness-1.1.0.vsix
+```
+
+New versions don't install themselves: download the next one and install it the same way.
+
+To build it from source instead, use Node.js 20.18.1 or later:
 
 ```bash
 npm install

@@ -85,7 +85,8 @@ VS Code 扩展：让 Claude Code、Codex、Antigravity（Gemini）和你添加�
 - 为每位成员设置头像、名字（也可以用来 @）、别名和代表色，也可以设置自己的名字和称谓。
 - 用 **Harness: Add a member** 添加 OpenCode 成员，本地模型也可以。也内附 12 款支持 Agent Client Protocol 的 CLI 的启动方式，例如 Qwen Code、GitHub Copilot CLI；加入前由 Harness 在你的电脑上检查它能用哪些权限。另附 15 款 CLI 的桥接说明。
 - 每个标签页可以选择本页成员，以及谁接没有 @ 的消息、谁当组长、谁主持头脑风暴。
-- 成员面板显示上下文用量、模型和额度。`@claude /`、`@codex /` 会列出该 CLI 在这个文件夹可用的命令和 skill。
+- 成员面板显示上下文用量、模型和额度。@ Claude、Codex、Gemini 或 OpenCode 成员后输入 `/`，会列出该 CLI 在这个文件夹可用的命令。
+- Claude 启动 subagent 时，卡片上的按钮会显示有几个正在运行，点开能看到每一个的任务、步骤和报告。
 
 **团队工作时**
 
@@ -98,7 +99,7 @@ VS Code 扩展：让 Claude Code、Codex、Antigravity（Gemini）和你添加�
 
 **文件与媒体**
 
-- 文件和图片可以拖拽或粘贴到消息里。回复里的文件链接可以点开（包括中文文件名和行号范围），也能用右键复制。
+- 文件和图片可以拖拽或粘贴到消息里。回复里的文件链接可以点开（包括中文文件名和行号范围），也能用右键复制。成员把路径写短时，会从对话和项目里查找；有多个匹配时由你选择。
 - 回复提到的图片、GPT 和 Gemini 画的图都会直接显示在对话里，用缩略图上的回形针可以交给其他成员。
 - 消息提到的音频和视频可以在对话里播放。VS Code 能直接播放的格式直接播放，其余交给 `ffmpeg`（`harness.media.ffmpeg`）转码，能用显卡时用显卡。每个文件各自记住音量，没调过的从 `harness.media.defaultVolume` 开始。
 
@@ -110,7 +111,15 @@ VS Code 扩展：让 Claude Code、Codex、Antigravity（Gemini）和你添加�
 
 ## 安装
 
-这个 fork 没有上架 VS Code Marketplace 或 Open VSX，请用 Node.js 20.18.1 及以上版本从源码打包：
+这个 fork 没有上架 VS Code Marketplace 或 Open VSX。从[最新的 Release](https://github.com/C10H8Nai/harness/releases/latest) 下载 `.vsix` 文件，在 VS Code 执行“扩展: 从 VSIX 安装...”，或用命令安装：
+
+```bash
+code --install-extension harness-1.1.0.vsix
+```
+
+新版本不会自动安装，需要更新时下载新的文件，用同样的方式再装一次。
+
+想从源码打包，需要 Node.js 20.18.1 及以上版本：
 
 ```bash
 npm install

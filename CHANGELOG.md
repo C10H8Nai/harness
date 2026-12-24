@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 (2026-12-24)
+
+The first version with a package to download: get `harness-1.1.0.vsix` from [Releases](https://github.com/C10H8Nai/harness/releases). Any CLI that speaks ACP can join the team, Claude's timers work, and file links find what a reply only half names.
 
 - **File links find shortened paths.** When a reply names a file without its full path, the chat itself is read for it: whole paths written elsewhere in it, then the folders it named, then a search of the project. Pictures and players show for such paths too. A search that takes a while says so and can be cancelled, clicking again doesn't start another, and when several files fit you choose. Windows paths, spaces below the first folder and folders that start with a digit are clickable in code. A file opens beside the chat you clicked in, and members are asked to write the full path every time.
 - **Other CLIs can join the team.** **Harness: Add a member** now takes any CLI that speaks the Agent Client Protocol. Start instructions for 12 ship (Qwen Code, Gemini CLI, GitHub Copilot CLI, Kimi Code, Cline, CodeBuddy, Goose, Kiro, Grok Build, Mistral Vibe, Factory Droid, DeepSeek Harness), and a JSON file in your descriptor folder adds another or replaces one of them. Before one joins, you press start and Harness tries it in an empty scratch folder with its own model: does it ask before it acts, take no for an answer, remember a session and stop when told. It can then only be given the access that passed, its menu shows the result and checks again, and a new version of the CLI is not used until it has been. None of the 12 is promised to pass. Work goes only to members who can use the access it needs; when nobody can, the chat says who lacks what instead of starting.
@@ -11,6 +13,7 @@
 - **Slash commands for Gemini and OpenCode members too.** Name one and type `/` to see what its CLI offers at the access this tab shows; the command runs in this tab's own conversation, and `/compact` shortens only that one. Commands that cannot run from here are listed with the reason. Command names in other scripts, such as `/摘要`, work for every member.
 - **Stopping one member moved to its menu.** The see-through stop at the end of a member's card is gone: a click there could stop the member when you meant to open its menu. Stop it from the last item of that menu, shown while it works.
 - **Claude's subagents on the member card.** When Claude starts subagents, a button on its card counts those running; open it to see each one's task, steps, text and final report, nested ones under the one that started them. The latest batch stays after a reload and until Claude starts another; stopping only the turn leaves background subagents running.
+- OpenCode Desktop's own CLI is found on Windows again after its installer moved it.
 - The README opens with a short scene of the team talking and a screenshot of the panel, and also comes in Simplified Chinese; the Russian one now describes this fork.
 
 ## 1.0.0 (2026-12-21)
