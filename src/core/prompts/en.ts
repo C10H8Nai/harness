@@ -328,8 +328,9 @@ export const en = {
     (browser ? ' In the browser you may open and read pages, but not click or type.' : '') +
     ')',
 
-  readonlyGemini:
-    "\n\n(Read-only mode: writing files, shell commands and MCP tools (fast batch search included) are denied, so explore the project with the file viewing, folder listing and search tools (grep_search, find_by_name). Answer right here, as text in the chat; don't create plans, artifacts or files.)",
+  /** `team`: Harness's tools for asking teammates are there, which are MCP tools too. */
+  readonlyGemini: (team: boolean) =>
+    `\n\n(Read-only mode: writing files, shell commands and MCP tools (fast batch search included) are denied${team ? ", except Harness's own ask_member, reply_member and wait_member" : ''}, so explore the project with the file viewing, folder listing and search tools (grep_search, find_by_name). Answer right here, as text in the chat; don't create plans, artifacts or files.)`,
 
   /** For a member on a CLI descriptor: what Harness refuses, so it doesn't spend calls on it (P01S32C02 D8). */
   accessNote: {
@@ -339,6 +340,10 @@ export const en = {
 
   glitchGemini:
     "Your previous run stopped before you answered (a broken tool call, a cut stream or an empty reply). Carry on with the task from where you left off; don't redo finished steps.",
+
+  /** After agy ended its turn at something Harness refused (P01S15C09 D7). */
+  carryOnGemini:
+    "[Harness] This turn's access doesn't allow that step, and it was not done. Don't try it another way. Go on with the rest, then answer, and say what could not be done.",
 
   contextCut: '…[start of the context cut off]',
 };

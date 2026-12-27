@@ -183,6 +183,8 @@ export interface RunRequest {
   model?: string;
   effort?: Effort;
   autonomy: Autonomy;
+  /** Sent from the phone, where nothing about a run may change with what the panel gains. */
+  fromPhone?: boolean;
   /**
    * Whether other members are in this chat, so what is said here reaches them too (P01S10C04). Asked at each CLI start:
    * the answer to a text question starts the CLI again, and someone may have joined meanwhile.

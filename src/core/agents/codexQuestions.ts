@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { isDeepStrictEqual } from 'node:util';
 import { t } from '../../i18n';
 import { listenLocal } from '../proc';
+import { readRpc } from './localMcp';
 import { memberName, memberTools } from './memberTools';
 import type { MemberTool, AskUser, Question, QuestionReply } from '../types';
 
@@ -175,29 +176,9 @@ export class CodexQuestions {
   }
 
   private async receive(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (req.url !== this.path || req.headers.host !== this.host || req.headers.origin !== undefined) {
-      res.writeHead(404).end();
-      return;
-    }
-    if (req.method !== 'POST') return void res.writeHead(405).end();
-    if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')) return void res.writeHead(415).end();
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of req) {
-      if ((size += chunk.length) > 256 * 1024) return void res.writeHead(413).end();
-      chunks.push(chunk);
-    }
-    let m;
-    try { m = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return void res.writeHead(400).end(); }
-    if (m?.jsonrpc !== '2.0') return void res.writeHead(400).end();
-    if (m.id === undefined) return void res.writeHead(202).end();
-    if (!text(m.id) && !Number.isSafeInteger(m.id)) return void res.writeHead(400).end();
-    const send = (body: object) => {
-      if (this.closed || res.destroyed || res.writableEnded) return false;
-      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-      res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, ...body }));
-      return true;
-    };
+    const m = await readRpc(req, res, { host: this.host, path: this.path });
+    if (!m) return;
+    const send = (body: object) => !this.closed && m.send(body);
     const p = m.params;
     if (m.method === 'initialize') {
       send({ result: { protocolVersion: p?.protocolVersion, capabilities: { tools: {} }, instructions: askUserInstructions, serverInfo: { name: this.name, version: '1' } } });

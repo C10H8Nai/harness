@@ -88,11 +88,11 @@ This is a fork of [Harness](https://github.com/DimitriyKuschel/harness) by Dimit
 
 **While the team works**
 
-- Messages sent while a member is busy either wait in the queue or steer the turn it is running (Claude, Codex, and Gemini at full access). The recipients show before you send, and a message that names nobody goes to whoever you named last, one member or several.
+- Messages sent while a member is busy either wait in the queue or steer the turn it is running (Claude, Codex and Gemini). The recipients show before you send, and a message that names nobody goes to whoever you named last, one member or several.
 - Stop one member or everyone; take back a message that hasn't been read. Claude's background work keeps running after "Stop this turn only" and reports back in the same reply.
 - Ask Claude to check something every 20 minutes: its own timers wake it in the same reply, which shows the next time, and you can talk to it meanwhile. They end when the window closes or reloads. When Codex or Gemini waits for a timer of its own, the reply shows it the same way.
 - Commands show which runner they use and what they run; Claude's tools show their progress.
-- Members ask you questions on a card you answer in the chat: Claude, Codex, OpenCode, Gemini at full access, and local models in plain text. Claude, Codex and OpenCode members, except local models in plain text, may also ask each other in the same tab.
+- Members ask you questions on a card you answer in the chat: Claude, Codex, Gemini and OpenCode, and local models in plain text. All but the local models in plain text may also ask each other in the same tab.
 - After a reply, the member may suggest your next message: press Tab to take it.
 
 **Files and media**
@@ -103,7 +103,7 @@ This is a fork of [Harness](https://github.com/DimitriyKuschel/harness) by Dimit
 
 **Under the hood**
 
-- Codex runs over one shared `codex app-server`; Gemini at full access runs over `agy acp`. Both can be steered mid-turn.
+- Codex runs over one shared `codex app-server`; Gemini runs over `agy acp`, except for side questions, one-off calls and, below full access, work from Telegram. Both can be steered mid-turn.
 - Read-only mode closes ways to write that the original left open, such as Claude through `git`.
 - The CLIs are found and started on Windows without extra settings. The local servers Harness opens for question cards and media never take a port browsers refuse, and a CLI that ended is not waited on because of a program it left running.
 
@@ -147,8 +147,8 @@ The bot works while VS Code is open: the extension long-polls Telegram, so no pu
 
 | | Claude Code | Codex | Antigravity | OpenCode |
 |---|---|---|---|---|
-| Read only | `dontAsk` + reading tools; in the shell only commands Claude Code knows to just read | `read-only` sandbox, approval `never` | `agy -p` with deny rules for writes, the shell and MCP | the agent set for `readonly`; reading and searching only, no `.env` files |
-| Edits | `--permission-mode auto` | `workspace-write` + network | `agy -p --dangerously-skip-permissions --sandbox` | the agent set for `auto`; reading, searching and editing in the project and the member's own config folder, except its OpenCode settings |
+| Read only | `dontAsk` + reading tools; in the shell only commands Claude Code knows to just read | `read-only` sandbox, approval `never` | `agy acp` with your settings plus rules that deny writes and the shell; other MCP tools and anything else it asks for are refused. Side questions, one-off calls, work from Telegram and `agy` before 1.6.4 use `agy -p` with the same limits, without question cards | the agent set for `readonly`; reading and searching only, no `.env` files |
+| Edits | `--permission-mode auto` | `workspace-write` + network | `agy acp --dangerously-skip-permissions --sandbox` | the agent set for `auto`; reading, searching and editing in the project and the member's own config folder, except its OpenCode settings |
 | Full access | `bypassPermissions` | `danger-full-access` | `agy acp --dangerously-skip-permissions` | the agent set for `full`; its edit tool can't change its OpenCode settings |
 
 A member on any other CLI speaks the Agent Client Protocol. When you add it, Harness runs the CLI in an empty scratch folder and tries each access level with its own model, in up to 7 turns. The member can only be given what passed:

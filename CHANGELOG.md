@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Gemini asks you, and its teammates, with any access.** Its question cards used to need full access. Now they come at read-only and edits too, Gemini can ask Claude, Codex and OpenCode members in the middle of its turn and answer when they ask it, and you can steer it while it works, whatever the tab's access is. A teammate may take longer than the three minutes Gemini's CLI gives a tool. What Gemini may do stays the same: read-only keeps your own `agy` rules and denies writes and the shell on top of them, from a copy of your settings in `~/.gemini/antigravity-cli/harness-readonly`. This needs `agy` 1.6.4 or later; with an older one, or settings Harness can't read, read-only work runs as before, without cards.
 - **Keep talking to several members.** Name two or more members once and the messages after it that name nobody go to all of them, until you name someone else, press × above the input, or press Backspace in an empty one. Before, only a single member was kept and naming two sent your next message to the owner alone. Each of them is told who else got the message, also when it is read in the middle of a turn. When one has left the chat before a waiting message goes out, the others get it and the chat says who missed it, also when you steer with it instead. Sending the other way with Alt+Enter goes to those who can take it that way.
 
 ## 1.1.0 (2026-12-24)

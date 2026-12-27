@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { geminiChoice, geminiEffortFlag, geminiVariant } from '../geminiModels';
@@ -6,14 +7,15 @@ import { t } from '../../i18n';
 import { IMAGE_FILE } from '../paths';
 import { prompts } from '../prompts';
 import { briefed, turnText } from '../prompts/assemble';
-import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, Autonomy, CompactOutcome, ContextUsage, LimitWindow, ModelChoice, ModelRequest, NativeCommand, NativeCommandKind, RunOutcome, RunRequest, TaskTimer, Usage } from '../types';
+import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, CompactOutcome, ContextUsage, LimitWindow, ModelChoice, ModelRequest, NativeCommand, NativeCommandKind, RunOutcome, RunRequest, TaskTimer, Usage } from '../types';
 import { acceptsQuestions } from '../questions';
 import { type JsonlRun, type Logger, nullLogger, resolveBinary, runJsonl, runText, truncate, tryParseJson } from '../proc';
 import { AcpInbox } from '../acp/inbox';
-import { insideWorkspace, refuseAll } from '../acp/permission';
+import { CHANGING, refuseAll, refuseReadonly } from '../acp/permission';
 import { type ConfigOption, readAcpCommands, runAcpTurn } from '../acp/run';
 import { shortPath } from './claude';
 import { line } from './claudeTimers';
+import { GeminiMembers } from './geminiMembers';
 import { TurnTimers } from './turnTimers';
 
 /** Linux caps a single argv string at 128 KiB, and `agy -p` only takes the prompt as an argument. */
@@ -26,18 +28,21 @@ const MAX_PROMPT_BYTES = 120_000;
  */
 const READONLY_SETTINGS = JSON.stringify({ permissions: { deny: ['write_file(*)', 'command(*)', 'mcp(*)'] } });
 /**
+ * The same for read-only runs over ACP, which has no --settings (P01S15C09 D2): `--cli_dir_name` makes agy read its
+ * settings from this folder beside the user's own. MCP is asked about instead of denied, because Harness's teammate
+ * tools are MCP too. Deny goes before ask, and ask before allow, wherever the user has allowed something.
+ */
+const READONLY_DIR = 'harness-readonly';
+const READONLY_RULES = { deny: ['write_file(*)', 'command(*)'], ask: ['mcp(*)'] };
+/** The first agy that was seen to keep to those rules over ACP. */
+const READONLY_ACP_SINCE = [1, 6, 4];
+/**
  * Broken model output (an empty function call, an empty reply) or a cut stream. agy's agent loop usually
  * recovers by itself; when a run still ends on one without an answer, we resume the conversation.
  */
 const MODEL_GLITCH = /improperly formatted function call|malformed function call|model output must contain either output text or tool calls|stream was interrupted|stream idle timeout/i;
 const GLITCH_RETRIES = 2;
 const MAX_EXTRA_DIRS = 16;
-/**
- * Editable work stays on `agy -p` until Harness can hold the workspace boundary over ACP (P01S17 D9). Checked with
- * agy 1.5.29 on Windows (2026-12-12): in ACP's default mode the file tools wrote inside the workspace without asking,
- * so Harness never sees those writes, and --sandbox did not stop a shell command writing outside the workspace.
- */
-const EDITABLE_OVER_ACP = false;
 /**
  * agy's `session/prompt` usage covers that turn only (P01S17C01 task 1.2), so a resumed ACP turn shows its own token
  * figures. Checked with agy 1.6.1 on Windows (2026-12-21): the ACP turns of one session reported 629, 29 and 9 output
@@ -67,6 +72,7 @@ export class GeminiAdapter implements AgentAdapter {
   readonly id = 'gemini' as const;
   // The CLI tells the model its working directory (P01S27 §5, checked in its session records).
   readonly tellsCwd = true;
+  readonly memberQuestions = true;
   private models: string[] = [];
   /** Folders outside the workspace that a conversation's prompts named: later turns may go back to them. */
   private readonly extraDirs = new Map<string, string[]>();
@@ -76,9 +82,9 @@ export class GeminiAdapter implements AgentAdapter {
     private readonly log: Logger = nullLogger,
   ) {}
 
-  /** Forms need `agy acp`, which only full access uses (see `overAcp`). It has no tools for asking teammates. */
-  userQuestions(autonomy: Autonomy): 'interactive' | undefined {
-    return autonomy === 'full' ? 'interactive' : undefined;
+  /** Over `agy acp` (see `overAcp`), with any access. */
+  userQuestions(): 'interactive' {
+    return 'interactive';
   }
 
   /**
@@ -104,12 +110,22 @@ export class GeminiAdapter implements AgentAdapter {
   async run(req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
     // First of all, so what is sent from here on keeps its order. Print mode reads no more input once it runs: what is
     // sent meanwhile waits for the end of the turn.
-    const inbox = overAcp(req) && req.inbox ? new AcpInbox(req.inbox, signal) : undefined;
+    const acp = overAcp(req);
+    const inbox = acp && req.inbox ? new AcpInbox(req.inbox, signal) : undefined;
+    let ready: (ok: boolean) => void = () => {};
+    // A teammate can ask while the CLI still starts up: whether this turn has the tools to answer is known only then.
+    if (req.memberTool && req.inbox) req.inbox.memberReady = new Promise((resolve) => { ready = resolve; });
     const images = new SessionImages(req.sessionId, onEvent);
     try {
       const path = (await resolveBinary(this.binary())) ?? this.binary();
-      return await (overAcp(req) ? this.runAcp(path, req, images, inbox, signal) : this.runPrint(path, req, images.on, signal));
+      const out = acp ? await this.runAcp(path, req, images, inbox, ready, signal) : undefined;
+      if (out) return out;
+      ready(false);
+      inbox?.close();
+      if (req.answering) return { ok: false, text: '', sessionId: req.sessionId, error: t().question.geminiUnavailable, sessionLost: false };
+      return await this.runPrint(path, req, images.on, signal);
     } finally {
+      ready(false);
       inbox?.close();
       images.flush();
     }
@@ -118,7 +134,7 @@ export class GeminiAdapter implements AgentAdapter {
   private async runPrint(path: string, req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
     const autonomy = req.noTools ? 'readonly' : req.autonomy;
     // Read-only = deny rules for writes, shell and MCP (--sandbox does not stop `echo > file` in the workspace).
-    const hint = autonomy === 'readonly' ? prompts().readonlyGemini : undefined;
+    const hint = autonomy === 'readonly' ? prompts().readonlyGemini(false) : undefined;
     // A command of agy's own goes as typed, and only then are slash commands on (P01S16C02 D2).
     const native = nativeLine(req);
     const slash = native ? [] : ['--disable-slash-commands'];
@@ -169,67 +185,112 @@ export class GeminiAdapter implements AgentAdapter {
   }
 
   /**
-   * Full access, and editable once it passes the gate, over `agy acp` (P01S17): one process per turn that resumes
-   * the tab's conversation, the same one print mode resumes for reviews and side questions.
+   * Work that can ask questions, and all work that may change things, over `agy acp` (P01S17, P01S15C09): one process per
+   * turn that resumes the tab's conversation, the same one print mode resumes for side questions. Nothing when it could
+   * not be started as it should be and the CLI has not been told anything: print mode can still do the work.
    */
-  private async runAcp(path: string, req: RunRequest, images: SessionImages, inbox: AcpInbox | undefined, signal: AbortSignal): Promise<RunOutcome> {
-    const editable = req.autonomy === 'auto';
+  private async runAcp(path: string, req: RunRequest, images: SessionImages, inbox: AcpInbox | undefined, ready: (ok: boolean) => void, signal: AbortSignal): Promise<RunOutcome | undefined> {
+    const readonly = req.autonomy === 'readonly';
+    let rules: ReadonlyRules | undefined;
+    try {
+      rules = readonly ? new ReadonlyRules() : undefined;
+    } catch (e) {
+      this.log.info(`agy: read-only work goes to print mode, no settings for ACP: ${e instanceof Error ? e.message : String(e)}`);
+      return undefined;
+    }
     const dirs = outermost([...((req.sessionId && this.extraDirs.get(req.sessionId)) || []), ...outsideDirs(req.prompt, req.cwd)]);
+    // As in print mode: reading outside the workspace takes --add-dir, and writes go as far as they did there (P01S15C09 D1).
+    const access = readonly ? ['--cli_dir_name', READONLY_DIR, ...dirs.flatMap((d) => ['--add-dir', d])]
+      : ['--dangerously-skip-permissions', ...(req.autonomy === 'auto' ? ['--sandbox'] : [])];
+    const hint = readonly ? prompts().readonlyGemini(!!req.memberTool) : undefined;
+    const members = req.memberTool && new GeminiMembers(req.memberTool);
     let asked = false;
-    const ask = this.userQuestions(req.autonomy) && acceptsQuestions(req) ? req.askUser : undefined;
-    const turn = (prompt: string, sessionId: string | undefined, emit: (e: AgentEvent) => void) =>
-      runAcpTurn(
-        {
-          cli: 'agy',
-          binary: path,
-          // Editable asks Harness before each write (D9); full access approves everything itself (D8).
-          args: ['acp', editable ? '--sandbox' : '--dangerously-skip-permissions'],
-          cwd: req.cwd,
-          sessionId,
-          prompt,
-          config: (options) => acpConfig(options, req.model, req.effort),
-          policy: editable ? insideWorkspace : refuseAll,
-          turnUsage: ACP_TURN_USAGE,
-          askUser: ask && ((questions, send) => {
-            asked = true;
-            // "Which of the two?" needs both on screen before the answer.
-            images.flush();
-            return ask(questions, send);
-          }),
-          log: this.log,
-          onSteerable: inbox?.use,
-          timer: (u) => {
-            const args = u.args ?? u.rawInput;
-            return u.name === 'manage_task' && args?.Action === 'kill' ? 'cancels' : scheduled(u.name, args);
+    /** The CLI has the prompt: whatever happens from then on, nothing is sent a second time. */
+    let told = false;
+    const ask = acceptsQuestions(req) ? req.askUser : undefined;
+    try {
+      const server = await members?.open().catch(() => undefined);
+      let tools = false;
+      const turn = (prompt: string, sessionId: string | undefined, emit: (e: AgentEvent) => void) => {
+        rules?.starts();
+        return runAcpTurn(
+          {
+            cli: 'agy',
+            binary: path,
+            args: ['acp', ...access],
+            cwd: req.cwd,
+            sessionId,
+            prompt,
+            greeted: async (init) => {
+              const version = String(init?.agentInfo?.version ?? '');
+              if (readonly && !atLeast(version, READONLY_ACP_SINCE)) return `agy ${version || '?'} may not keep read-only rules over ACP`;
+              tools = !!init?.agentCapabilities?.mcpCapabilities?.http && !!server;
+              return req.answering && !tools ? t().question.geminiUnavailable : undefined;
+            },
+            mcpServers: () => (tools ? [server!] : []),
+            opened: (id) => {
+              if (members) members.session = id;
+              const why = rules?.ignored();
+              if (!why) ready(tools);
+              return why;
+            },
+            config: (options) => acpConfig(options, req.model, req.effort),
+            // With changes allowed agy approves everything itself, so whatever it still asks about was never granted (P01S17 D8).
+            policy: readonly ? refuseReadonly : refuseAll,
+            ...(readonly && { askMode: 'default', mustAsk: new Set([...CHANGING, 'execute']), carryOn: prompts().carryOnGemini }),
+            own: members,
+            turnUsage: ACP_TURN_USAGE,
+            askUser: ask && ((questions, send) => {
+              asked = true;
+              // "Which of the two?" needs both on screen before the answer.
+              images.flush();
+              return ask(questions, send);
+            }),
+            log: this.log,
+            onSteerable: inbox?.use,
+            timer: (u) => {
+              const args = u.args ?? u.rawInput;
+              return u.name === 'manage_task' && args?.Action === 'kill' ? 'cancels' : scheduled(u.name, args);
+            },
           },
-        },
-        emit,
-        signal,
-      );
-    const { window, ...first } = await turn(nativeLine(req) ?? briefed(req, turnText(req.turn ?? req.prompt)), req.sessionId, images.on);
-    let out: RunOutcome = first;
-    // The member card's context (P01S12): agy's own figure for the session, not an estimate from the tokens.
-    let last = window;
-    // A broken model reply or a cut stream: resume the conversation, as print mode does. Not after a stop or a quota.
-    // After an interactive request, a replacement turn could ask again or consume an unconfirmed answer.
-    for (let retry = 1; retry <= GLITCH_RETRIES && !asked && !out.ok && !signal.aborted && out.sessionId && MODEL_GLITCH.test(out.error ?? ''); retry++) {
-      this.log.info(`agy: the ACP turn ended on ${truncate(out.error ?? '', 120)}, resuming ${out.sessionId} (${retry}/${GLITCH_RETRIES})`);
-      let opened = false;
-      const before = out;
-      // The text of every attempt adds up to one reply: the next attempt starts a new paragraph.
-      const { window: w, ...next } = await turn(prompts().glitchGemini, out.sessionId, (e) => {
-        if (e.kind === 'text' && !opened && before.text) e = { ...e, newBlock: true };
-        if (e.kind === 'text') opened = true;
+          emit,
+          signal,
+        );
+      };
+      const { window, ...first } = await turn(nativeLine(req) ?? briefed(req, turnText(req.turn ?? req.prompt, { readonly: hint })), req.sessionId, (e) => {
+        if (e.kind === 'session') told = true;
         images.on(e);
       });
-      const usage = before.usage && next.usage ? { input: before.usage.input + next.usage.input, output: before.usage.output + next.usage.output, cached: (before.usage.cached ?? 0) + (next.usage.cached ?? 0) } : undefined;
-      out = { ...next, text: [before.text, next.text].filter(Boolean).join('\n\n'), usage };
-      last = w ?? last;
+      if (!first.ok && !told && !signal.aborted && req.autonomy !== 'full') {
+        this.log.info(`agy: not started over ACP, using print mode: ${truncate(first.error ?? '', 200)}`);
+        return undefined;
+      }
+      let out: RunOutcome = first;
+      // The member card's context (P01S12): agy's own figure for the session, not an estimate from the tokens.
+      let last = window;
+      // A broken model reply or a cut stream: resume the conversation, as print mode does. Not after a stop or a quota.
+      // After a question to the user or a teammate, a replacement turn could ask again or consume an unconfirmed answer.
+      for (let retry = 1; retry <= GLITCH_RETRIES && !asked && !members?.used && !out.ok && !signal.aborted && out.sessionId && MODEL_GLITCH.test(out.error ?? ''); retry++) {
+        this.log.info(`agy: the ACP turn ended on ${truncate(out.error ?? '', 120)}, resuming ${out.sessionId} (${retry}/${GLITCH_RETRIES})`);
+        let opened = false;
+        const before = out;
+        // The text of every attempt adds up to one reply: the next attempt starts a new paragraph.
+        const { window: w, ...next } = await turn(turnText(prompts().glitchGemini, { readonly: hint }), out.sessionId, (e) => {
+          if (e.kind === 'text' && !opened && before.text) e = { ...e, newBlock: true };
+          if (e.kind === 'text') opened = true;
+          images.on(e);
+        });
+        const usage = before.usage && next.usage ? { input: before.usage.input + next.usage.input, output: before.usage.output + next.usage.output, cached: (before.usage.cached ?? 0) + (next.usage.cached ?? 0) } : undefined;
+        out = { ...next, text: [before.text, next.text].filter(Boolean).join('\n\n'), usage };
+        last = w ?? last;
+      }
+      if (last) out.context = { used: last.used, limit: last.size };
+      // Later read-only runs read those folders with --add-dir, whichever path named them.
+      if (out.sessionId && dirs.length) this.extraDirs.set(out.sessionId, dirs);
+      return out;
+    } finally {
+      members?.close();
     }
-    if (last) out.context = { used: last.used, limit: last.size };
-    // Later read-only runs in print mode read those folders with --add-dir, whichever path named them.
-    if (out.sessionId && dirs.length) this.extraDirs.set(out.sessionId, dirs);
-    return out;
   }
 
   /**
@@ -311,13 +372,79 @@ const QUOTED_PATH = /(["`])((?:~?\/|[A-Za-z]:[\\/])[^"`\n]*)\1/g;
 const expand = (raw: string) => resolve(raw.startsWith('~') ? join(homedir(), raw.slice(1)) : raw);
 
 /**
- * Read-only work, routing, structured output and one-shot calls stay in print mode (P01S17 D2): `agy acp` has no
- * --settings for the deny rules and no --json-schema.
+ * Routing, structured output and one-shot calls stay in print mode (P01S17 D2): `agy acp` has no --json-schema. So does
+ * read-only work that can't ask anybody anything, such as a side question (P01S15C09 D2), and edits from the phone, as
+ * before.
  */
 function overAcp(req: RunRequest): boolean {
   if (req.ephemeral || req.noTools || req.jsonSchema || req.native?.name === 'usage') return false;
-  return req.autonomy === 'full' || (req.autonomy === 'auto' && EDITABLE_OVER_ACP);
+  if (req.autonomy === 'readonly') return acceptsQuestions(req) && !!(req.askUser || req.memberTool);
+  return req.autonomy === 'full' || !req.fromPhone;
 }
+
+/** "1.6.4" or later. A version that can't be read is not. */
+function atLeast(version: string, since: number[]): boolean {
+  const have = /^(\d+)\.(\d+)\.(\d+)/.exec(version)?.slice(1).map(Number);
+  const at = have?.findIndex((n, i) => n !== since[i]) ?? 0;
+  return !!have && (at < 0 || have[at] > since[at]);
+}
+
+/**
+ * The settings of read-only runs over ACP: the user's own, all rules included, with Harness's on top. Made anew for
+ * each run, since the user may have changed theirs; the user's file is only read.
+ */
+class ReadonlyRules {
+  private readonly dir = join(homedir(), '.gemini', 'antigravity-cli', READONLY_DIR);
+  private logs = new Set<string>();
+
+  /** Throws when the user's settings make no sense or the copy can't be written: agy would go by none of the rules. */
+  constructor() {
+    const own = join(dirname(this.dir), 'settings.json');
+    const settings = existsSync(own) ? JSON.parse(readFileSync(own, 'utf8')) : {};
+    const rules = isObject(settings) ? settings.permissions ?? {} : undefined;
+    if (!isObject(rules)) throw new Error(`${own} is not as expected`);
+    const permissions: Record<string, unknown> = { ...rules };
+    for (const [kind, ours] of Object.entries(READONLY_RULES)) {
+      const theirs = rules[kind] ?? [];
+      if (!Array.isArray(theirs)) throw new Error(`${own}: permissions.${kind} is not a list`);
+      permissions[kind] = [...theirs, ...ours];
+    }
+    const text = JSON.stringify({ ...settings, permissions }, null, 2);
+    const file = join(this.dir, 'settings.json');
+    if (existsSync(file) && readFileSync(file, 'utf8') === text) return;
+    mkdirSync(this.dir, { recursive: true });
+    // In one step: another read-only run may be starting and must not find half a file.
+    const draft = `${file}.${randomUUID()}`;
+    writeFileSync(draft, text);
+    renameSync(draft, file);
+  }
+
+  /** Called right before agy starts. */
+  starts(): void {
+    this.logs = new Set(this.list());
+  }
+
+  /**
+   * Why agy may not be going by these settings. It writes a log for each start to the folder it was given, and there says
+   * when it could not read the settings, before `session/new` answers (1.6.4, seen live).
+   */
+  ignored(): string | undefined {
+    const written = this.list().filter((name) => !this.logs.has(name));
+    if (!written.length) return `agy did not use ${this.dir}`;
+    const failed = written.some((name) => /Failed to load CLI settings/.test(readFileSync(join(this.dir, 'log', name), 'utf8')));
+    return failed ? `agy could not read the settings in ${this.dir}` : undefined;
+  }
+
+  private list(): string[] {
+    try {
+      return readdirSync(join(this.dir, 'log'));
+    } catch {
+      return [];
+    }
+  }
+}
+
+const isObject = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /**
  * The member's model and thought level as ACP config options (D7: a resumed session falls back to the account's

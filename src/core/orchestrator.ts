@@ -1838,6 +1838,7 @@ export class Orchestrator {
           model: route.model,
           effort: route.effort,
           autonomy: route.autonomy,
+          fromPhone: this.deps.fromPhone?.(),
           shared: () => this.deps.available().some((id) => id !== route.agent),
           sessionTitle: conv.title,
           sessionId: session?.id,
