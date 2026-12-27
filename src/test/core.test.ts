@@ -20,13 +20,14 @@ import { CodexAdapter, parseCodexModels, parseCodexRateLimits, parseCodexSkills,
 import { withoutRefusedShell } from '../core/agents/codexServer';
 import { GeminiAdapter, acpConfig, agyError, geminiCommandKind, outsideDirs, parseAgyModels } from '../core/agents/gemini';
 import { checkCli } from '../core/acp/check';
-import { allowAsked, editsInside, insideWorkspace, lookOnly, realPath, refuseAll } from '../core/acp/permission';
+import { allowAsked, editsInside, lookOnly, realPath, refuseAll } from '../core/acp/permission';
 import { readAcpCommands, runAcpTurn } from '../core/acp/run';
 import { AcpAgentAdapter } from '../core/agents/acpAgent';
 import { BUNDLED_DESCRIPTORS, descriptorFile, loadDescriptors, mayJoin, type CliCheck, type CliDescriptor } from '../core/cliDescriptors';
 import { OpenCodeTimers, openCodeForm, OpenCodeMembers } from '../core/agents/opencodeQuestions';
 import { OpenCodeAdapter, type OpenCodeMember } from '../core/agents/opencode';
 import { CodexQuestions } from '../core/agents/codexQuestions';
+import { GeminiMembers } from '../core/agents/geminiMembers';
 import { resolveLocale, setLocale, t } from '../i18n';
 import { handoffMentions, parseMentions } from '../core/mentions';
 import { Orchestrator, SUBAGENT_STEPS, SUBAGENT_TEXT_CHARS, discussionTier, mentionTaken, mergeBackground, mergeSubagent, newConversation, pruneSubagents, sessionContext } from '../core/orchestrator';
@@ -55,6 +56,8 @@ const config: RouterConfig = {
   strengths: props['harness.strengths'].default,
 };
 const router = new Router(() => config, {} as never, () => tmpdir());
+// Read-only Gemini keeps settings of its own in the home folder (P01S15C09): not in the real one.
+process.env.HOME = process.env.USERPROFILE = mkdtempSync(join(tmpdir(), 'harness-home-'));
 const ctx = (limits: Partial<Record<AgentId, AgentLimits>> = {}) => ({ available: ['claude', 'codex'] as AgentId[], limits, busy: new Set<AgentId>() });
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -1922,7 +1925,7 @@ test('gemini (agy) adapter: an old error that agy repeats in the result does not
   const runs: string[] = [];
   const log = { info: (m: string) => m.startsWith('$ ') && runs.push(m), error: () => {} };
   const out = await new GeminiAdapter(() => fakeCliSeq(['gemini-stale-error.jsonl']), log).run(
-    { prompt: 'x', cwd: WS, autonomy: 'auto', sessionId: '9e2bf144-848b-4fe4-87a5-2666bb4704af' },
+    { prompt: 'x', cwd: WS, autonomy: 'readonly', sessionId: '9e2bf144-848b-4fe4-87a5-2666bb4704af' },
     () => {},
     new AbortController().signal,
   );
@@ -1937,7 +1940,7 @@ test('gemini (agy) adapter: a run that ends without an answer on an old error is
   const runs: string[] = [];
   const log = { info: (m: string) => m.startsWith('$ ') && runs.push(m), error: () => {} };
   const run = (bin: string) =>
-    new GeminiAdapter(() => bin, log).run({ prompt: 'x', cwd: WS, autonomy: 'auto', sessionId: '99572dd6-0dc7-4015-9d24-268783d4cebd' }, () => {}, new AbortController().signal);
+    new GeminiAdapter(() => bin, log).run({ prompt: 'x', cwd: WS, autonomy: 'readonly', sessionId: '99572dd6-0dc7-4015-9d24-268783d4cebd' }, () => {}, new AbortController().signal);
 
   const out = await run(fakeCliSeq(['gemini-ended-stale.jsonl', 'gemini-resumed.jsonl']));
   assert.ok(out.ok, out.error);
@@ -2013,7 +2016,7 @@ test('gemini (agy) adapter: --effort only for model slugs that do not carry one'
   const gemini = new GeminiAdapter(() => fakeCli('gemini-stream.jsonl'), log);
   const cwd = mkdtempSync(join(tmpdir(), 'harness-ws-'));
   for (const model of ['gemini-4-argon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-max', 'gemini-4-argon']) {
-    const out = await gemini.run({ prompt: 'x', cwd, autonomy: 'auto', model, effort: 'low' }, () => {}, new AbortController().signal);
+    const out = await gemini.run({ prompt: 'x', cwd, autonomy: 'readonly', model, effort: 'low' }, () => {}, new AbortController().signal);
     assert.ok(out.ok, out.error);
   }
   assert.deepEqual(runs.map((r) => r.includes('--effort low')), [false, false, false, true]);
@@ -4251,6 +4254,8 @@ type AcpStep =
   | { fail: object }
   /** Refuses the newest prompt. */
   | { refuse: object }
+  /** Calls one of Harness's teammate tools; `$id` stands for the question last sent in. `lost`: another text gets to the model. */
+  | { member: { name: string; args: object }; lost?: boolean }
   | { waitPrompt: true }
   | { waitCancel: true }
   /** Starts a long-running child (a tool), records its pid, and ignores cancel and the end of stdin from then on. */
@@ -4261,7 +4266,7 @@ type AcpStep =
  * (one process per turn, so the turn count lives in a file), and logs every message it receives. Started without
  * `acp`, it acts as print mode: logs its arguments and prints a minimal `-p` stream that answers "print ok".
  */
-function fakeAcp(o: { caps?: object; turns: AcpStep[][]; load?: object[]; configError?: object; draws?: Record<string, string>; commands?: object[] }): { bin: string; log: () => any[]; dir: string } {
+function fakeAcp(o: { version?: string; rules?: 'ignored' | 'unread'; caps?: object; turns: AcpStep[][]; load?: object[]; configError?: object; draws?: Record<string, string>; commands?: object[] }): { bin: string; log: () => any[]; dir: string } {
   const dir = mkdtempSync(join(tmpdir(), 'harness-acp-'));
   const bin = join(dir, 'cli');
   const options = [
@@ -4269,7 +4274,7 @@ function fakeAcp(o: { caps?: object; turns: AcpStep[][]; load?: object[]; config
     { id: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon' }, { value: 'gemini-4-argon' }] },
     { id: 'thought_level', currentValue: 'high', options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }] },
   ];
-  const cfg = { dir, caps: o.caps ?? { loadSession: true, sessionCapabilities: { resume: {} } }, turns: o.turns, load: o.load ?? [], options, configError: o.configError, draws: o.draws, commands: o.commands };
+  const cfg = { dir, version: o.version ?? '1.6.4', rules: o.rules, caps: o.caps ?? { loadSession: true, sessionCapabilities: { resume: {} }, mcpCapabilities: { http: true } }, turns: o.turns, load: o.load ?? [], options, configError: o.configError, draws: o.draws, commands: o.commands };
   writeFileSync(
     bin,
     `#!/usr/bin/env node
@@ -4299,6 +4304,10 @@ if (args[0] !== 'acp') {
   process.exit(0);
 }
 log({ start: args, pid: process.pid });
+// As agy 1.6.4 does: a log for each start, in the folder it takes its settings from, which says when it couldn't read them.
+const own = args[args.indexOf('--cli_dir_name') + 1], logFile = '.gemini/antigravity-cli/' + own + '/log/acp-server-' + process.pid + '.log';
+if (args.includes('--cli_dir_name') && o.rules !== 'ignored') write({ [logFile]: o.rules === 'unread' ? 'Failed to load CLI settings, using defaults' : 'started' });
+let server, question;
 const out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n');
 let sid, seq = 0, cancelled = false, running = false, hung = false;
 const prompts = [], answers = new Map(), waiters = [];
@@ -4323,6 +4332,15 @@ async function play() {
       out({ id, method: 'session/request_permission', params: { sessionId: sid, toolCall: s.ask, options: [
         { optionId: 'yes', name: 'Allow', kind: 'allow_once' }, { optionId: 'always', name: 'Always', kind: 'allow_always' }, { optionId: 'no', name: 'Reject', kind: 'reject_once' }] } });
       while (!answers.has(id)) await next();
+    } else if (s.member) {
+      const id = 'member' + ++seq, update = (u) => out({ method: 'session/update', params: { sessionId: sid, update: { toolCallId: id, name: 'mcp_harness_' + s.member.name, kind: 'other', ...u } } });
+      update({ sessionUpdate: 'tool_call', status: 'pending', title: 'Run ' + s.member.name });
+      const args = JSON.parse(JSON.stringify(s.member.args).replace('$id', question));
+      const params = { name: s.member.name, arguments: args, _meta: { 'antigravity.google/conversation_id': sid } };
+      const res = await fetch(server.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: seq, method: 'tools/call', params }) });
+      const text = (await res.json()).result.content[0].text;
+      log({ told: JSON.parse(text) });
+      update({ sessionUpdate: 'tool_call_update', status: 'completed', rawOutput: s.lost ? 'cut off' : text });
     } else if (s.waitPrompt) { while (prompts.length < 2) await next(); }
     else if (s.waitCancel) {
       while (!cancelled) await next();
@@ -4345,7 +4363,9 @@ lines.on('line', (line) => {
   const m = JSON.parse(line);
   log(m);
   if (m.method === undefined) { answers.set(m.id, m.result); return wake(); }
-  if (m.method === 'initialize') return out({ id: m.id, result: { protocolVersion: 1, agentCapabilities: o.caps, agentInfo: { name: 'fake', version: '0' } } });
+  if (m.method === 'initialize') return out({ id: m.id, result: { protocolVersion: 1, agentCapabilities: o.caps, agentInfo: { name: 'fake', version: o.version } } });
+  if (m.method.startsWith('session/') && m.params.mcpServers) server = m.params.mcpServers[0];
+  if (m.method === 'session/prompt') question = /"question_id":"([^"]+)"/.exec(m.params.prompt[0].text)?.[1] ?? question;
   if (m.method === 'session/new') {
     sid = 'S-new';
     out({ id: m.id, result: { sessionId: sid, configOptions: o.options } });
@@ -4391,7 +4411,7 @@ const alive = (pid: number) => {
   }
 };
 
-test('acp: Gemini at full access runs over agy acp; read-only, edits, routing and one-shot calls stay in print mode', async () => {
+test('acp: Gemini at full access and with edits runs over agy acp; read-only work that asks nobody, routing and one-shot calls stay in print mode', async () => {
   const ws = mkdtempSync(join(tmpdir(), 'harness-ws-'));
   const fake = fakeAcp({
     turns: [
@@ -4428,7 +4448,7 @@ test('acp: Gemini at full access runs over agy acp; read-only, edits, routing an
   assert.deepEqual(log.filter((m) => m.method === 'session/set_config_option').map((m) => [m.params.configId, m.params.value]), [['model', 'gemini-4-argon'], ['thought_level', 'low'], ['mode', 'default']]);
   assert.match(log.find((m) => m.method === 'session/prompt').params.prompt[0].text, /^BRIEF\n\n---\n\nx$/, 'a new session gets the brief');
 
-  // The same tab: a resumed ACP turn, then print mode for read-only (a review), routing, structured output, and edits.
+  // The same tab: a resumed ACP turn, then print mode for read-only work, routing and structured output, and edits over ACP.
   const before = fake.log().length;
   const second = await run('full', { sessionId: 'S-new', systemPrompt: 'BRIEF' });
   const resumed = fake.log().slice(before);
@@ -4443,15 +4463,16 @@ test('acp: Gemini at full access runs over agy acp; read-only, edits, routing an
   await run('full', { noTools: true });
   await run('auto', { sessionId: 'S-new' });
   const prints = fake.log().filter((m) => m.print).map((m) => m.print.join(' '));
-  assert.equal(prints.length, 5);
+  assert.equal(prints.length, 4);
   assert.match(prints[0], /--settings|--mode plan/);
-  assert.match(prints[0], /--conversation S-new/, 'a review in the tab continues the conversation ACP worked in');
+  assert.match(prints[0], /--conversation S-new/, 'read-only work in the tab continues the conversation ACP worked in');
   assert.doesNotMatch(prints[1], /--conversation/, 'a one-shot call carries no session');
   assert.match(prints[1], /--json-schema/);
   assert.doesNotMatch(prints[2], /--conversation/, 'a one-shot synthesis at full access stays in print mode too');
   assert.match(prints[3], /--settings/, 'routing without tools stays in print mode, read-only');
-  assert.match(prints[4], /--dangerously-skip-permissions --sandbox/, 'editable stays in print mode: the D9 gate did not pass');
-  assert.equal(fake.log().filter((m) => m.start).length, 2, 'only the two full-access turns started agy acp');
+  assert.deepEqual(fake.log().filter((m) => m.start).map((m) => m.start), [
+    ['acp', '--dangerously-skip-permissions'], ['acp', '--dangerously-skip-permissions'], ['acp', '--dangerously-skip-permissions', '--sandbox'],
+  ], 'edits go with the flags they had in print mode (P01S15C09 D1)');
 });
 
 test('acp: resuming follows the CLI\'s capabilities; without any, the old session is kept and nothing is sent', async () => {
@@ -4664,7 +4685,7 @@ test('P01S04C05: stopping everything keeps in the chat what Gemini has confirmed
   }
 });
 
-test('acp: permissions — full access refuses any request and says which tool; editable allows only paths inside the workspace', async () => {
+test('acp: permissions — full access refuses any request and says which tool; a member held to edits allows only paths inside the workspace', async () => {
   const root = mkdtempSync(join(tmpdir(), 'harness-perm-'));
   const [ws, outside] = ['ws', 'outside'].map((d) => join(root, d));
   for (const d of [join(ws, 'src'), outside]) mkdirSync(d, { recursive: true });
@@ -4673,16 +4694,14 @@ test('acp: permissions — full access refuses any request and says which tool; 
   const edit = (path: string) => ({ kind: 'edit', title: `Write ${path}`, locations: [{ path }] });
 
   // Path checks: "..", links, files that don't exist yet, tool input fields, no path at all.
-  assert.deepEqual(insideWorkspace(edit(join(ws, 'src', '..', 'b.ts')), ws), { allow: true });
-  assert.deepEqual(insideWorkspace(edit(join(ws, 'new', 'deep', 'c.ts')), ws), { allow: true }, 'a file in folders that do not exist yet');
-  assert.deepEqual(insideWorkspace(edit('src/a.ts'), ws), { allow: true }, 'relative to the workspace');
-  assert.equal(insideWorkspace(edit(join(ws, '..', 'outside', 'x.txt')), ws).allow, false);
-  assert.equal(insideWorkspace(edit(join(ws, 'link', 'x.txt')), ws).allow, false, 'a link inside the workspace pointing out of it');
-  assert.equal(insideWorkspace({ kind: 'edit', title: 'w', rawInput: { file_path: join(outside, 'y.txt') } }, ws).allow, false);
-  assert.equal(insideWorkspace({ kind: 'delete', title: 'Remove', rawInput: { paths: [join(ws, 'src', 'a.ts'), join(outside, 'z')] } }, ws).allow, false, 'every target must be inside');
-  assert.match(String((insideWorkspace({ kind: 'edit', title: 'Mystery edit' }, ws) as { what: string }).what), /Mystery edit/);
-  assert.deepEqual(insideWorkspace({ kind: 'execute', title: 'echo > /tmp/x' }, ws), { allow: true }, 'shell commands are left to --sandbox');
-  assert.deepEqual(insideWorkspace({ kind: 'read', title: 'File', locations: [{ path: join(outside, 'r.txt') }] }, ws), { allow: true }, 'reading keeps its reach');
+  assert.deepEqual(editsInside(edit(join(ws, 'src', '..', 'b.ts')), ws), { allow: true });
+  assert.deepEqual(editsInside(edit(join(ws, 'new', 'deep', 'c.ts')), ws), { allow: true }, 'a file in folders that do not exist yet');
+  assert.deepEqual(editsInside(edit('src/a.ts'), ws), { allow: true }, 'relative to the workspace');
+  assert.equal(editsInside(edit(join(ws, '..', 'outside', 'x.txt')), ws).allow, false);
+  assert.equal(editsInside(edit(join(ws, 'link', 'x.txt')), ws).allow, false, 'a link inside the workspace pointing out of it');
+  assert.equal(editsInside({ kind: 'edit', title: 'w', rawInput: { file_path: join(outside, 'y.txt') } }, ws).allow, false);
+  assert.equal(editsInside({ kind: 'delete', title: 'Remove', rawInput: { paths: [join(ws, 'src', 'a.ts'), join(outside, 'z')] } }, ws).allow, false, 'every target must be inside');
+  assert.match(String((editsInside({ kind: 'edit', title: 'Mystery edit' }, ws) as { what: string }).what), /Mystery edit/);
   assert.equal(realPath(join(ws, 'link', 'n', 'm.txt'), ws), join(realpathSync.native(outside), 'n', 'm.txt'));
 
   // Over the protocol: allow_once inside, reject_once outside, never "always"; full access refuses even a read.
@@ -4696,7 +4715,7 @@ test('acp: permissions — full access refuses any request and says which tool; 
   const binary = (await resolveBinary(fake.bin))!;
   const quiet = { info: () => {}, error: () => {} };
   const spec = { cli: 'agy', binary, args: ['acp'], cwd: ws, prompt: 'x', config: () => [], turnUsage: false, log: quiet };
-  const editable = await runAcpTurn({ ...spec, policy: insideWorkspace }, () => {}, new AbortController().signal);
+  const editable = await runAcpTurn({ ...spec, policy: editsInside }, () => {}, new AbortController().signal);
   assert.ok(editable.ok, editable.error);
   assert.deepEqual(fake.log().filter((m) => m.result?.outcome).map((m) => m.result.outcome.optionId), ['yes', 'no']);
   const full = await runAcpTurn({ ...spec, policy: refuseAll }, () => {}, new AbortController().signal);
@@ -5539,7 +5558,7 @@ function memberPage(names = ['a', 'b', 'c', 'd', 'e']) {
       return { log, ack };
     };
     return {
-      owner, inbox, inputs, close: run.close, call,
+      owner, inbox, inputs, close: run.close, tool: run.tool, call,
       ask(member: string, extra = {}) {
         const r = call('ask_member', { member, question: 'Which suite?', ...extra });
         const card = owner.questions!.at(-1)!;
@@ -5978,7 +5997,7 @@ test('P01S20C02: what a member can ask comes from its adapter and the work, neve
   const tools = ({ req }: { req: RunRequest }) => [/"request":"/.test(req.prompt) ? 'text' : req.askUser ? 'form' : '', req.memberTool ? 'members' : ''].join(' ').trim();
   const done = async (s: ReturnType<typeof memberSession>, run: Promise<unknown>, from = 0) => { s.calls.slice(from).forEach((c) => c.finish()); await run; };
   for (const autonomy of ['readonly', 'auto', 'full'] as const) {
-    for (const [as, expected] of [['claude', 'form members'], ['codex', 'form members'], ['gemini', autonomy === 'full' ? 'form' : ''], ['maid', 'form members'], ['maid in text', 'text']]) {
+    for (const [as, expected] of [['claude', 'form members'], ['codex', 'form members'], ['gemini', 'form members'], ['maid', 'form members'], ['maid in text', 'text']]) {
       const id = as.split(' ')[0];
       const s = memberSession(autonomy, true);
       declare(s, id, as);
@@ -5992,9 +6011,8 @@ test('P01S20C02: what a member can ask comes from its adapter and the work, neve
       await done(s, Promise.all([busy, aside]), 1);
       // A review keeps its form as before, read-only, and never reaches teammates.
       const from = s.calls.length;
-      const review = s.session.orch.review(s.conv.messages.find((m) => m.role === 'agent')!.id, s.session.prefs, id === 'claude' ? 'claude' : undefined);
-      assert.ok(!s.calls[from].req.memberTool && s.calls[from].req.autonomy === 'readonly', 'review ' + as);
-      assert.equal(!!s.calls[from].req.askUser, s.calls[from].agent !== 'gemini');
+      const review = s.session.orch.review(s.conv.messages.find((m) => m.role === 'agent')!.id, s.session.prefs, id);
+      assert.deepEqual([s.calls[from].agent, s.calls[from].req.autonomy, tools(s.calls[from])], [id, 'readonly', expected.split(' ')[0]], 'review ' + as);
       await done(s, review, from);
       if (real[as].listCommands) {
         const at = s.calls.length;
@@ -6767,6 +6785,242 @@ test('P01S15C06: stopping or losing a form interrupts the card without a replace
   }
 });
 
+test('P01S15C09: agy waits for a teammate over several calls, which are one wait to the others', async (ctx) => {
+  const page = async () => {
+    const { registry, runs: [a, b] } = memberPage();
+    const members = new GeminiMembers(a.tool, 40);
+    ctx.after(() => members.close());
+    const { url } = await members.open() as { url: string };
+    members.session = 'S';
+    // `done`: what agy reports of the tool afterwards.
+    const call = async (name: string, args: object, { session = 'S', done = true } = {}) => {
+      const params = { name, arguments: args, _meta: { 'antigravity.google/conversation_id': session } };
+      const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params }) });
+      const text = (await res.json() as any).result.content[0].text;
+      if (done) members.done({ name: 'mcp_harness_' + name, status: 'completed', rawOutput: text });
+      return JSON.parse(text);
+    };
+    const ask = async () => ({ first: await call('ask_member', { member: 'b', question: 'Which suite?' }), card: a.owner.questions![0] });
+    return { registry, a, b, members, call, ask };
+  };
+
+  { // The answer comes between two calls, or during one.
+    for (const between of [true, false]) {
+      const { a, b, call, ask } = await page();
+      const { first, card } = await ask();
+      assert.equal(first.status, 'waiting');
+      assert.equal(card.status, 'waiting', '"still waiting" is not an answer that arrived');
+      const second = await call('wait_member', { wait_id: first.wait_id });
+      assert.deepEqual([second.status, second.wait_id], ['waiting', first.wait_id]);
+      const held = between ? undefined : call('wait_member', { wait_id: first.wait_id });
+      if (held) await new Promise((r) => setTimeout(r, 10));
+      assert.deepEqual(b.reply(card.id, 'CI').log, [{ accepted: card.id }]);
+      if (between) assert.equal(card.status, 'sending', 'kept for the next call');
+      const answer = await (held ?? call('wait_member', { wait_id: first.wait_id }));
+      assert.deepEqual(answer, { question_id: card.id, status: 'answered', answer: ['CI'], by: 'b' });
+      assert.equal(card.status, 'answered');
+      assert.ok((await call('wait_member', { wait_id: first.wait_id })).error, 'handed over once');
+      assert.equal(a.owner.questions!.length, 1);
+      assert.equal(b.inputs.length, 1);
+    }
+  }
+  { // A question back while it waits, then a long wait for its own answer after replying.
+    const { a, b, call, ask } = await page();
+    const { first, card } = await ask();
+    const back = b.ask('a', { clarifies: card.id });
+    assert.ok(a.inputs[0].includes(back.id), 'it hears the question at once');
+    assert.equal((await call('wait_member', { wait_id: first.wait_id })).status, 'pending');
+    assert.equal(card.status, 'waiting');
+    const replied = await call('reply_member', { question_id: back.id, answer: 'CI' });
+    assert.equal(replied.status, 'waiting', 'its own answer is still to come');
+    assert.deepEqual(back.log[0].answer, ['CI'], 'the other has the reply already');
+    back.ack(true);
+    b.reply(card.id, 'All green');
+    const answer = await call('wait_member', { wait_id: replied.wait_id });
+    assert.deepEqual([answer.accepted, answer.result.answer], [back.id, ['All green']]);
+    assert.deepEqual([card.status, back.card.status], ['answered', 'answered']);
+    assert.equal(a.inputs.length, 1);
+  }
+  { // The question back is cancelled: the answer comes in as a message, whether or not "pending" was fetched.
+    for (const fetched of [true, false]) {
+      const { registry, a, b, members, call, ask } = await page();
+      const { first, card } = await ask();
+      const back = b.ask('a', { clarifies: card.id });
+      if (fetched) assert.equal((await call('wait_member', { wait_id: first.wait_id })).status, 'pending');
+      registry.answer(back.id, { cancel: true });
+      b.reply(card.id, 'default');
+      await eventually(() => card.status === 'answered', 'confirmed by the inbox');
+      assert.equal(a.inputs.filter((x) => x.includes('default')).length, 1);
+      members.close();
+      assert.equal(card.status, 'answered');
+    }
+  }
+  { // It ends its turn without fetching the answer, or something else got to the model.
+    const { b, members, ask } = await page();
+    const { card } = await ask();
+    members.close();
+    assert.equal(card.status, 'interrupted');
+    assert.ok(b.reply(card.id, 'late').log[0].error);
+    const lost = await page();
+    const q = await lost.ask();
+    lost.b.reply(q.card.id, 'CI');
+    await lost.call('wait_member', { wait_id: q.first.wait_id }, { done: false });
+    lost.members.done({ name: 'mcp_harness_wait_member', status: 'completed', rawOutput: 'cut off' });
+    assert.equal(q.card.status, 'sending');
+    lost.members.close();
+    assert.deepEqual([q.card.status, q.card.member!.failure], ['interrupted', 'unconfirmed']);
+  }
+  { // An agent of its own that Gemini started has no say in this chat.
+    const { a, call } = await page();
+    assert.ok((await call('ask_member', { member: 'b', question: 'x' }, { session: 'S-sub' })).error);
+    assert.equal(a.owner.questions, undefined);
+  }
+});
+
+test('P01S15C09: with any access Gemini asks the user and a teammate in one turn, and answers when asked', async () => {
+  const end = { reply: { stopReason: 'end_turn' } };
+  const flags = { readonly: ['acp', '--cli_dir_name', 'harness-readonly'], auto: ['acp', '--dangerously-skip-permissions', '--sandbox'], full: ['acp', '--dangerously-skip-permissions'] };
+  for (const autonomy of ['readonly', 'auto', 'full'] as const) {
+    const fake = fakeAcp({ turns: [
+      [geminiForm(1), formDone(1), { member: { name: 'ask_member', args: { member: 'codex', question: 'Which?' } } }, said('Both answered.'), end],
+      [{ member: { name: 'reply_member', args: { question_id: '$id', answer: 'From Gemini' } } }, said('Told.'), end],
+    ] });
+    const s = memberSession(autonomy);
+    s.adapters.gemini = new GeminiAdapter(() => fake.bin);
+    const run = s.send('@gemini work');
+    const own = () => s.conv.messages.find((m) => m.agent === 'gemini')!;
+    await eventually(() => own()?.questions?.[0]?.status === 'waiting', 'a card for the user');
+    s.session.orch.questions.answer(own().questions![0].id, { answers: { q1: { options: ['1'] } } });
+    await eventually(() => s.calls.length === 1, 'codex is woken');
+    assert.equal(s.calls[0].req.autonomy, autonomy);
+    s.calls[0].req.memberTool!('reply_member', { question_id: own().questions![1].id, answer: 'From Codex' }, () => true)(true);
+    s.calls[0].finish();
+    await run;
+    assert.deepEqual(own().questions!.map((q) => q.status), ['answered', 'answered'], autonomy);
+    assert.deepEqual(fake.log().find((m) => m.told).told.answer, ['From Codex']);
+    assert.deepEqual(fake.log()[0].start, flags[autonomy]);
+    assert.deepEqual(fake.log().find((m) => m.method === 'session/new').params.mcpServers.map((x: any) => [x.type, x.name]), [['http', 'harness']]);
+    assert.ok(!own().parts.some((p) => p.type === 'tool' && /member/.test(JSON.stringify(p))), 'the card shows it, not a tool line');
+
+    const work = s.send('@claude work');
+    await eventually(() => s.calls.length === 2, 'claude works');
+    const question = s.ask(1, 'gemini');
+    await eventually(() => question.log.length > 0, 'gemini answers');
+    assert.deepEqual([question.log[0].status, question.log[0].answer, question.log[0].by], ['answered', ['From Gemini'], 'gemini']);
+    question.ack(true);
+    s.calls[1].finish();
+    await work;
+  }
+
+  // From the phone it starts as it always did: only full access goes over ACP.
+  for (const [autonomy, ...expected] of [['readonly', '-p', '--settings'], ['auto', '-p', '--sandbox'], ['full', 'acp', '--dangerously-skip-permissions']] as [Autonomy, string, string][]) {
+    const fake = fakeAcp({ turns: [[said('Hello.'), end]] });
+    const s = memberSession(autonomy);
+    s.adapters.gemini = new GeminiAdapter(() => fake.bin);
+    await s.session.run({ type: 'send', text: '@gemini work', prefs: s.session.prefs }, true);
+    assert.equal(s.conv.messages.at(-1)!.status, 'done');
+    const started = fake.log().flatMap((m) => (m.start || m.print ? [m.start ?? m.print] : []));
+    assert.deepEqual([started.length, started[0][0], started[0].includes(expected[1])], [1, expected[0], true], 'phone ' + autonomy);
+  }
+
+  // Without a server for the tools there is nothing to answer with: whoever asks hears so, and it isn't an ordinary prompt.
+  const bare = fakeAcp({ caps: { loadSession: true, sessionCapabilities: { resume: {} } }, turns: [[said('Hello.'), end]] });
+  for (const autonomy of ['readonly', 'full'] as const) {
+    const s = memberSession(autonomy);
+    s.adapters.gemini = new GeminiAdapter(() => bare.bin);
+    const work = s.send('@claude work');
+    const question = s.ask(0, 'gemini');
+    await eventually(() => question.log.length > 0, 'the wait ends');
+    assert.equal(question.log[0].status, 'unavailable');
+    assert.equal(s.conv.messages.at(-1)!.error, t().question.geminiUnavailable);
+    s.calls[0].finish();
+    await work;
+  }
+  assert.ok(!bare.log().some((m) => m.method === 'session/prompt' || m.print));
+});
+
+test('P01S15C09: read-only Gemini keeps the user\'s rules under its own, and goes to print mode when it can\'t be sure of them', async () => {
+  const root = join(homedir(), '.gemini', 'antigravity-cli');
+  const [theirs, copy] = [join(root, 'settings.json'), join(root, 'harness-readonly', 'settings.json')];
+  mkdirSync(root, { recursive: true });
+  const [ws, named] = ['ws', 'named'].map((d) => join(mkdtempSync(join(tmpdir(), 'harness-ro-')), d));
+  for (const d of [ws, named]) mkdirSync(d);
+  const logged: string[] = [];
+  const run = (fake: { bin: string }, extra: object = {}) => new GeminiAdapter(() => fake.bin, { info: (m) => logged.push(m), error: () => {} })
+    .run({ prompt: `look at ${named}`, cwd: ws, autonomy: 'readonly', askUser: () => () => {}, ...extra }, () => {}, new AbortController().signal);
+  const turns: AcpStep[][] = [[said('Seen.'), { reply: { stopReason: 'end_turn' } }]];
+  const user = JSON.stringify({ theme: 'dark', permissions: { allow: ['write_file(*)', 'command(*)'], deny: ['read_file(/private)'], ask: ['read_url(*)'] } });
+
+  writeFileSync(theirs, user);
+  const good = fakeAcp({ turns });
+  assert.equal((await run(good)).text, 'Seen.');
+  assert.deepEqual(JSON.parse(readFileSync(copy, 'utf8')), { theme: 'dark', permissions: {
+    allow: ['write_file(*)', 'command(*)'], deny: ['read_file(/private)', 'write_file(*)', 'command(*)'], ask: ['read_url(*)', 'mcp(*)'],
+  } });
+  assert.equal(readFileSync(theirs, 'utf8'), user, "the user's own file is only read");
+  assert.deepEqual(good.log()[0].start, ['acp', '--cli_dir_name', 'harness-readonly', '--add-dir', named], 'reads as far as print mode does');
+  assert.equal(good.log().filter((m) => m.method === 'session/set_config_option').at(-1).params.value, 'default', 'the mode in which it asks');
+
+  const cases: [string, Parameters<typeof fakeAcp>[0], string?][] = [
+    ['older', { version: '1.6.3', turns }], ['no version', { version: '', turns }],
+    ['another folder', { rules: 'ignored', turns }], ['settings it could not read', { rules: 'unread', turns }],
+    ['broken settings', { turns }, '{broken'], ['rules of the wrong type', { turns }, '{"permissions":{"deny":"command(*)"}}'],
+  ];
+  for (const [name, o, settings] of cases) {
+    writeFileSync(theirs, settings ?? user);
+    const fake = fakeAcp(o);
+    logged.length = 0;
+    const out = await run(fake);
+    assert.ok(out.ok && out.text === 'print ok', name);
+    assert.ok(!fake.log().some((m) => m.method === 'session/prompt'), name + ': agy was told nothing over ACP');
+    assert.match(fake.log().find((m) => m.print).print.join(' '), /--settings .*command\(\*\)/, name);
+    assert.ok(logged.some((m) => /print mode/.test(m)), name + ': the log says why');
+    const wake = await run(fake, { answering: true, memberTool: () => () => {}, inbox: {} });
+    assert.deepEqual([wake.ok, wake.error], [false, t().question.geminiUnavailable], name);
+    assert.equal(fake.log().filter((m) => m.print).length, 1, name + ': a question is no ordinary prompt');
+  }
+  writeFileSync(theirs, user);
+  for (const v of ['1.6.10', '1.7.0', '2.0.0']) assert.equal((await run(fakeAcp({ version: v, turns }))).text, 'Seen.', v);
+  // Work that can't ask anybody, such as from the phone, stays as it was.
+  const phone = fakeAcp({ turns });
+  assert.equal((await run(phone, { askUser: undefined })).text, 'print ok');
+  assert.ok(!phone.log().some((m) => m.start));
+});
+
+test('P01S15C09: read-only Gemini goes on after a refusal, up to three times, and is ended when it acts unasked', async () => {
+  const ws = mkdtempSync(join(tmpdir(), 'harness-ws-'));
+  const end = { reply: { stopReason: 'end_turn' } };
+  const outside = { ask: { toolCallId: 'r', name: 'read_file', kind: 'read', title: 'File /elsewhere/x.txt' } };
+  const other = { ask: { toolCallId: 'm', name: 'mcp_agy-fast_search', kind: 'other', title: 'Run search' } };
+  const own = { ask: { toolCallId: 'o', name: 'mcp_harness_ask_member', kind: 'other', title: 'Run ask_member' } };
+  const run = async (turns: AcpStep[][], autonomy: Autonomy = 'readonly') => {
+    const fake = fakeAcp({ turns });
+    const out = await new GeminiAdapter(() => fake.bin).run({ prompt: 'x', cwd: ws, autonomy, askUser: () => () => {}, memberTool: () => () => {}, inbox: {} }, () => {}, new AbortController().signal);
+    return { out, prompts: fake.log().filter((m) => m.method === 'session/prompt').map((m) => m.params), answers: fake.log().filter((m) => m.result?.outcome).map((m) => m.result.outcome.optionId) };
+  };
+  const refused = (what: string) => t().cli.blocked(t().cli.beyondReadonly(what));
+
+  const once = await run([[said('Looking.'), own, outside, end], [other, end], [said('The rest is fine.'), end]]);
+  assert.ok(once.out.ok, once.out.error);
+  assert.deepEqual(once.answers, ['yes', 'no', 'no'], "only Harness's own tools are let through");
+  assert.equal(once.out.text, `Looking.\n\n${refused('File /elsewhere/x.txt')}\n\n${refused('Run search')}\n\nThe rest is fine.`);
+  assert.deepEqual(once.prompts.slice(1), Array(2).fill({ sessionId: 'S-new', prompt: [{ type: 'text', text: prompts().carryOnGemini }] }));
+
+  const stuck = await run([[outside, end]]);
+  assert.equal(stuck.prompts.length, 4);
+  assert.deepEqual([stuck.out.ok, stuck.out.error], [false, t().cli.quitAtRefusal('agy')]);
+
+  const talked = await run([[outside, said('I could not read it.'), end]]);
+  assert.deepEqual([talked.out.ok, talked.prompts.length], [true, 1], 'it has answered: nothing to add');
+
+  const command: AcpStep[] = [
+    { update: { sessionUpdate: 'tool_call', toolCallId: 'c', name: 'run_command', kind: 'execute', title: 'npm test', status: 'in_progress' } },
+    { update: { sessionUpdate: 'tool_call_update', toolCallId: 'c', status: 'completed' } }, said('Done.'), end];
+  const unasked = await run([command]);
+  assert.deepEqual([unasked.out.ok, unasked.out.error, unasked.prompts.length], [false, t().cli.unasked('agy', 'npm test'), 1]);
+  assert.ok((await run([command], 'auto')).out.ok, 'with edits it may');
+});
+
 test('P01S15C07: one radio and a note are a single answer, including a note matching a label', () => {
   const owner: ChatMessage = { id: 'work', role: 'agent', status: 'streaming', createdAt: 0, parts: [] };
   const registry = new Questions(() => {});
@@ -7159,7 +7413,7 @@ test('P01S23C02: Gemini hands over only the pictures its session folder gained i
   assert.deepEqual((await run({})).shown, ['Meanwhile.', 'one.jpg', 'First.', 'two.jpg', '?', 'Picked.']);
   assert.deepEqual((await run({ sessionId: 'S-new' })).shown, ['Nothing new.'], 'the earlier pictures stay with the earlier reply');
   assert.deepEqual((await run({ sessionId: 'S-new' })).shown, ['one.jpg'], 'drawn again under the same name');
-  assert.deepEqual((await run({ autonomy: 'auto' })).shown, ['printed.jpg', 'print ok'], 'print mode too');
+  assert.deepEqual((await run({ autonomy: 'readonly', askUser: undefined })).shown, ['printed.jpg', 'print ok'], 'print mode too');
 });
 
 test('P01S23C02: a reply keeps its pictures where they were made, and colleagues are told the files', async () => {

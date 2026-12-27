@@ -17,6 +17,8 @@ const CANCEL_GRACE_MS = 5000;
  * "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 32h18m20s."
  */
 const QUOTA_NOTICE = '⚠ Individual quota reached';
+/** How often a turn that ended at a refusal is asked to go on with the rest. */
+const CARRY_ON = 3;
 
 export interface AcpTurnSpec {
   /** The CLI's name in messages ("agy"). */
@@ -56,6 +58,12 @@ export interface AcpTurnSpec {
    * before the prompt goes out, and the turn ends when the CLI leaves it or changes something without having asked.
    */
   askMode?: string;
+  /** The kinds of tool a CLI held to its access has to ask about first: those that change files, unless told otherwise. */
+  mustAsk?: ReadonlySet<string>;
+  /** Sent when the CLI held to its access ends its turn at a refusal without a word: the rest is still to be done. */
+  carryOn?: string;
+  /** Harness's own tools in this turn: allowed, not shown among the CLI's work, and told what became of each call. */
+  own?: { has(toolCall: any): boolean; done(toolCall: any): void };
   /**
    * For full access: the mode in which the CLI asks, so that Harness, which allows everything then, has the last word.
    * Qwen Code 0.31.0 opens in a mode where a reviewer of its own turns down what it finds risky, seen live. A CLI
@@ -64,6 +72,10 @@ export interface AcpTurnSpec {
   openMode?: string;
   /** Why the turn can't go on, once the CLI has answered `initialize`. Nothing is opened before it has an answer. */
   greeted?: (init: any) => Promise<string | undefined>;
+  /** The MCP servers the session is opened with. */
+  mcpServers?: () => object[];
+  /** Why the prompt must not go out after all, now that the session is open. */
+  opened?: (sessionId: string) => string | undefined;
   /** Every permission request, with all that is known of its tool call, and how it was answered. */
   onAsk?: (toolCall: any, allowed: boolean) => void;
 }
@@ -134,7 +146,7 @@ export async function runAcpTurn(spec: AcpTurnSpec, onEvent: (e: AgentEvent) => 
     if (signal.aborted) return s.outcome(true);
     if (unfit) return { ok: false, text: '', sessionId: spec.sessionId, error: unfit, sessionLost: false };
     const caps = init?.agentCapabilities ?? {};
-    const where = { cwd: spec.cwd, mcpServers: [] };
+    const where = { cwd: spec.cwd, mcpServers: spec.mcpServers?.() ?? [] };
     let opened: any;
     if (spec.sessionId) {
       if (caps.sessionCapabilities?.resume) opened = await conn.request('session/resume', { ...where, sessionId: spec.sessionId });
@@ -153,6 +165,8 @@ export async function runAcpTurn(spec: AcpTurnSpec, onEvent: (e: AgentEvent) => 
       if (!opened?.sessionId) throw new Error(t().cli.noAnswer(spec.cli));
       s.open(String(opened.sessionId), true);
     }
+    const unready = spec.opened?.(s.sessionId!);
+    if (unready) throw new Error(unready);
     let options: ConfigOption[] = opened?.configOptions ?? [];
     for (const [configId, value] of spec.config(options)) {
       options = (await conn.request('session/set_config_option', { sessionId: s.sessionId, configId, value }))?.configOptions ?? options;
@@ -180,6 +194,8 @@ export async function runAcpTurn(spec: AcpTurnSpec, onEvent: (e: AgentEvent) => 
           s.answered(prompt, reply, error, --open > 0);
           // Steering answers the earlier prompt with end_turn while the turn goes on (D6): only the last reply ends it.
           if (open) return;
+          const rest = signal.aborted ? undefined : s.carriesOn();
+          if (rest) return send(rest);
           spec.onSteerable?.();
           done();
         };
@@ -303,6 +319,7 @@ class TurnState {
   private said = false;
   /** A CLI held to its access was refused something and has said nothing since. */
   private refused = false;
+  private carried = 0;
   /** The start of a reply while it still reads like the quota notice: held back until it either is one or isn't. */
   private held?: string;
   private toolsSinceText = false;
@@ -377,6 +394,12 @@ class TurnState {
     if (this.callOver || [...this.tools.values()].includes(false)) this.cut();
   }
 
+  /** What to send when the turn has ended at a refusal: agy 1.6.4 stops there with work left, seen live. */
+  carriesOn(): string | undefined {
+    if (!this.refused || this.failure || this.broke || this.held !== undefined || this.replies.at(-1)?.stopReason !== 'end_turn') return undefined;
+    return this.carried++ < CARRY_ON ? this.spec.carryOn : undefined;
+  }
+
   /** What the run writes from here on follows the prompts it has taken in. */
   private cut(): void {
     for (const p of this.prompts) if (p.read) this.settle(p, 'adopted');
@@ -445,7 +468,7 @@ class TurnState {
     }
     if (method !== 'session/request_permission') throw new AcpError(method, -32601, `Method not found: ${method}`);
     const tc = this.known(params?.toolCall ?? {});
-    const d = this.broke ? { allow: false as const, what: this.broke.why } : this.spec.policy(tc, this.spec.cwd);
+    const d = this.broke ? { allow: false as const, what: this.broke.why } : this.spec.own?.has(tc) ? { allow: true as const } : this.spec.policy(tc, this.spec.cwd);
     const call = String(tc.toolCallId ?? '');
     this.asked.add(call);
     const same = this.tools.has(call) ? undefined : this.underWay(tc);
@@ -606,9 +629,10 @@ class TurnState {
     this.flush();
     const call = this.known(u);
     // Done without a word to Harness: this can't undo it, only keep the CLI from going on (P01S32C02 D8).
-    if (this.heldMode && u.status === 'completed' && !this.tools.get(id) && CHANGING.has(call.kind) && !this.asked.has(id) && !this.spec.policy(call, this.spec.cwd).allow) {
+    if (this.heldMode && u.status === 'completed' && !this.tools.get(id) && (this.spec.mustAsk ?? CHANGING).has(call.kind) && !this.asked.has(id) && !this.spec.policy(call, this.spec.cwd).allow) {
       this.break('unasked', t().cli.unasked(this.spec.cli, truncate(String(call.title || call.kind), 120)));
     }
+    const own = this.spec.own?.has(call);
     if (!this.tools.has(id)) {
       this.tools.set(id, false);
       this.toolsSinceText = true;
@@ -620,7 +644,7 @@ class TurnState {
         this.emit({ kind: 'tool', id, name: String(u.name ?? u.kind), detail: set.description });
         this.emit({ kind: 'tool_done', id, ok: true });
         this.timers.set(id, set.timer, set.description);
-      } else this.emit({ kind: 'tool', id, name: String(u.kind ?? 'tool'), detail: this.describe(u) });
+      } else if (!own) this.emit({ kind: 'tool', id, name: String(u.kind ?? 'tool'), detail: this.describe(u) });
       // The call that asked for this tool is over, and the next one begins with the prompts taken in.
       this.cut();
       this.callOver = false;
@@ -638,7 +662,8 @@ class TurnState {
         if (!ok) this.emit({ kind: 'tool_done', id, ok });
         this.works();
       } else {
-        this.emit({ kind: 'tool_done', id, ok: ok || !!delivered });
+        if (own) this.spec.own!.done(call);
+        else this.emit({ kind: 'tool_done', id, ok: ok || !!delivered });
         // The call that cancels a timer may be over before the timer is.
         if (!this.cancelling) this.works();
       }

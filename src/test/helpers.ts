@@ -97,6 +97,8 @@ const path = require('node:path');
 const o = ${JSON.stringify({ ...options, fixtures: options.fixtures.map((f) => resolve(__dirname, '../src/test/fixtures', f)), dir, ws: WS, recorded: RECORDED_WS })};
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('0.0.0-fake'); process.exit(0); }
+// Only what print mode writes was recorded: Gemini goes there when \`agy acp\` won't start.
+if (args[0] === 'acp') process.exit(1);
 // Codex's app server: the stand-in below replays the fixtures as its turns.
 if (o.quota && args[0] === 'app-server') {
 ${APP_SERVER}

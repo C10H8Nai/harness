@@ -7,26 +7,16 @@ import { truncate } from '../proc';
 export type Decision = { allow: true } | { allow: false; what: string };
 export type PermissionPolicy = (toolCall: any, cwd: string) => Decision;
 
-/** Tools that only look: editable work reaches as far as it does in print mode today. */
+/** Tools that only look. */
 const LOOKING = new Set(['read', 'search', 'fetch', 'think']);
 
 const label = (tc: any): string => truncate(String(tc?.title || tc?.kind || 'tool'), 120);
 
 /**
- * Full access (P01S17 D8): the CLI was started to approve everything itself, so whatever it still asks about is
- * something we never meant to grant. Refuse it and say which tool, so the run doesn't end on an empty answer.
+ * Gemini with changes allowed (P01S17 D8, P01S15C09 D1): the CLI was started to approve everything itself, so whatever
+ * it still asks about is something we never meant to grant. Refuse it and say which tool, so the run doesn't end on an empty answer.
  */
 export const refuseAll: PermissionPolicy = (tc) => ({ allow: false, what: t().cli.unexpectedAsk(label(tc)) });
-
-/**
- * Editable (P01S17 D9): shell commands are left to the CLI's sandbox, looking tools keep today's reach, and any other
- * tool may only touch paths that resolve inside the workspace. A tool whose target can't be found is refused.
- */
-export const insideWorkspace: PermissionPolicy = (tc, cwd) => {
-  if (tc?.kind === 'execute' || LOOKING.has(tc?.kind)) return { allow: true };
-  const paths = targetPaths(tc);
-  return paths.length ? within(paths, cwd) : { allow: false, what: t().cli.noTargetPath(label(tc)) };
-};
 
 function within(paths: string[], cwd: string): Decision {
   const root = realPath(cwd, cwd);
@@ -52,6 +42,9 @@ export const editsInside: PermissionPolicy = (tc, cwd) => {
   if (LOOKING.has(tc?.kind)) return { allow: true };
   return CHANGING.has(tc?.kind) && tellsAll(tc, cwd) ? within(changedPaths(tc), cwd) : { allow: false, what: t().cli.noTargetPath(label(tc)) };
 };
+
+/** Read-only over a CLI whose own rules let it look (P01S15C09 D2): what it still asks about is beyond them. */
+export const refuseReadonly: PermissionPolicy = (tc) => ({ allow: false, what: t().cli.beyondReadonly(label(tc)) });
 
 /** The same member with full access: whatever it asks for. */
 export const allowAsked: PermissionPolicy = () => ({ allow: true });

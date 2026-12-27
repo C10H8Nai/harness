@@ -88,11 +88,11 @@ VS Code 擴充套件：讓 Claude Code、Codex、Antigravity（Gemini）和你�
 
 **團隊工作中**
 
-- 成員忙碌時送出的訊息，可以排進佇列，或引導他正在跑的這一輪（Claude、Codex，以及完全存取的 Gemini）。送出前就看得到會給誰，沒寫名字時接著送給上一次點名的那一位或那幾位。
+- 成員忙碌時送出的訊息，可以排進佇列，或引導他正在跑的這一輪（Claude、Codex 與 Gemini）。送出前就看得到會給誰，沒寫名字時接著送給上一次點名的那一位或那幾位。
 - 可以只停一位或全部停止，還沒讀到的訊息可以收回。Claude 的背景工作在「只停這一輪」後繼續跑，結果回報在同一個回覆框。
 - 可以請 Claude 每 20 分鐘檢查一次：它用自己的計時器在同一個回覆框醒來，框裡寫著下次時間，等待時照樣能跟它說話。關掉或重載視窗，計時器就停了。Codex 或 Gemini 等自己的計時器時，回覆裡也看得到同樣的顯示。
 - 指令會顯示用哪個執行器、跑了什麼；Claude 的工具會顯示進度。
-- 成員可以用提問卡問你，你在對話裡回答：Claude、Codex、OpenCode、完全存取的 Gemini，本地模型用純文字。Claude、Codex 與 OpenCode 成員（用純文字的本地模型除外）也能在同一頁互問。
+- 成員可以用提問卡問你，你在對話裡回答：Claude、Codex、Gemini 與 OpenCode，本地模型用純文字。除了用純文字的本地模型，他們也能在同一頁互問。
 - 回覆結束後，成員可能會建議你下一句，按 Tab 帶入。
 
 **檔案與影音**
@@ -103,7 +103,7 @@ VS Code 擴充套件：讓 Claude Code、Codex、Antigravity（Gemini）和你�
 
 **底層**
 
-- Codex 改走共用的 `codex app-server`，完全存取的 Gemini 走 `agy acp`，兩者都能在當輪引導。
+- Codex 改走共用的 `codex app-server`，Gemini 走 `agy acp`（旁問、一次性呼叫，以及從 Telegram 交辦而不是完全存取的工作除外），兩者都能在當輪引導。
 - 補上原版唯讀模式還能寫入的漏洞，例如 Claude 透過 `git` 寫檔。
 - 在 Windows 上不用額外設定就找得到、跑得起來各家 CLI。Harness 為提問卡和影音開的本機服務不會挑到瀏覽器拒絕的連接埠，CLI 結束後也不會因為它留下的程式而一直等。
 
@@ -147,8 +147,8 @@ bot 只在 VS Code 開著時運作：擴充套件以 long polling 向 Telegram �
 
 | | Claude Code | Codex | Antigravity | OpenCode |
 |---|---|---|---|---|
-| 唯讀 | `dontAsk` 加讀取工具；shell 只跑 Claude Code 認得是唯讀的指令 | `read-only` 沙箱，approval `never` | `agy -p` 加上禁止寫入、shell 與 MCP 的規則 | `readonly` 對應的 agent；只能讀取和搜尋，不能讀 `.env` |
-| 可編輯 | `--permission-mode auto` | `workspace-write` 加網路 | `agy -p --dangerously-skip-permissions --sandbox` | `auto` 對應的 agent；可以在專案和成員自己的設定資料夾讀取、搜尋、編輯，但改不了它的 OpenCode 設定 |
+| 唯讀 | `dontAsk` 加讀取工具；shell 只跑 Claude Code 認得是唯讀的指令 | `read-only` 沙箱，approval `never` | `agy acp` 加上你自己的設定，以及禁止寫入與 shell 的規則；其他 MCP 工具和它另外要求的權限一律拒絕。旁問、一次性呼叫、從 Telegram 交辦的工作和 1.6.4 以前的 `agy` 走 `agy -p`，限制相同，沒有提問卡 | `readonly` 對應的 agent；只能讀取和搜尋，不能讀 `.env` |
+| 可編輯 | `--permission-mode auto` | `workspace-write` 加網路 | `agy acp --dangerously-skip-permissions --sandbox` | `auto` 對應的 agent；可以在專案和成員自己的設定資料夾讀取、搜尋、編輯，但改不了它的 OpenCode 設定 |
 | 完全存取 | `bypassPermissions` | `danger-full-access` | `agy acp --dangerously-skip-permissions` | `full` 對應的 agent；編輯工具改不了它的 OpenCode 設定 |
 
 其他 CLI 的成員走 Agent Client Protocol。加入時，Harness 會在空的暫存資料夾執行那款 CLI，用它自己的模型逐項試過各種權限，最多 7 輪。只有通過的權限可以用：

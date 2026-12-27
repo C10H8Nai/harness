@@ -90,11 +90,11 @@ VS Code 扩展：让 Claude Code、Codex、Antigravity（Gemini）和你添加�
 
 **团队工作时**
 
-- 成员忙碌时发送的消息，可以进入队列，或插入（steer）他正在进行的这一轮（Claude、Codex，以及完全访问的 Gemini）。发送前就能看到会发给谁，没写名字时接着发给上一次点名的那一位或那几位。
+- 成员忙碌时发送的消息，可以进入队列，或插入（steer）他正在进行的这一轮（Claude、Codex 和 Gemini）。发送前就能看到会发给谁，没写名字时接着发给上一次点名的那一位或那几位。
 - 可以只停止一位或全部停止，还没被读取的消息可以撤回。Claude 的后台任务在“Stop this turn only”之后继续运行，结果回报在同一个回复框里。
 - 可以让 Claude 每 20 分钟检查一次：它用自己的定时器在同一个回复框里醒来，框里写着下次时间，等待时照样可以和它说话。关闭或重新加载窗口后，定时器就停了。Codex 或 Gemini 等自己的定时器时，回复里也有同样的显示。
 - 命令会显示用哪个执行器、运行了什么；Claude 的工具会显示进度。
-- 成员可以用提问卡片问你，你在对话里回答：Claude、Codex、OpenCode、完全访问的 Gemini，本地模型用纯文本。Claude、Codex 和 OpenCode 成员（用纯文本的本地模型除外）也能在同一页互相提问。
+- 成员可以用提问卡片问你，你在对话里回答：Claude、Codex、Gemini 和 OpenCode，本地模型用纯文本。除了用纯文本的本地模型，他们也能在同一页互相提问。
 - 回复结束后，成员可能会建议你的下一句，按 Tab 填入。
 
 **文件与媒体**
@@ -105,7 +105,7 @@ VS Code 扩展：让 Claude Code、Codex、Antigravity（Gemini）和你添加�
 
 **底层**
 
-- Codex 改为通过共享的 `codex app-server` 运行，完全访问的 Gemini 通过 `agy acp` 运行，两者都能在当前这一轮插入消息。
+- Codex 改为通过共享的 `codex app-server` 运行，Gemini 通过 `agy acp` 运行（附带提问、一次性调用，以及从 Telegram 交办而不是完全访问的工作除外），两者都能在当前这一轮插入消息。
 - 修补了原版只读模式仍能写入的漏洞，例如 Claude 通过 `git` 写文件。
 - 在 Windows 上无需额外设置就能找到并运行各家 CLI。Harness 为提问卡片和媒体开启的本地服务不会选到浏览器拒绝的端口，CLI 结束后也不会因为它留下的程序而一直等待。
 
@@ -149,8 +149,8 @@ bot 只在 VS Code 打开时工作：扩展以 long polling 从 Telegram 获取�
 
 | | Claude Code | Codex | Antigravity | OpenCode |
 |---|---|---|---|---|
-| Read only | `dontAsk` 加读取工具；shell 只运行 Claude Code 认定为只读的命令 | `read-only` 沙箱，approval `never` | `agy -p` 加上禁止写入、shell 和 MCP 的规则 | `readonly` 对应的 agent；只能读取和搜索，不能读 `.env` |
-| Edits | `--permission-mode auto` | `workspace-write` 加网络 | `agy -p --dangerously-skip-permissions --sandbox` | `auto` 对应的 agent；可以在项目和成员自己的配置文件夹读取、搜索、编辑，但改不了它的 OpenCode 设置 |
+| Read only | `dontAsk` 加读取工具；shell 只运行 Claude Code 认定为只读的命令 | `read-only` 沙箱，approval `never` | `agy acp` 加上你自己的设置，以及禁止写入和 shell 的规则；其他 MCP 工具和它另外要求的权限一律拒绝。附带提问、一次性调用、从 Telegram 交办的工作和 1.6.4 以前的 `agy` 走 `agy -p`，限制相同，没有提问卡片 | `readonly` 对应的 agent；只能读取和搜索，不能读 `.env` |
+| Edits | `--permission-mode auto` | `workspace-write` 加网络 | `agy acp --dangerously-skip-permissions --sandbox` | `auto` 对应的 agent；可以在项目和成员自己的配置文件夹读取、搜索、编辑，但改不了它的 OpenCode 设置 |
 | Full access | `bypassPermissions` | `danger-full-access` | `agy acp --dangerously-skip-permissions` | `full` 对应的 agent；编辑工具改不了它的 OpenCode 设置 |
 
 其他 CLI 的成员使用 Agent Client Protocol。添加时，Harness 会在空的临时文件夹里运行那款 CLI，用它自己的模型逐项试过各种权限，最多 7 轮。只有通过的权限可以用：
