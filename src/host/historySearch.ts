@@ -67,7 +67,8 @@ export class HistorySearch {
           const chat = entry.blocked !== 'broken' && await this.store.readSaved(entry.id);
           if (chat && chat.id === entry.id) {
             const hits = searchConversation(chat, query);
-            if (hits.length) result.row = { ...summary(chat), blocked: entry.blocked, hits };
+            const number = this.store.numbers?.get(entry.id);
+            if (hits.length) result.row = { ...summary(chat), blocked: entry.blocked, ...(number && { number }), hits };
             result.failed = false;
           }
         } catch { /* One malformed record must not hide matches from the rest of the project. */ }
@@ -82,6 +83,13 @@ export class HistorySearch {
         else if (cache.get(entry.id)?.row) removed.push(entry.id);
         cache.set(entry.id, result);
       });
+      // A chat gets its number when another window opens it, with nothing in the chat itself changed to read again.
+      for (const [id, old] of cache) {
+        const number = this.store.numbers?.get(id);
+        if (!old.row || old.row.number === number) continue;
+        old.row = { ...old.row, number };
+        rows.push(old.row);
+      }
       void view.postMessage({ type: 'historyResults', project, request, rows, removed: removed.splice(0),
         done: !pending.length, partial } satisfies ToWebview);
       if (pending.length) await setImmediate();

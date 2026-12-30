@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SearchHit, SearchRow } from '../../core/historySearch';
+import { rowName } from '../../core/types';
 import { t } from '../../i18n';
 import type { ToWebview } from '../../protocol';
 import { dismissHighlight } from '../historyFocus';
 import { post } from '../vscode';
+import { ChatNumber } from './ChatNumber';
 
 interface Props {
   project: string;
@@ -54,7 +56,7 @@ export function HistoryResults({ project, query, status, onClose }: Props) {
     {rows.map(row => (
       <div key={row.id} className="history-result">
         <div className="history-result-head">
-          <strong>{row.name || row.title || t().newChat}</strong>
+          <strong><ChatNumber number={row.number} />{rowName(row, t().newChat)}</strong>
           <span>{labels.matchCount(row.hits.length)}</span>
         </div>
         <div className="history-result-info">

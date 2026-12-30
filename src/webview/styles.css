@@ -719,9 +719,9 @@ textarea:focus-visible {
 .history-open {
   flex: 1;
   min-width: 0;
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(48%);
+  gap: 2px 8px;
   padding: 6px 8px;
   text-align: left;
 }
@@ -732,9 +732,32 @@ textarea:focus-visible {
   white-space: nowrap;
 }
 
-.history-time {
+/* The first message stays under a name that replaced it: it is how the user remembers starting the chat. */
+.history-first {
+  grid-column: 1 / -1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* White on the chat's own color, the same in every theme: it has to match the icon of its tab. */
+.chat-number {
   flex: none;
-  max-width: 48%;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.title-button .chat-number {
+  margin-right: 2px;
+}
+
+.history-time {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;

@@ -1,6 +1,6 @@
 import type { Locale } from '../i18n';
 import type { Looks } from './appearance';
-import { hidePartialSuggestion } from './suggestion';
+import { hidePartialSuggestion, isLead, stripPlanBlock } from './suggestion';
 
 /** The agents Harness ships with: always registered, in this order, under these labels. */
 export const BUILTIN_AGENT_IDS = ['claude', 'codex', 'gemini'] as const;
@@ -157,6 +157,8 @@ export interface TurnParts {
   context?: string;
   /** Short lines about this turn, worded at dispatch: a side answer, replies in parallel. */
   notes?: string[];
+  /** Asks for a name for the chat's work, with how to write one: only in the rounds that need it (P01S34 D3). */
+  naming?: string;
   /** Asks for a suggested next message: only a turn with nothing known to follow it gets this (P01S27 D4). */
   predict?: string;
   /** The work itself: the user's words, a handoff, a review. */
@@ -638,6 +640,8 @@ export interface ChatMessage {
   suggestion?: string;
   /** The run was asked for a suggestion (P01S27 D4): a turn that wasn't keeps none it writes anyway. */
   predict?: boolean;
+  /** The run was asked to name the chat's work, in this round of the chat (P01S34 D3): only then is a name taken. */
+  naming?: number;
   status: MessageStatus;
   route?: RouteInfo;
   /** Short line under the header, e.g. a plan task title. */
@@ -776,6 +780,11 @@ export interface Conversation {
   title: string;
   /** The name the user gave the chat's tab (P01S01C04): shown instead of `title`. Older chats don't have one. */
   name?: string;
+  /**
+   * What the members call this chat's work (P01S34 D3), the round it was named in, and whether the early correction was
+   * used. Kept inside the chat: only the window holding it writes it, and 1.1.0 preserves it when it saves.
+   */
+  work?: { name: string; round: number; revised?: true };
   createdAt: number;
   updatedAt: number;
   messages: ChatMessage[];
@@ -893,7 +902,11 @@ export interface ViewState {
   moreHistory?: boolean;
   morePinned?: boolean;
   moreArchived?: boolean;
-  history: { id: string; blocked?: 'busy' | 'conflict' | 'broken' | 'removed'; title: string; pinned?: boolean; archived?: boolean; updatedAt: number; name?: string; blank?: true; unsaved?: boolean; running?: boolean }[];
+  /** This chat's number in the project's shared history (P01S34 D1). */
+  number?: number;
+  /** The numbers can't be read, so new chats get none for now. */
+  numbersBroken?: boolean;
+  history: { id: string; blocked?: 'busy' | 'conflict' | 'broken' | 'removed'; title: string; work?: string; number?: number; pinned?: boolean; archived?: boolean; updatedAt: number; name?: string; blank?: true; unsaved?: boolean; running?: boolean }[];
   /** The members this computer has, or had: a built-in one never found here is left out (P01S32C01). */
   agents: AgentView[];
   /** The first look for the CLIs isn't over: whether there is a team can't be told yet. */
@@ -930,9 +943,14 @@ export function keptChat(conv: Pick<Conversation, 'name' | 'messages'>): boolean
   return conv.messages.length > 0 || !!conv.name;
 }
 
-/** The chat's name on screen: the user's own, else the title of its first message, else `untitled` (a new chat). */
-export function chatName(conv: Pick<Conversation, 'name' | 'title' | 'messages'>, untitled: string): string {
-  return conv.name || (conv.messages.length ? conv.title : untitled);
+/** The chat's name on screen: the user's own, else what members call its work, else its first message, else `untitled`. */
+export function chatName(conv: Pick<Conversation, 'name' | 'work' | 'title' | 'messages'>, untitled: string): string {
+  return conv.name || conv.work?.name || (conv.messages.length ? conv.title : untitled);
+}
+
+/** The same name for a row of the history list. */
+export function rowName(row: Pick<ViewState['history'][number], 'name' | 'work' | 'title'>, untitled: string): string {
+  return row.name || row.work || row.title || untitled;
 }
 
 /** What a team tab's title says about its chat (P01S01C03 D11). */
@@ -977,6 +995,7 @@ export function messageText(m: ChatMessage): string {
     .map((p) => p.text)
     .join('\n\n')
     .trim();
-  // A colleague may read an in-progress reply as context before the trailer has been extracted.
-  return m.role === 'agent' && m.status === 'streaming' ? hidePartialSuggestion(text) : text;
+  // A colleague may read an in-progress reply as context before the trailer has been extracted. A lead's stands before
+  // its blocks.
+  return m.role === 'agent' && m.status === 'streaming' ? hidePartialSuggestion(isLead(m) ? stripPlanBlock(text) : text) : text;
 }

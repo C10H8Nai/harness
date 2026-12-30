@@ -2,6 +2,7 @@ import { CodexAdapter } from '../core/agents/codex';
 // Extension host end-to-end: activation → webview → chat flows, with `vscode` mocked and
 // fake CLIs replaying recorded streams (no quota spent).
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join, resolve } from 'node:path';
@@ -14,6 +15,7 @@ import type { ChatMessage, ViewState } from '../core/types';
 import { activate } from '../extension';
 import { newConversation } from '../core/orchestrator';
 import { ConversationStore } from '../host/store';
+import { ChatNumbers } from '../host/chatNumbers';
 import { BRIDGE_BRANDS } from '../host/cliBridges';
 import * as vscode from './vscode-mock';
 import { t as i18n } from '../i18n';
@@ -1984,6 +1986,212 @@ test('P01S15C02: Codex can ask on the read-only panel, never on the phone', asyn
   }
 });
 
+const numberTest = process.platform === 'win32' || process.platform === 'linux' ? test : test.skip;
+
+function numberFixture(t: import('node:test').TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-numbers-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const folder = join(dir, 'collab', 'v1');
+  return { dir, primary: join(folder, 'numbers.json'), backup: join(folder, 'numbers.bak.json') };
+}
+
+numberTest('chat numbers: concurrent windows share one sequence', { timeout: 30_000 }, async (t) => {
+  const { spawn } = await import('node:child_process');
+  const worker = process.env.HARNESS_NUMBER_WORKER;
+  const dir = worker || numberFixture(t).dir;
+  const book = new ChatNumbers(dir, () => {});
+  const batch = (who: string) => Promise.all(Array.from({ length: 40 }, (_, i) =>
+    book.assign((i % 4 === 0 ? 'common' : who) + i)));
+  // Run only this test in a fresh process. Both windows begin after the child has loaded the bundle.
+  if (worker && process.send) {
+    process.send('ready');
+    await once(process, 'message');
+    process.send(await batch('peer'));
+    process.disconnect();
+    return;
+  }
+  const child = spawn(process.execPath, ['--test-name-pattern=^chat numbers: concurrent', __filename], {
+    env: { ...process.env, NODE_TEST_CONTEXT: undefined, HARNESS_NUMBER_WORKER: dir },
+    windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+  });
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+  let log = '';
+  child.stdout!.on('data', data => { log += data; });
+  child.stderr!.on('data', data => { log += data; });
+  const exit = once(child, 'exit');
+  const receive = () => Promise.race([once(child, 'message'), exit.then(() => [undefined])]);
+  assert.equal((await receive())[0], 'ready', log);
+  const result = receive();
+  child.send('go');
+  const local = await batch('local');
+  const [other] = await result;
+  assert.equal((await exit)[0], 0, log);
+  assert.ok(Array.isArray(other) && other.length === 40, log);
+  for (let i = 0; i < 40; i += 4) assert.equal(local[i], other[i]);
+  const all = new Set([...local, ...other]);
+  assert.deepEqual([...all].sort((a, b) => a - b), Array.from({ length: 70 }, (_, i) => i + 1));
+  await book.refresh();
+  assert.equal(book.get('peer1'), other[1]);
+  assert.equal(await book.assign('next'), 71);
+});
+
+numberTest('chat numbers: refresh is read only, same ID coalesces and both copies survive a legacy save and deletion', async (t) => {
+  const { SharedHistory } = await import('../host/sharedHistory');
+  const { dir } = numberFixture(t);
+  const history = new SharedHistory('project', 'profile', () => {}, dir);
+  t.after(() => history.dispose());
+  await history.init();
+  const a = new ChatNumbers(history.dir, () => {});
+  let changes = 0;
+  const b = new ChatNumbers(history.dir, () => { changes++; });
+  await b.refresh();
+  assert.equal(existsSync(join(history.dir, 'collab')), false);
+  assert.equal(await a.assign(''), undefined);
+  assert.equal(await a.assign('../invalid'), undefined);
+  const chat = Object.assign(newConversation(), { name: 'Saved', work: { name: 'Login', round: 1 } });
+  // The old host rewrites the envelope from the chat plus its import list.
+  const file = join(history.dir, chat.id + '.json');
+  writeFileSync(file, JSON.stringify({ chat, imported: ['fixture'] }));
+  assert.deepEqual(await Promise.all([a.assign(chat.id), a.assign(chat.id)]), [1, 1]);
+  await b.refresh();
+  await b.refresh();
+  assert.equal(b.get(chat.id), 1);
+  assert.equal(changes, 1);
+  assert.equal(await history.use((await history.load(chat.id))!, async latest => {
+    latest.archived = true;
+    await history.prepare(latest)!();
+  }), true);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { chat: { ...chat, archived: true }, imported: ['fixture'] });
+  assert.deepEqual(history.entries().map(e => e.id), [chat.id]);
+  assert.equal(history.problem, false);
+  assert.equal(await new ChatNumbers(history.dir, () => {}).assign(chat.id), 1);
+  assert.equal(await history.remove(chat.id), true);
+  assert.equal(await b.assign('after-delete'), 2);
+  assert.equal(await b.assign('__proto__'), 3);
+  await a.refresh();
+  assert.equal(a.get('__proto__'), 3);
+});
+
+numberTest('chat numbers: a lone first write is reserved but not visible until confirmed', async (t) => {
+  const { dir, primary, backup } = numberFixture(t);
+  mkdirSync(dirname(primary), { recursive: true });
+  writeFileSync(primary, JSON.stringify({ next: 2, numbers: { first: 1 } }));
+  const reader = new ChatNumbers(dir, () => {});
+  await reader.refresh();
+  assert.equal(reader.get('first'), undefined);
+  assert.equal(reader.broken, false);
+  assert.equal(existsSync(backup), false);
+  assert.equal(await new ChatNumbers(dir, () => {}).assign('second'), 2);
+  await reader.refresh();
+  assert.equal(reader.get('first'), 1);
+  assert.equal(reader.get('second'), 2);
+  assert.equal(readFileSync(primary, 'utf8'), readFileSync(backup, 'utf8'));
+  // A restored older file alone must not put an already issued number back in circulation.
+  writeFileSync(primary, JSON.stringify({ next: 2, numbers: { first: 1 } }));
+  rmSync(backup);
+  const cold = new ChatNumbers(dir, () => {});
+  assert.equal(await cold.assign('third'), undefined);
+  assert.equal(cold.broken, true);
+});
+
+numberTest('chat numbers: repair missing, malformed and divergent copies, including an interrupted write', async (t) => {
+  const { dir, primary, backup } = numberFixture(t);
+  const a = new ChatNumbers(dir, () => {});
+  assert.equal(await a.assign('a'), 1);
+  const read = (path: string) => readFileSync(path, 'utf8');
+  const first = read(primary);
+  assert.equal(read(backup), first);
+  rmSync(backup);
+  await a.refresh();
+  assert.equal(existsSync(backup), false);
+  assert.equal(await a.assign('a'), 1);
+  assert.equal(read(backup), first);
+  for (const corrupted of ['{', 'null', '{"next":2,"numbers":[]}', '{"next":1,"numbers":{"a":1}}',
+    '{"next":3,"numbers":{"a":1,"b":1}}', '{"next":2,"numbers":{"bad/id":1}}', '{"next":3,"numbers":{"a":1.5}}']) {
+    writeFileSync(primary, corrupted);
+    const other = new ChatNumbers(dir, () => {});
+    await other.refresh();
+    assert.equal(other.broken, false);
+    assert.equal(other.get('a'), 1);
+    assert.equal(read(primary), corrupted);
+    assert.equal(await other.assign('a'), 1);
+    assert.equal(read(primary), first);
+  }
+  for (const newer of [primary, backup]) {
+    const id = newer === primary ? 'b' : 'd';
+    const saved = JSON.parse(read(primary));
+    const n = saved.next++;
+    saved.numbers[id] = n;
+    writeFileSync(newer, JSON.stringify(saved));
+    const other = new ChatNumbers(dir, () => {});
+    await other.refresh();
+    assert.equal(other.get(id), undefined, 'do not display a number still missing from one copy');
+    assert.equal(await other.assign(id + '2'), n + 1);
+    assert.equal(other.get(id), n);
+    assert.equal(read(primary), read(backup));
+  }
+  const saved = JSON.parse(read(primary));
+  saved.numbers.other = saved.numbers.b;
+  delete saved.numbers.b;
+  writeFileSync(backup, JSON.stringify(saved));
+  const tie = new ChatNumbers(dir, () => {});
+  assert.equal(await tie.assign('b'), 2, 'equal next numbers prefer the primary');
+  assert.equal(tie.get('other'), undefined);
+  assert.equal(read(primary), read(backup));
+});
+
+numberTest('chat numbers: lost or broken copies stop allocation and preserve known IDs until recovery', async (t) => {
+  const { dir, primary, backup } = numberFixture(t);
+  let changes = 0;
+  const book = new ChatNumbers(dir, () => { changes++; });
+  assert.equal(await book.assign('first'), 1);
+  const saved = readFileSync(primary, 'utf8');
+  writeFileSync(primary, 'broken');
+  writeFileSync(backup, '{}');
+  await book.refresh();
+  assert.equal(book.broken, true);
+  assert.equal(book.get('first'), 1);
+  assert.equal(await book.assign('second'), undefined);
+  assert.equal(changes, 2);
+  assert.equal(readFileSync(primary, 'utf8'), 'broken');
+  assert.equal(readFileSync(backup, 'utf8'), '{}');
+  rmSync(primary);
+  rmSync(backup);
+  const cold = new ChatNumbers(dir, () => {});
+  assert.equal(await cold.assign('second'), undefined);
+  assert.equal(cold.broken, true);
+  assert.equal(existsSync(primary), false);
+  writeFileSync(backup, saved);
+  assert.equal(await book.assign('second'), 2);
+  assert.equal(book.broken, false);
+  assert.equal(changes, 3);
+  await cold.refresh();
+  assert.equal(cold.broken, false);
+  assert.equal(cold.get('second'), 2);
+});
+
+numberTest('chat numbers: lock timeout and transient I/O failure never reset the book', async (t) => {
+  const { acquire } = await import('../host/historyLock');
+  const { dir, primary, backup } = numberFixture(t);
+  const book = new ChatNumbers(dir, () => {}, 40);
+  const release = await acquire(dir + '/collab/numbers');
+  assert.ok(release);
+  try { assert.equal(await book.assign('first'), undefined); }
+  finally { release(); }
+  assert.equal(await book.assign('first'), 1);
+  const first = readFileSync(primary, 'utf8');
+  rmSync(backup);
+  mkdirSync(backup);
+  await book.refresh();
+  assert.equal(await book.assign('second'), undefined);
+  assert.equal(book.broken, false);
+  assert.equal(book.get('first'), 1);
+  assert.equal(readFileSync(primary, 'utf8'), first);
+  rmSync(backup, { recursive: true });
+  assert.equal(await book.assign('second'), 2);
+  assert.equal(readFileSync(primary, 'utf8'), readFileSync(backup, 'utf8'));
+});
+
 test('shared history: physical first folder, isolated profiles, no claim by an idle reader', async (t) => {
   const { symlink, rm } = await import('node:fs/promises');
   const { physical } = await import('../host/historyLock');
@@ -2390,6 +2598,8 @@ test('history actions: live writes, unopened rows, stale prompts, delete failure
   await a.use(unchanged, x => a.save(x));
   await a.use(chat, x => a.save(x, false));
   const phone = a.list();
+  await a.use(chat, x => { x.work = { name: 'Work name', round: 1 }; return a.save(x, false); });
+  assert.deepEqual([a.history().find(row => row.id === id)?.work, a.list()], ['Work name', phone], 'the phone lists chats as before');
   let live: typeof chat | undefined;
   let deleted = 0;
   const act = (store: InstanceType<typeof ConversationStore>, action: Parameters<typeof manageHistory>[1]['action'], project = store.project) =>
@@ -2584,6 +2794,11 @@ test('history search: only public sources, literal punctuation, a single count p
   for (const q of ['aX', '公開計畫', '飲料', '系統']) assert.doesNotMatch(JSON.stringify(find(q)), /private/);
   card.status = 'sending';
   assert.deepEqual(find('再加一份'), []);
+  // The heading counts once, by the name on screen or the first message kept under it (P01S34 D3).
+  Object.assign(chat, { work: { name: '點心訂購', round: 1 } });
+  assert.deepEqual(['點心訂購', '配方', '原標題'].map(q => find(q).length), [0, 1, 1], 'a name the user replaced is not on screen');
+  Object.assign(chat, { name: undefined });
+  assert.deepEqual(['點心訂購', '原標題'].map(q => find(q).length), [1, 1]);
 });
 
 test('history search: full saved list, bounded batches, cancellation, project and view isolation', async t => {
@@ -2699,9 +2914,12 @@ test('history search: replace only affected saved results, invalidate stale clic
     await rm(root, { recursive: true, force: true });
   });
   await Promise.all([a.ready, b.ready]);
-  const chat = newConversation(), stable = newConversation();
+  const chat = newConversation(), stable = newConversation(), unopened = newConversation();
   chat.name = 'Alpha';
   stable.name = 'Alpha stable';
+  unopened.name = 'Alpha unopened';
+  // From before there were numbers: only pinned or archived since.
+  await a.use(unopened, current => a.save(current, false, 'detached'));
   await a.use(stable, current => a.save(current));
   await a.use(chat, current => a.save(current));
   await b.refresh();
@@ -2716,6 +2934,14 @@ test('history search: replace only affected saved results, invalidate stale clic
   await b.refresh();
   await until(() => view.posted.some((p: any) => p.rows.some((r: any) => r.name === 'Alpha new' && r.archived)), 'update');
   assert.ok(!reads.includes(stable.id));
+  // Another window opens the old chat: the same search shows its number without reading the chat again (P01S34C01).
+  const numbered = () => view.posted.flatMap((p: any) => p.rows ?? []).filter((r: any) => r.id === unopened.id).map((r: any) => r.number);
+  assert.deepEqual(numbered(), [undefined]);
+  await a.opened(unopened);
+  await b.refresh();
+  await until(() => numbered().length === 2, 'the number');
+  assert.equal(numbered()[1], a.numbers!.get(unopened.id));
+  assert.ok(numbered()[1] && !reads.includes(unopened.id));
   let opens = 0;
   const reveal = async () => { opens++; return {}; };
   await search.open(view, hit, () => undefined, reveal);

@@ -4,6 +4,7 @@ import { chatName, type AgentId, type AgentLimits, type AgentView, type ChatMess
 import { formatReset, t } from '../../i18n';
 import { contextText, cx, latestSubagents, limitLevel, limitsTooltip, liveWindow, relativeTime } from '../util';
 import { post } from '../vscode';
+import { ChatNumber } from './ChatNumber';
 import { HistoryMenu } from './HistoryMenu';
 import { geminiCard } from '../geminiCard';
 import { EffortSlider } from './EffortSlider';
@@ -65,6 +66,7 @@ export function Header({ state, prefs, onPrefs, onStop }: Props) {
           if (!historyOpen) post({ type: 'syncHistory' });
           setHistoryOpen((v) => !v);
         }} title={s.header.history}>
+          <ChatNumber number={state.number} />
           <span className="title-text">{chatName(conversation, s.newChat)}</span>
           <i className={cx('codicon', historyOpen ? 'codicon-chevron-up' : 'codicon-chevron-down')} />
         </button>

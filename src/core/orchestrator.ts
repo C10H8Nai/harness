@@ -4,7 +4,7 @@ import { formatReset, t } from '../i18n';
 import { addressed, agentName, mentionLabel, mentionTarget, nameProblem, rosterKey, rosterLine, userName } from './appearance';
 import { handoffMentions, parseMentions, type Addressees } from './mentions';
 import { messageRows } from './messageOrder';
-import { parsePlan, parseStatus, stripPlanBlock } from './plan';
+import { parsePlan, parseStatus } from './plan';
 import { isBuiltIn, manualMembers } from './roster';
 import { prompts } from './prompts';
 import { rosterNotice, rulesVersion, standingRules, teamKey, turnText, type StandingInput } from './prompts/assemble';
@@ -15,7 +15,8 @@ import type { Logger } from './proc';
 import { truncate } from './proc';
 import { exhaustedUntil, quotaError, spentUntil } from './quota';
 import { ROLE_OF_MODE, accessBlocked, pickedFor, roleAccess, roleBlocked } from './roles';
-import { finishSuggestion, PREDICT_TRIGGER, splitSuggestion, withoutSuggestions } from './suggestion';
+import { finishSuggestion, isLead, PREDICT_TRIGGER, splitSuggestion, stripPlanBlock, withoutSuggestions } from './suggestion';
+import { chatRound, namingAsk, takeWorkName, type NamingAsk } from './workName';
 import { type Router, bumpTier, effectiveUsage, heuristicAssessment, quotaPenalty, shiftTier, type RouteContext } from './router';
 import {
   AGENT_IDS,
@@ -1461,10 +1462,13 @@ export class Orchestrator {
     return this.deps.router.pickAgent({ domain: 'planning' }, { ...ctx, busy: new Set() });
   }
 
-  /** Reads the lead's blocks (plan, verdict), hides them from the chat and attaches the tasks. */
+  /** What a lead wrote, blocks included: they leave the chat as its run ends, before anything acts on them. */
+  private readonly leadTexts = new WeakMap<ChatMessage, string>();
+
+  /** Reads the lead's blocks (plan, verdict) and attaches the tasks. */
   private takePlan(msg: ChatMessage, ctx: RouteContext): PlanTask[] | undefined {
     if (msg.status !== 'done') return undefined;
-    const raw = messageText(msg);
+    const raw = this.leadTexts.get(msg) ?? messageText(msg);
     const tasks = parsePlan(raw, (domain, wanted) => {
       const ok = (id: string): id is AgentId => ctx.available.includes(id as AgentId) && quotaPenalty(ctx.limits[id as AgentId]) < 100;
       return wanted && ok(wanted) ? wanted : this.deps.router.pickAgent({ domain }, { ...ctx, busy: new Set() });
@@ -1473,8 +1477,6 @@ export class Orchestrator {
     const a = addressed();
     // The badge keeps how the user was addressed when it was written: a title picked later doesn't rewrite old reports.
     if (status) msg.teamStatus = a.kind === 'default' ? status : { ...status, who: a.kind === 'named' ? a.text : '' };
-    // Once the blocks have been parsed, the lead's visible prose can end in a suggestion of its own.
-    finishSuggestion(msg, stripPlanBlock);
     if (tasks?.length) msg.plan = tasks;
     else if (!tasks && raw.includes('```team-plan')) this.notice(t().notices.planUnparsed(msg.kind === 'plan'), msg.id);
     this.deps.onChange();
@@ -1761,9 +1763,22 @@ export class Orchestrator {
 
   // ---------- Execution ----------
 
+  /**
+   * Whether this run is asked to name the chat's work (P01S34 D3). Runs that answer the user, plus the lead's plan: it
+   * comes long before the report that ends the round. A discussion is named in its summary, or a chat opened with @all
+   * would never have a name; what its moderator is told after it is a one-off like the opinions before it. Work sent from
+   * the phone goes without, like everything there about numbers and names.
+   */
+  private naming(o: DispatchOpts): NamingAsk | undefined {
+    const names = o.kind === 'plan' || (o.predict && (o.kind === 'answer' || o.kind === 'report' || o.kind === 'synthesis'));
+    const oneOff = o.ephemeral && o.kind !== 'synthesis';
+    return names && !oneOff && !o.side && !o.native && !o.answering && !this.deps.fromPhone?.() ? namingAsk(this.conversation) : undefined;
+  }
+
   private async dispatch(o: DispatchOpts): Promise<ChatMessage> {
     const { route } = o;
     const conv = this.conversation;
+    const naming = this.naming(o);
     const msg = o.message ?? this.add({ role: 'agent', parts: [], status: 'streaming' });
     Object.assign(msg, {
       agent: route.agent,
@@ -1781,6 +1796,7 @@ export class Orchestrator {
       readAhead: o.readAhead,
       answering: o.answering,
       predict: o.predict,
+      naming: naming && chatRound(conv),
       status: 'streaming' as const,
       createdAt: Date.now(),
     });
@@ -1830,7 +1846,7 @@ export class Orchestrator {
         const timers = session ? this.restoredTimers(route.agent, session.id) : [];
         const notes = [timers.length && prompts().timersBack(timers.map((x) => x.id)), o.side && prompts().sideNote, togetherNote(o.parallel), o.followup && prompts().followupNote]
           .filter((n): n is string => !!n);
-        const turn: TurnParts = { renamed, news, context, notes, predict, task: o.task };
+        const turn: TurnParts = { renamed, news, context, notes, naming: naming && prompts().workName(naming, conv.work?.name ?? ''), predict, task: o.task };
         const req: RunRequest = {
           prompt: turnText(turn),
           turn,
@@ -1925,7 +1941,9 @@ export class Orchestrator {
       this.deps.log.error(`${route.agent} run failed: ${errorText(e)}`);
     } finally {
       member?.close();
-      finishRunSuggestion(msg);
+      // Messages sent ahead are read before the plan is: by then the reply is out in the panel, on the phone and on disk.
+      if (isLead(msg) && msg.status === 'done') this.leadTexts.set(msg, messageText(msg));
+      takeWorkName(conv, msg, finishRunSuggestion(msg));
       if (msg.side && msg.status === 'done') {
         const { agents, all } = handoffMentions(messageText(msg));
         if (all || agents.some((id) => id !== route.agent)) msg.sideMention = true;
@@ -2233,7 +2251,12 @@ export class Orchestrator {
           delete msg.turnStopped;
           // The turn before may have ended in a suggestion, which only the end of the whole reply can carry.
           const last = msg.parts.at(-1);
-          if (last?.type === 'text') last.text = splitSuggestion(last.text).text;
+          if (last?.type === 'text') {
+            const { text, work } = splitSuggestion(last.text);
+            last.text = text;
+            // A name is as good from any turn, and waiting for timers can keep the reply open for hours.
+            takeWorkName(this.conversation, msg, work);
+          }
         }
         break;
       case 'usage':
@@ -2547,10 +2570,11 @@ function retryAfter(msg: ChatMessage): RetryAfter | undefined {
   return msg.interrupted ? 'retryInterrupted' : 'retryStopped';
 }
 
-function finishRunSuggestion(msg: ChatMessage): void {
-  // Successful leads still need their blocks for takePlan. Interrupted ones never reach that step.
-  const interruptedLead = msg.status !== 'done' && (msg.kind === 'plan' || msg.kind === 'report');
-  finishSuggestion(msg, interruptedLead ? stripPlanBlock : undefined);
+function finishRunSuggestion(msg: ChatMessage): string | undefined {
+  if (!isLead(msg)) return finishSuggestion(msg);
+  // A lead may write its hidden lines before the blocks, as told, or after them.
+  const after = msg.status === 'done' ? finishSuggestion(msg) : undefined;
+  return finishSuggestion(msg, stripPlanBlock) ?? after;
 }
 
 // ---------- Prompts ----------

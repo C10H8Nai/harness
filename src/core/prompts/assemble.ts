@@ -77,13 +77,13 @@ export interface TurnExtras {
 
 /**
  * The message of one turn, in the order of P01S27 D1: what changed, the team's messages, this turn's short lines (side
- * answer, parallel, read-only, the suggestion trigger), the tools, then the task itself, so the last thing a model reads
- * is what it is asked to do. A prompt written whole (a command, a retry) is the task.
+ * answer, parallel, read-only, the request for a work name, the suggestion trigger), the tools, then the task itself,
+ * so the last thing a model reads is what it is asked to do. A prompt written whole (a command, a retry) is the task.
  */
 export function turnText(source: TurnParts | string, extras: TurnExtras = {}): string {
   const t: TurnParts = typeof source === 'string' ? { task: source } : source;
   const tools = extras.tools?.length ? `[Harness] Tools on offer: ${extras.tools.join(', ')}.` : '';
-  const now = [...(t.notes ?? []), extras.readonly, t.predict, tools].map((line) => line?.trim()).filter(Boolean).join('\n');
+  const now = [...(t.notes ?? []), extras.readonly, t.naming, t.predict, tools].map((line) => line?.trim()).filter(Boolean).join('\n');
   return [[t.renamed, t.news].filter(Boolean).join('\n\n'), t.context, now, t.task].filter(Boolean).join('\n\n---\n\n');
 }
 

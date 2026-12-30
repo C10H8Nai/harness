@@ -201,6 +201,7 @@ function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props)
   // Plans and checks end with machine-readable blocks for the orchestrator; hide them while they stream too.
   const isPlan = m.kind === 'plan' || m.kind === 'report';
   const text = isPlan ? stripPlanBlock(raw) : raw;
+  const writes = (fence: string) => m.parts.some((p) => p.type === 'text' && p.text.includes(fence));
   const own = piece?.parts ?? m.parts;
   const parts = isPlan ? own.map((p) => (p.type === 'text' ? { ...p, text: stripPlanBlock(p.text) } : p)) : own;
   const s = t().message;
@@ -253,9 +254,9 @@ function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props)
           return card && <IncomingQuestion key={ref.id} card={card} from={ref.from} />;
         })}
         {m.questions?.map((card) => shows(card.id) && <QuestionForm key={card.id} card={card} blocked={blocked} />)}
-        {tail && isPlan && live && !asking && raw.includes('```team-') && (
+        {tail && isPlan && live && !asking && writes('```team-') && (
           <div className="thinking">
-            {raw.includes('```team-plan') ? s.assigning : s.summing}
+            {writes('```team-plan') ? s.assigning : s.summing}
             <span className="dots" />
           </div>
         )}

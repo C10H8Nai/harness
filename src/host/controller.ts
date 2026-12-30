@@ -22,7 +22,8 @@ import { chatDefaults, pickRole, sidebarStart } from '../core/roles';
 import { readPanelMemory, withValidPrefs } from '../core/restore';
 import { OpenCodeAdapter, openCodeCandidates, type OpenCodeMember } from '../core/agents/opencode';
 import { mentionTaken } from '../core/orchestrator';
-import { openOnWindows, truncate, type Logger } from '../core/proc';
+import { openOnWindows, type Logger } from '../core/proc';
+import { tabIcon, tabTitle } from '../core/chatLabel';
 import { Router, type RouterConfig } from '../core/router';
 import {
   AGENT_IDS,
@@ -100,8 +101,6 @@ function cliAgentsOf(member?: ExtraAgentSetting): Partial<Record<Autonomy, strin
 
 /** An editor tab's title while its chat has no name of the user's. */
 const PANEL_TITLE = 'AI Team';
-/** How much of the chat's name a tab shows before its status (P01S01C03). */
-const TAB_NAME_CHARS = 24;
 /** How many closed team tabs "Reopen Closed Tab" remembers. */
 const MAX_CLOSED_TABS = 20;
 
@@ -395,6 +394,7 @@ export class Controller implements vscode.Disposable {
       const last = lastId ? await this.store.load(lastId) : undefined;
       if (last && this.store.lastId() === lastId && !this.sidebar.orch.conversation.messages.length && !this.sidebar.orch.running) {
         this.sidebar.orch.load(last, !!this.store.blocked(last));
+        void this.store.opened(last);
       }
     })());
   }
@@ -559,6 +559,7 @@ export class Controller implements vscode.Disposable {
   private showPanel(session: ChatSession, column = vscode.ViewColumn.Active): void {
     const panel = vscode.window.createWebviewPanel('harness.panel', PANEL_TITLE, column, { retainContextWhenHidden: true });
     this.bindPanel(session, panel);
+    this.label(session);
     this.connectPanel(session, panel);
     this.focused(session);
   }
@@ -578,7 +579,6 @@ export class Controller implements vscode.Disposable {
   private bindPanel(session: ChatSession, panel: vscode.WebviewPanel): void {
     session.kind = 'panel';
     session.panel = panel;
-    panel.iconPath = vscode.Uri.joinPath(this.context.extensionUri, 'media', 'icon.svg');
     panel.onDidChangeViewState(() => {
       if (panel.active) this.focused(session);
     });
@@ -1400,20 +1400,32 @@ export class Controller implements vscode.Disposable {
   }
 
   private emit(session: ChatSession): void {
-    const title = this.tabTitle(session);
-    if (session.panel && session.panel.title !== title) session.panel.title = title;
+    this.label(session);
     if (session.webview) this.postState(session.webview, { ...this.viewState(session, true), looks: this.lookViews(session.webview) });
   }
 
-  /**
-   * A team tab's title (P01S01C03 D11): the chat's name, the user's own (P01S01C04) or its first message's, cut
-   * short, then its status. A new chat keeps the usual title.
-   */
-  private tabTitle(session: ChatSession): string {
+  /** What each tab's icon shows now, so that it is set only when it changes. */
+  private readonly icons = new WeakMap<vscode.WebviewPanel, string>();
+
+  /** A team tab's title and icon (P01S34 D4), kept up to date whether or not the tab is in view. */
+  private label(session: ChatSession): void {
+    const { panel } = session;
+    if (!panel) return;
     const conv = session.orch.conversation;
-    const name = truncate(chatName(conv, PANEL_TITLE), TAB_NAME_CHARS);
-    const status = tabStatus(conv, session.orch.running);
-    return status ? `${name} · ${t().host.tabStatus[status]}` : name;
+    const number = this.store.numbers?.get(conv.id);
+    const { running } = session.orch;
+    const title = tabTitle(conv, { number, running, untitled: PANEL_TITLE, words: t().host.tabStatus });
+    if (panel.title !== title) panel.title = title;
+    const icon = tabIcon(tabStatus(conv, running), number);
+    if (this.icons.get(panel) === icon) return;
+    this.icons.set(panel, icon);
+    panel.iconPath = vscode.Uri.parse(`data:image/svg+xml;base64,${Buffer.from(icon).toString('base64')}`);
+  }
+
+  /** A chat's number, for the desktop's own views: the phone keeps showing chats by their first message. */
+  private numbered<T extends { id: string }>(row: T): T & { number?: number } {
+    const number = this.store.numbers?.get(row.id);
+    return number ? { ...row, number } : row;
   }
 
   private viewState(session: ChatSession, desktop = false): ViewState {
@@ -1430,11 +1442,13 @@ export class Controller implements vscode.Disposable {
       historyBlock: desktop ? this.store.blocked(session.orch.conversation) : undefined,
       historyFocus: desktop ? this.search.target(session, session.orch.conversation.id) : undefined,
       historyProblem: desktop && this.store.shared?.problem,
+      ...(desktop && { number: this.store.numbers?.get(session.orch.conversation.id) }),
+      ...(desktop && this.store.numbers?.broken && { numbersBroken: true }),
       externalHistory: !desktop && !!this.store.blocked(session.orch.conversation),
       saveStatus: desktop ? this.store.saveStatus(session.orch.conversation.id) : undefined,
       ...page,
       ...(desktop && { historyRunning: [...this.sessions].filter(item => item.orch.running).map(item => item.orch.conversation.id) }),
-      history: desktop ? page.history.map((e) => this.owner(e.id)?.orch.running ? { ...e, running: true } : e) : page.history,
+      history: desktop ? page.history.map((e) => this.numbered(this.owner(e.id)?.orch.running ? { ...e, running: true } : e)) : page.history,
       ...(!this.looked && { checking: true }),
       agents: AGENT_IDS.filter((id) => this.shown(id)).map((id) => ({
         id,

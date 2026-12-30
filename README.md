@@ -75,6 +75,7 @@ This is a fork of [Harness](https://github.com/DimitriyKuschel/harness) by Dimit
 **Tabs and history**
 
 - Every editor tab is its own chat, with its own members, mode, access, queue and work. Tabs come back after a reload with their chat and draft. Rename a tab, move it to a new window, or reopen a closed one; closing a tab stops the work it started.
+- Tell tabs apart at a glance: a tab reads `#1 Login checks`. The number stays with the chat in every window that shares its history, and a deleted chat's is never given out again. Its color and what the chat is doing are in the icon; a tab that waits for you, failed, or was stopped or interrupted says so in words. Members name the work in a line you don't see, and a name you give comes first. The history keeps your first message under the name, and search finds both.
 - On Windows and Linux, windows of the same local project opened with the same VS Code user data share one history. Search it, jump to the matching part, and rename, pin, archive or delete chats from it.
 - If VS Code closes mid-turn, the reply so far is kept and marked interrupted; the next message resumes the same CLI session.
 

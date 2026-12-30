@@ -2,6 +2,7 @@ import MarkdownIt from 'markdown-it';
 import { messageRows } from './messageOrder';
 import { splitAttachments } from './paths';
 import { stripPlanBlock } from './plan';
+import { hidePartialSuggestion } from './suggestion';
 import type { ChatMessage, Conversation, ViewState } from './types';
 
 export interface SearchHit {
@@ -60,10 +61,8 @@ function* body(m: ChatMessage): Generator<[number, string]> {
     let text = m.role === 'user' ? splitAttachments(part.text).text : part.text;
     if (plan) text = stripPlanBlock(text);
     if (m.role === 'agent') {
-      // A saved stream may still contain the private next-message trailer.
-      const start = text.lastIndexOf('<!--');
-      if (start >= 0 && /^<!--[ \t]*next[ \t]*:/i.test(text.slice(start)) &&
-        !text.slice(text.lastIndexOf('\n', start) + 1, start).trim()) text = text.slice(0, start);
+      // A saved stream may still end in the private lines meant for Harness.
+      text = hidePartialSuggestion(text);
     }
     yield [index, text];
     if (plan && text !== part.text) break;
@@ -89,7 +88,9 @@ export function searchConversation(chat: Conversation, query: string): SearchHit
     });
     return true;
   }
-  if (!find(chat.name)) find(chat.title);
+  // One hit for the heading: the name on screen, or the first message kept under it. A work name the user replaced isn't
+  // on screen any more.
+  if (!find(chat.name || chat.work?.name)) find(chat.title);
   for (const m of chat.messages) {
     if (m.role !== 'agent' && m.role !== 'system' && m.role !== 'user') continue;
     for (const [part, text] of body(m)) {

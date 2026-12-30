@@ -432,7 +432,7 @@ export const zhTW: Strings = {
   },
 
   host: {
-    shared: { busy: '其他視窗使用中', conflict: '衝突副本，僅供檢視', broken: '部分歷史紀錄無法讀取。', removed: '這段對話已刪除。', occupied: '這段對話正在另一個視窗使用中', retry: '重試存檔' },
+    shared: { busy: '其他視窗使用中', conflict: '衝突副本，僅供檢視', broken: '部分歷史紀錄無法讀取。', numbers: '對話編號檔讀不到，新對話先不編號。對話內容不受影響。', removed: '這段對話已刪除。', occupied: '這段對話正在另一個視窗使用中', retry: '重試存檔' },
     chatNotFound: '找不到這個對話。',
     fileNotFound: (file) => `找不到檔案：${file}`,
     findingFile: (file) => `正在尋找檔案：${file}…`,

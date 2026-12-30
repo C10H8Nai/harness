@@ -250,6 +250,7 @@ export function App() {
       {(state.historyBlock || state.historyProblem) && (
         <div className="save-warning" role="status">{t().host.shared[state.historyBlock ?? 'broken']}</div>
       )}
+      {state.numbersBroken && <div className="save-warning" role="status">{t().host.shared.numbers}</div>}
       {state.saveStatus && (
         <div className="save-warning" role="status" title={t().save.hint}>
           <span>{t().save[state.saveStatus]}</span>
