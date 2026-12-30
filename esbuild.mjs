@@ -46,6 +46,7 @@ const testBuild = () => ({
   format: 'cjs',
   target: 'node20',
   alias: { vscode: './src/test/vscode-mock.ts' },
+  inject: ['src/test/temp.ts'],
 });
 
 const configs = tests ? [testBuild()] : [extension, webview];
