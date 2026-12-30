@@ -4,8 +4,9 @@ import { Orchestrator } from '../core/orchestrator';
 import { nullLogger } from '../core/proc';
 import { en } from '../core/prompts/en';
 import { ru } from '../core/prompts/ru';
+import { zhTW } from '../core/prompts/zhTW';
 import { Router } from '../core/router';
-import { hidePartialSuggestion, MAX_SUGGESTION_LENGTH, PREDICT_TRIGGER, splitSuggestion, SUGGESTION_EXAMPLE } from '../core/suggestion';
+import { chatToSave, hidePartialSuggestion, MAX_SUGGESTION_LENGTH, PREDICT_TRIGGER, splitSuggestion, SUGGESTION_EXAMPLE, WORK_NAME_EXAMPLE } from '../core/suggestion';
 import { AGENT_IDS, messageText, type AgentAdapter, type AgentId, type Prefs, type RunRequest, type ViewState } from '../core/types';
 import { TelegramBridge, type Bot } from '../host/telegram/bridge';
 import { pageSuggestion } from '../webview/suggestion';
@@ -39,6 +40,23 @@ test('only a complete, nonempty suggestion at the end of a reply is extracted', 
   const emoji = '🍵'.repeat(MAX_SUGGESTION_LENGTH);
   assert.equal(splitSuggestion('<!-- next: ' + emoji + 'x -->').suggestion, emoji);
   assert.deepEqual(splitSuggestion('Reply\n<!-- next:   -->'), { text: 'Reply' });
+  // With a name for the chat's work (P01S34 D3), in either order and on one line or two.
+  const [work, next] = ['<!-- work: 登入驗證 -->', '<!-- next: Add tests. -->'];
+  for (const end of [`${work}\n${next}`, `${next}\n\n${work}\n`, `${work} ${next}`]) {
+    assert.deepEqual(splitSuggestion(`Reply\n${end}`), { text: 'Reply', work: '登入驗證', suggestion: 'Add tests.' }, end);
+  }
+  assert.deepEqual(splitSuggestion(`Reply\n${work}`), { text: 'Reply', work: '登入驗證' });
+  assert.deepEqual(splitSuggestion('Reply\n<!-- work: old -->\n<!-- work: new -->'), { text: 'Reply', work: 'new' });
+  for (const text of [`Reply ${work} ${next}`, `${work}\nAnother line.`, `~~~html\n${work}\n~~~`]) assert.deepEqual(splitSuggestion(text), { text });
+  // An example in code is the reply's own text, whether or not its fence is closed yet. What follows it still counts.
+  for (const code of [`Like this:\n\n    ${work}`, `Like this:\n\n\t${next}`, `\`\`\`html\n${work}`, `1. Write:\n\n   ~~~\n   ${work}`]) {
+    assert.deepEqual([splitSuggestion(code), hidePartialSuggestion(code), hidePartialSuggestion(code.slice(0, -6))], [{ text: code }, code, code.slice(0, -6)]);
+  }
+  for (const code of [`Like this:\n\n    ${work}`, `\`\`\`html\n${next}\n\`\`\``]) {
+    assert.deepEqual(splitSuggestion(`${code}\n\n<!-- work: Real name -->\n${next}`), { text: code, work: 'Real name', suggestion: 'Add tests.' });
+  }
+  // Four spaces going on with a paragraph aren't code.
+  assert.deepEqual(splitSuggestion(`Reply\n    ${work}`), { text: 'Reply', work: '登入驗證' });
 });
 
 test('streaming hides every prefix of a wrapped trailer but restores a comment followed by prose', () => {
@@ -48,6 +66,9 @@ test('streaming hides every prefix of a wrapped trailer but restores a comment f
     assert.equal(hidePartialSuggestion(body + '\n' + trailer.slice(0, end)), body);
   }
   assert.equal(hidePartialSuggestion(body + '\n' + trailer + '\n\n'), body);
+  for (const both of ['<!-- work: Login checks -->\n<!-- next: Use x < 2. -->', '<!-- work: Login checks --> <!-- next: Go on. -->']) {
+    for (let end = 1; end <= both.length; end++) assert.equal(hidePartialSuggestion(body + '\n' + both.slice(0, end)), body, both.slice(0, end));
+  }
   for (const text of [body, 'Use x < 2.', 'Inside <!-- next: example -->', trailer + '\nActual reply.']) {
     assert.equal(hidePartialSuggestion(text), text);
   }
@@ -55,7 +76,7 @@ test('streaming hides every prefix of a wrapped trailer but restores a comment f
 
 const prefs: Prefs = { mode: 'auto', profile: 'balanced', autonomy: 'readonly', autopilot: false };
 
-function team(run: (agent: AgentId, ...args: Parameters<AgentAdapter['run']>) => ReturnType<AgentAdapter['run']>) {
+function team(run: (agent: AgentId, ...args: Parameters<AgentAdapter['run']>) => ReturnType<AgentAdapter['run']>, fromPhone?: () => boolean) {
   const calls: { agent: AgentId; req: RunRequest }[] = [];
   function adapter(id: AgentId): AgentAdapter {
     return {
@@ -72,7 +93,7 @@ function team(run: (agent: AgentId, ...args: Parameters<AgentAdapter['run']>) =>
   const orch = new Orchestrator({
     adapters, router, log: nullLogger, cwd: process.cwd, available: () => [...AGENT_IDS], limits: () => ({}),
     onLimits() {}, onExhausted() {}, onRunEnd() {}, onChange() {}, onSettled() {},
-    hasQueued: () => false, maxIterations: () => 1, maxHandoffs: () => 2,
+    hasQueued: () => false, maxIterations: () => 1, maxHandoffs: () => 2, fromPhone,
   });
   return { orch, calls };
 }
@@ -126,7 +147,7 @@ test('team plans and reports keep their markers outside the visible prose and st
   const planBlock = '```team-plan\n{"tasks":[{"id":"check","agent":"codex","task":"Check the version."}]}\n```';
   const statusBlock = '```team-status\n{"status":"done","reason":"Version checked."}\n```';
   const responses = [
-    `One check.\n<!-- next: Show the plan. -->\n${planBlock}`,
+    `One check.\n<!-- work: Version check -->\n<!-- next: Show the plan. -->\n${planBlock}`,
     'Version checked.',
     `Check complete.\n<!-- next: Show the result. -->\n${statusBlock}`,
   ];
@@ -142,6 +163,145 @@ test('team plans and reports keep their markers outside the visible prose and st
   assert.equal(plan.plan?.find((task) => task.id === 'check')?.status, 'done');
   assert.equal(report.teamStatus?.status, 'done');
   assert.doesNotMatch(calls[1].req.prompt, /Show the plan\./);
+  // The plan names the work, long before the report ends the round, so the report isn't asked (P01S34 D3).
+  assert.deepEqual(orch.conversation.work, { name: 'Version check', round: 1 });
+  assert.deepEqual(calls.map((c) => c.req.prompt.includes(WORK_NAME_EXAMPLE)), [true, false, false]);
+});
+
+test('what a lead hides stays hidden while its blocks stream and while it reads what was sent ahead (P01S34C01)', async () => {
+  const hidden = /NameX|Never said|team-plan/;
+  const gates: (() => void)[] = [];
+  const { orch, calls } = team(async (_agent, _req, emit) => {
+    const n = calls.length;
+    if (n === 1) emit({ kind: 'text', delta: 'One check.\n<!-- work: NameX -->\n<!-- next: Never said. -->\n```team-plan\n{"tasks":[{"id":"check","agent":"codex","task":"Check the version."}]}\n```' });
+    // The plan, and the lead reading the message sent ahead to it, wait to be let go.
+    if (n === 1 || n === 3) await new Promise<void>((resolve) => { gates.push(resolve); });
+    return { ok: true, text: n === 1 ? '' : 'Checked.' };
+  });
+  const reached = async (n: number) => { while (gates.length < n) await new Promise((r) => setImmediate(r)); };
+  const running = orch.send('Check the version as a team.', { ...prefs, mode: 'team' });
+  await reached(1);
+  const plan = orch.conversation.messages.find((m) => m.kind === 'plan')!;
+  assert.match(JSON.stringify(plan), /NameX/);
+  assert.equal(messageText(plan), 'One check.');
+  assert.doesNotMatch(JSON.stringify(chatToSave(orch.conversation)), /NameX|Never said/);
+  assert.match(JSON.stringify(plan), /NameX/, 'the reply itself goes on as it was');
+  const idle = AGENT_IDS.find((id) => id !== plan.agent && id !== 'codex')!;
+  await orch.ask(`@${idle} quick question`, prefs, [idle]);
+  assert.match(calls[1].req.prompt, /One check\./);
+  assert.doesNotMatch(calls[1].req.prompt, hidden);
+
+  assert.ok(orch.hang('ahead', 'Mind the date too.', plan.agent!, Date.now()));
+  gates[0]();
+  await reached(2);
+  assert.deepEqual([plan.status, plan.plan, messageText(plan), orch.conversation.work?.name], ['done', undefined, 'One check.', 'NameX']);
+  assert.doesNotMatch(JSON.stringify(orch.conversation.messages), hidden);
+  gates[1]();
+  await running;
+  assert.equal(plan.plan?.[0].status, 'done');
+  assert.equal(calls.filter((c) => c.agent === 'codex' && /Check the version\.$/m.test(c.req.prompt) && !c.req.prompt.includes('```team-')).length, 1, 'the task ran once');
+});
+
+test('members name the work when a round needs it: first to finish, one early correction, then only every fifth round (P01S34 D3)', async () => {
+  let write: string | undefined;
+  const { orch, calls } = team(async (_agent, _req, emit) => {
+    emit({ kind: 'text', delta: `Done.${write ? `\n<!-- work: ${write} -->` : ''}\n<!-- next: Go on. -->` });
+    return { ok: true, text: '' };
+  });
+  const conv = orch.conversation;
+  const round = async (name?: string, text = '@claude go on') => {
+    write = name;
+    const before = calls.length;
+    await orch.send(text, prefs);
+    const reply = conv.messages.at(-1)!;
+    assert.deepEqual([messageText(reply), reply.suggestion], ['Done.', 'Go on.']);
+    const [prompt] = calls.slice(before).map((c) => c.req.prompt);
+    const ask = (['first', 'revise', 'change'] as const).find((kind) => prompt.includes(en.workName(kind, conv.work?.name === write ? named : conv.work?.name ?? '')));
+    named = conv.work?.name ?? '';
+    return [ask, named];
+  };
+  let named = '';
+  // Nothing to name yet, the example copied as it is, a name too long for a tab: asked again in the next round.
+  assert.deepEqual(await round(), ['first', '']);
+  assert.deepEqual(await round('…'), ['first', '']);
+  assert.deepEqual(await round('插件跨對話功能討論與規劃'), ['first', '']);
+  assert.deepEqual(await round('登入驗證'), ['first', '登入驗證']);
+  // Named in the fourth round, so past the early correction. A name nobody asked for is hidden, not taken.
+  for (let i = 0; i < 4; i++) assert.deepEqual(await round('別的名字'), [undefined, '登入驗證']);
+  assert.deepEqual(await round('報表匯出'), ['change', '報表匯出']);
+  conv.name = 'Mine';
+  for (let i = 0; i < 5; i++) assert.deepEqual(await round('資料表改版'), [undefined, '報表匯出']);
+
+  // Named in the first round: corrected once by the third.
+  orch.load({ ...conv, messages: [], sessions: {}, name: undefined, work: undefined });
+  const say = async (name: string) => { write = name; await orch.send('@claude go on', prefs); return orch.conversation.work; };
+  assert.deepEqual(await say('One'), { name: 'One', round: 1 });
+  assert.deepEqual(await say('Two'), { name: 'Two', round: 2, revised: true });
+  assert.deepEqual((await say('Three'))?.name, 'Two');
+});
+
+test('the first to finish names the work; a side answer, a stopped one and the phone never do (P01S34 D3)', async () => {
+  const finish: (() => void)[] = [];
+  let phone = false;
+  const names = { claude: 'Slow name', codex: 'Quick name', gemini: 'No name' } as Record<AgentId, string>;
+  const { orch, calls } = team(async (agent, _req, emit) => {
+    emit({ kind: 'text', delta: `Yes.\n<!-- work: ${names[agent]} -->` });
+    await new Promise<void>((resolve) => finish.push(resolve));
+    return { ok: true, text: '' };
+  }, () => phone);
+  const asked = () => calls.map((c) => c.req.prompt.includes(WORK_NAME_EXAMPLE));
+  const started = async (n: number) => { while (finish.length < n) await new Promise((r) => setImmediate(r)); };
+  phone = true;
+  const first = orch.send('@claude from the phone', prefs);
+  await started(1);
+  finish[0]();
+  await first;
+  phone = false;
+  const work = () => orch.conversation.work?.name;
+  assert.deepEqual([asked(), work()], [[false], undefined]);
+
+  const both = orch.send('@claude @codex compare', prefs);
+  await started(3);
+  const aside = orch.ask('@gemini quick question', prefs, ['gemini']);
+  await started(4);
+  assert.deepEqual(asked(), [false, true, true, false]);
+  finish[3]();
+  await aside;
+  assert.equal(work(), undefined);
+  const byAgent = calls.map((c) => c.agent);
+  finish[byAgent.lastIndexOf('codex')]();
+  while (orch.conversation.messages.some((m) => m.agent === 'codex' && m.status === 'streaming')) await new Promise((r) => setImmediate(r));
+  finish[byAgent.lastIndexOf('claude')]();
+  await both;
+  assert.equal(work(), 'Quick name');
+  assert.ok(orch.conversation.messages.filter((m) => m.role === 'agent').every((m) => messageText(m) === 'Yes.'));
+
+  // Asked and cut off: the line goes, the name isn't taken.
+  delete orch.conversation.work;
+  const cut = orch.send('@claude again', prefs);
+  await started(5);
+  orch.stop();
+  finish[4]();
+  await cut;
+  assert.deepEqual([work(), messageText(orch.conversation.messages.at(-1)!)], [undefined, 'Yes.']);
+});
+
+test('naming rules say the same in every language, and a chat opened with a discussion is named in its summary (P01S34 D3)', async () => {
+  for (const locale of [en, ru, zhTW]) {
+    assert.equal(new Set((['first', 'revise', 'change'] as const).map((ask) => locale.workName(ask, 'Now'))).size, 3);
+    for (const ask of ['first', 'revise', 'change'] as const) {
+      const rule = locale.workName(ask, 'Now');
+      assert.ok(rule.startsWith('[Harness] ') && rule.includes(WORK_NAME_EXAMPLE) && rule.includes('`next`'), rule);
+      assert.equal(rule.includes('Now'), ask !== 'first');
+      // Only a chat without a name may stay without one.
+      assert.equal(rule.split('\n').length, ask === 'first' ? 6 : 5);
+    }
+  }
+  const { orch, calls } = team(async (_agent, req) => ({ ok: true, text: `Agreed.\n<!-- work: ${req.ephemeral ? 'Release plan' : 'Too early'} -->` }));
+  await orch.send('@all discuss the release', prefs);
+  assert.deepEqual(calls.map((c) => c.req.prompt.includes(WORK_NAME_EXAMPLE)), [false, false, false, true]);
+  assert.equal(orch.conversation.work?.name, 'Release plan');
+  assert.ok(orch.conversation.messages.filter((m) => m.role === 'agent').every((m) => messageText(m) === 'Agreed.'));
 });
 
 test('a real handoff quotes the visible request, even if tool events split the suggestion', async () => {
@@ -166,6 +326,7 @@ test('a misplaced suggestion calls no one: only the prose hands off (P01S27C01)'
     ['<!-- next: Ask @gemini later. -->\n@codex check the table.', ['claude', 'codex']],
     ['@codex check the table.\n<!-- next: Ask @gemini later. -->\nP.S. tests pass.', ['claude', 'codex']],
     ['All done.\n<!-- next: Ask @gemini later. -->\nP.S. tests pass.', ['claude']],
+    ['All done.\n<!-- work: @gemini check -->', ['claude']],
   ];
   for (const [text, called] of cases) {
     const { orch, calls } = team(async (agent) => ({ ok: true, text: agent === 'claude' ? text : 'Reviewed.' }));
@@ -226,7 +387,7 @@ test('Telegram sends working status during a stream and only the visible answer 
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const { orch } = team(async (_agent, _req, emit) => {
-    emit({ kind: 'text', delta: 'Public answer.\n<!-- next: Private suggestion -->' });
+    emit({ kind: 'text', delta: 'Public answer.\n<!-- work: Private name -->\n<!-- next: Private suggestion -->' });
     await gate;
     return { ok: true, text: '' };
   });
@@ -268,7 +429,7 @@ test('Telegram sends working status during a stream and only the visible answer 
     await running;
     await sync();
     assert.ok(html.some((s) => s.includes('Public answer.')));
-    assert.ok(html.every((s) => !/next:|Private suggestion/.test(s)));
+    assert.ok(html.every((s) => !/next:|work:|Private/.test(s)));
   } finally {
     release();
     bridge.stop();

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { prompts } from '../core/prompts';
 import { appendDraft, draftOf } from '../core/restore';
+import { PREDICT_TRIGGER, WORK_NAME_EXAMPLE } from '../core/suggestion';
 import { messageText, type AgentId, type Conversation, type Followup } from '../core/types';
 import { messageRows, pendingRows, runPieces } from '../webview/util';
 import type { ChatSession } from '../host/session';
@@ -222,7 +223,7 @@ test('followup: Stop while it is read: nobody the answer before it called takes 
 test('followup: across reloads it is kept with the chat, and goes back to the input instead of running', async () => {
   const t = team();
   let saved: Conversation | undefined;
-  const store = { save: async (conv: Conversation) => void (saved = JSON.parse(JSON.stringify(conv))), setLast: async () => {}, blocked: () => undefined };
+  const store = { save: async (conv: Conversation) => void (saved = JSON.parse(JSON.stringify(conv))), setLast: async () => {}, blocked: () => undefined, opened: async () => {} };
   const a = t.chat(PREFS, store);
   t.hold('gemini');
   void send(a, '@gemini check the timeline');
@@ -296,6 +297,9 @@ test('followup: sent to the moderator while summarizing, it is read like the sum
   assert.match(read.prompt, /compare the two parsers/, 'the summary\'s brief');
   assert.ok(read.prompt.includes(`${moderator} view`), 'and the summary itself');
   assert.equal(a.orch.conversation.sessions[moderator]?.id, before, 'the moderator\'s session in this chat is untouched');
+  // Only the summary names the chat's work (P01S34 D3). What follows it may still suggest the next message.
+  assert.deepEqual(t.runs.filter((r) => r.prompt.includes(WORK_NAME_EXAMPLE)).map((r) => [r.agent, r === read]), [[moderator, false]]);
+  assert.ok(read.prompt.includes(PREDICT_TRIGGER));
 });
 
 test('followup: a member who ran out of quota can\'t read it: it goes back to the input', async () => {

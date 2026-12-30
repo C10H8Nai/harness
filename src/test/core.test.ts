@@ -29,10 +29,11 @@ import { OpenCodeAdapter, type OpenCodeMember } from '../core/agents/opencode';
 import { CodexQuestions } from '../core/agents/codexQuestions';
 import { GeminiMembers } from '../core/agents/geminiMembers';
 import { resolveLocale, setLocale, t } from '../i18n';
-import { handoffMentions, parseMentions } from '../core/mentions';
+import { handoffMentions, parseMentions, withoutAddressees } from '../core/mentions';
 import { Orchestrator, SUBAGENT_STEPS, SUBAGENT_TEXT_CHARS, discussionTier, mentionTaken, mergeBackground, mergeSubagent, newConversation, pruneSubagents, sessionContext } from '../core/orchestrator';
 import { agentName, setLooks } from '../core/appearance';
 import { standingRules, turnText } from '../core/prompts/assemble';
+import { CHAT_COLORS, chatColor, fitWidth, tabIcon, tabTitle, textWidth } from '../core/chatLabel';
 import { PREDICT_TRIGGER } from '../core/suggestion';
 import { listenLocal, nullLogger, resolveBinary, runJsonl } from '../core/proc';
 import { supportsHistoryLock, Writer } from '../host/historyLock';
@@ -6308,7 +6309,7 @@ test('P01S22C01, P01S27C03: standing rules stay out of the chat; a session under
     const six = await turn('@claude six', error);
     assert.deepEqual([...told(six.prompt), six.prompt.includes(renamed)], [1, 1, 1, true]);
     // What changed comes first and the user's words last (P01S27 D1).
-    assert.ok(six.prompt.startsWith(renamed) && six.prompt.endsWith(`\n\n${PREDICT_TRIGGER}\n\n---\n\n[CEO] : @claude six`), six.prompt);
+    assert.ok(six.prompt.startsWith(renamed) && six.prompt.endsWith(`\n${PREDICT_TRIGGER}\n\n---\n\n[CEO] : @claude six`), six.prompt);
   }
   const seven = await turn('@claude seven');
   assert.deepEqual([...told(seven.prompt), seven.prompt.includes(renamed)], [0, 0, 0, false]);
@@ -7636,4 +7637,51 @@ test('a local server never takes a port fetch refuses', async () => {
   } finally {
     server.close();
   }
+});
+
+test('a tab shows its number, a name that fits and the status only when it needs the user (P01S34 D4)', () => {
+  assert.deepEqual(['登入驗證', 'OpenCode酒館', '15款TTS評測', 'Login checks', 'Проверка входа', '🍵 茶'].map(textWidth), [4, 6, 5.5, 6, 7, 2.5]);
+  assert.deepEqual([fitWidth('剛好十二個字的第一句話喔', 12), fitWidth('這一句話比十二個字還要再長一點', 12)], ['剛好十二個字的第一句話喔', '這一句話比十二個字還要…']);
+  assert.deepEqual([1, 6, 7, 365, undefined].map(chatColor), [CHAT_COLORS[0], CHAT_COLORS[5], CHAT_COLORS[0], CHAT_COLORS[4], '#6B7280']);
+
+  // An emoji is one character however it is put together.
+  assert.deepEqual(['API錯誤處理調整✅', 'API錯誤處理調整🍵', '登入驗證👩‍💻調整', '✔️1️⃣🇹🇼', '©2026'].map(textWidth), [8.5, 8.5, 7, 3, 3]);
+  assert.equal(fitWidth('一二三四五六七八九十👩‍💻👩‍💻👩‍💻', 12), '一二三四五六七八九十👩‍💻…');
+  // Only names that reach someone go, with what sets them off from the task.
+  setLooks({ codex: { aliases: ['助手'] } });
+  try {
+    assert.deepEqual(
+      ['@Claude，修正登入失敗 補測試', '@scope/pkg 更新失敗', '@claude @codex、@all: compare', '@助手怎麼看這個', '@nobody 在嗎', '@Claude', '請 @claude 看一下', '@claude.example 掛了'].map(withoutAddressees),
+      ['修正登入失敗 補測試', '@scope/pkg 更新失敗', 'compare', '怎麼看這個', '@nobody 在嗎', '@Claude', '請 @claude 看一下', '@claude.example 掛了'],
+    );
+  } finally {
+    setLooks({});
+  }
+
+  const words = { running: 'R', waiting: 'W', done: 'D', stopped: 'S', error: 'E', interrupted: 'I' };
+  const ask = { id: 'q', role: 'user', parts: [], status: 'done', createdAt: 0 } as unknown as ChatMessage;
+  const conv = (status?: ChatMessage['status'], more: Partial<Conversation> = {}, msg: Partial<ChatMessage> = {}) => ({
+    title: '@Claude @Codex 幫我看一下登入過期之後為什麼沒有跳回去', messages: [ask, ...(status ? [{ ...ask, id: 'a', role: 'agent' as const, status, ...msg }] : [])], ...more,
+  });
+  const title = (c: ReturnType<typeof conv>, number?: number, running = false) => tabTitle(c, { number, running, untitled: 'AI Team', words });
+  const work = { work: { name: '登入驗證', round: 1 } };
+  assert.deepEqual(
+    [
+      title(conv('streaming', work), 1, true),
+      title(conv('done', work), 12),
+      title(conv('stopped', work), 365),
+      title(conv('error', work), 1),
+      title(conv('stopped', work, { interrupted: true }), 1),
+      title(conv('streaming', work, { questions: [{ status: 'waiting' }] as never }), 1, true),
+      title(conv('stopped', work)),
+      title(conv(), 2),
+      title(conv('done', { ...work, name: 'The name the user gave this chat' }), 3),
+      title({ ...conv(), messages: [] }),
+    ],
+    ['#1 登入驗證', '#12 登入驗證', '#365 登入驗證 · S', '#1 登入驗證 · E', '#1 登入驗證 · I', '#1 登入驗證 · W', '登入驗證 · S', '#2 幫我看一下登入過期之後…', '#3 The name the user gave t…', 'AI Team'],
+  );
+  const states = [undefined, 'running', 'waiting', 'done', 'stopped', 'error', 'interrupted'] as const;
+  assert.equal(new Set(states.map((s) => tabIcon(s, 1))).size, states.length);
+  assert.ok(states.every((s) => !tabIcon(s, 1).includes('<animate')), 'a moving icon repaints without a pause');
+  assert.ok(states.every((s) => !tabIcon(s).includes('currentColor')), 'an icon file does not follow the theme');
 });

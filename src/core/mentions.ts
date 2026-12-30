@@ -16,6 +16,23 @@ export function parseMentions(text: string, phone = false): { agents: AgentId[];
   return scanMentions(phone ? text : mentionProse(text));
 }
 
+/**
+ * A message without the names it starts by calling, for a tab, which has no room for them. Only what reaches someone
+ * goes: `@scope/pkg` stays, and so does the task written right after a name (`@助手怎麼看`).
+ */
+export function withoutAddressees(text: string): string {
+  let rest = text;
+  for (;;) {
+    const word = /^@([\p{L}\p{N}_-]+)/u.exec(rest);
+    // A package, a path or an address.
+    if (!word || /^(?:[\\/]|\.[A-Za-z0-9])/.test(rest.slice(word[0].length))) break;
+    const hit = mentionMatch(word[1]);
+    if (!hit || userTagAt(rest.slice(1)) >= hit.length) break;
+    rest = rest.slice(1 + hit.length).replace(/^[\s,，、:：;；]+/, '');
+  }
+  return rest || text;
+}
+
 function scanMentions(text: string): { agents: AgentId[]; all: boolean } {
   const agents = new Set<AgentId>();
   let all = false;

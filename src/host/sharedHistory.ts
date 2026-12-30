@@ -3,6 +3,7 @@ import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promi
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { chatToSave } from '../core/suggestion';
 import type { Conversation } from '../core/types';
 import { acquire, alive, atomic, digest, physical, supportsHistoryLock, Writer } from './historyLock';
 
@@ -11,6 +12,8 @@ export interface HistoryEntry {
   title: string;
   updatedAt: number;
   name?: string;
+  /** What members call the chat's work (P01S34 D3). */
+  work?: string;
   pinned?: boolean;
   archived?: boolean;
   blank?: true;
@@ -29,9 +32,9 @@ function checkChat(c: Conversation, id: string): void {
 }
 
 export function summary(chat: Conversation): HistoryEntry {
-  const { id, title, updatedAt, name, pinned, archived } = chat;
+  const { id, title, updatedAt, name, work, pinned, archived } = chat;
   return {
-    id, title, updatedAt, ...(name && { name }), ...(!chat.messages.length && { blank: true as const }),
+    id, title, updatedAt, ...(name && { name }), ...(work && { work: work.name }), ...(!chat.messages.length && { blank: true as const }),
     ...(pinned === true && { pinned }), ...(archived === true && { archived }),
   };
 }
@@ -292,7 +295,7 @@ export class SharedHistory {
   prepare(chat: Conversation): (() => Promise<void>) | undefined {
     const owner = this.owners.get(chat.id);
     if (!owner || !this.holds(chat)) return;
-    const frozen = JSON.stringify(chat);
+    const frozen = JSON.stringify(chatToSave(chat));
     return async () => {
       const old = await this.record(chat.id);
       if (owner !== this.owners.get(chat.id) || old?.conflict || await this.deleted(chat.id)) throw new Error('History ownership changed');

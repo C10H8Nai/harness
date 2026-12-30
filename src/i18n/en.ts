@@ -443,7 +443,7 @@ export const en = {
   },
 
   host: {
-    shared: { busy: 'In use in another window', conflict: 'Read-only conflict copy', broken: 'Some history could not be read.', removed: 'This conversation was deleted.', occupied: 'This conversation is in use in another window.', retry: 'Retry save' },
+    shared: { busy: 'In use in another window', conflict: 'Read-only conflict copy', broken: 'Some history could not be read.', numbers: "The chat numbers can't be read, so new chats get none for now. The chats themselves are fine.", removed: 'This conversation was deleted.', occupied: 'This conversation is in use in another window.', retry: 'Retry save' },
     chatNotFound: 'Chat not found.',
     fileNotFound: (file: string) => `File not found: ${file}`,
     findingFile: (file: string) => `Looking for ${file}…`,

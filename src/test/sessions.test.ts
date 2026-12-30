@@ -21,6 +21,13 @@ async function snapshot(web: Web) {
   await web.send({ type: 'ready' });
   return latest(web);
 }
+/** A tab's title without the number, which depends on which chat was saved or opened first. */
+const named = (panel: { title?: string }) => panel.title?.replace(/^#\d+ /, '');
+/** What a tab's icon shows, and its color. */
+const icon = (panel: { iconPath?: unknown }) => {
+  const svg = Buffer.from((panel.iconPath as { fsPath: string }).fsPath.split('base64,')[1], 'base64').toString();
+  return [/ id="(\w+)"/.exec(svg)?.[1], /<rect[^>]*fill="(#\w+)"/.exec(svg)?.[1]];
+};
 async function moveSidebar(sidebar: Web, draft = '') {
   const before = sidebar.posted.length;
   const opening = mock.commands.get('harness.openInEditor')!();
@@ -140,7 +147,7 @@ test('tabs: focus, commands, history ownership, deletion and new-tab defaults', 
   window.showInputBox = async () => { await c.webview.send({ type: 'focus' }); return '  Across tabs  '; };
   try { await manage('rename'); } finally { window.showInputBox = input; }
   assert.equal((await snapshot(b.webview)).conversation.name, 'Across tabs');
-  assert.ok(b.title?.startsWith('Across tabs'));
+  assert.ok(named(b)?.startsWith('Across tabs'));
   assert.equal((await snapshot(c.webview)).history.find(row => row.id === y.id)?.name, 'Across tabs');
   await manage('delete');
   assert.equal((await snapshot(b.webview)).conversation.id, y.id);
@@ -255,8 +262,8 @@ test('tabs: a name given to a tab stays with its chat, through the focus moving,
     };
     await mock.commands.get('harness.renameTab')!();
     (window as any).showInputBox = ask;
-    assert.equal(a.panel.title, '驗證報表');
-    assert.equal(b.panel.title, 'Y', 'an unnamed chat shows its first message (P01S01C03)');
+    assert.equal(named(a.panel), '驗證報表');
+    assert.equal(named(b.panel), 'Y', 'an unnamed chat shows its first message (P01S01C03)');
     assert.equal(latest(a.panel.webview).conversation.name, '驗證報表');
     assert.equal(host.onDisk(x.id)?.name, '驗證報表');
     const entry = workspaceState.get<{ id: string; title: string; name?: string }[]>('harness.conversations')!.find((e) => e.id === x.id);
@@ -266,7 +273,7 @@ test('tabs: a name given to a tab stays with its chat, through the focus moving,
       mock.inputBox = answer;
       await mock.commands.get('harness.renameTab')!();
     }
-    assert.equal(b.panel.title, 'Y');
+    assert.equal(named(b.panel), 'Y');
     assert.equal(latest(b.panel.webview).conversation.name, undefined);
     // A new tab named before its first message is saved with no messages; an unnamed new tab still isn't.
     await mock.commands.get('harness.newChat')!();
@@ -296,12 +303,12 @@ test('tabs: a name given to a tab stays with its chat, through the focus moving,
     const o2 = host.restore(panelMemory(old.id, true, PREFS));
     await Promise.all([a2.done, c2.done, o2.done]);
     assert.equal((await snapshot(a2.panel.webview)).conversation.name, '驗證報表');
-    assert.equal(a2.panel.title, '驗證報表');
+    assert.equal(named(a2.panel), '驗證報表');
     const blank = await snapshot(c2.panel.webview);
     assert.deepEqual([blank.conversation.id, blank.conversation.name, blank.chatMissing], [blankId, '草稿頁', undefined]);
-    assert.equal(c2.panel.title, '草稿頁');
+    assert.equal(named(c2.panel), '草稿頁');
     // A chat saved before names existed keeps the title of its first message.
-    assert.deepEqual([(await snapshot(o2.panel.webview)).conversation.name, o2.panel.title], [undefined, 'Old']);
+    assert.deepEqual([(await snapshot(o2.panel.webview)).conversation.name, named(o2.panel)], [undefined, 'Old']);
     // The first message titles the chat as before, but the tab keeps the user's name.
     await until(() => latest(c2.panel.webview)?.agents.find((g) => g.id === 'claude')?.installed || undefined, 'Claude detected');
     await c2.panel.webview.send({ type: 'send', text: '@claude first question', prefs: PREFS });
@@ -309,7 +316,7 @@ test('tabs: a name given to a tab stays with its chat, through the focus moving,
       const s = latest(c2.panel.webview);
       return s?.conversation.messages.some((m) => m.agent === 'claude' && m.status === 'done') && !s.running ? s : undefined;
     }, 'first answer');
-    assert.deepEqual([answered.conversation.name, c2.panel.title], ['草稿頁', '草稿頁 · Done']);
+    assert.deepEqual([answered.conversation.name, named(c2.panel), icon(c2.panel)[0]], ['草稿頁', '草稿頁', 'done']);
     assert.notEqual(answered.conversation.title, '草稿頁');
   } finally {
     (window as any).showInputBox = ask;
@@ -354,7 +361,7 @@ test('tabs: a named blank chat reopens from the side bar after a reload; a name 
     await mock.commands.get('harness.renameTab')!();
     assert.deepEqual([host.onDisk(blankId)?.name, host.onDisk(blankId)?.messages], ['草稿頁', []]);
     const shown = await snapshot(b.webview);
-    assert.deepEqual([shown.conversation.id, shown.conversation.name, b.title], [y.id, undefined, 'Y']);
+    assert.deepEqual([shown.conversation.id, shown.conversation.name, named(b)], [y.id, undefined, 'Y']);
     // A chat deleted while its box is open stays deleted.
     (window as any).showInputBox = async () => {
       mock.confirmNextWarning = true;
@@ -445,7 +452,7 @@ test('tabs: a title tells the task and how its latest work ended; a second tab c
   await until(() => latest(sidebar)?.agents.every((a) => a.installed) || undefined, 'agents installed');
   const a = await moveSidebar(sidebar);
   await snapshot(a.webview);
-  assert.equal(a.title, 'AI Team', 'a new chat keeps the usual title');
+  assert.deepEqual([a.title, icon(a)], ['AI Team', ['none', '#6B7280']], 'a new chat keeps the usual title and has no number yet');
   const started = () => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').length : 0);
   const notices = (web: Web) => latest(web).conversation.messages.filter((m) => m.kind === 'notice');
   // Claude at work on `ask`, its first words in: found by the question, so a state from before can't pass for it.
@@ -458,7 +465,9 @@ test('tabs: a title tells the task and how its latest work ended; a second tab c
   const aRun = a.webview.send({ type: 'send', text: '@claude fix the login bug in the auth module', prefs: full });
   await until(() => claudeAt(a.webview, '@claude fix the login bug in the auth module'), 'A wrote its first words');
   await snapshot(a.webview);
-  assert.equal(a.title, '@claude fix the login bu… · Running');
+  // Running is the icon's to say, and whom it was sent to says nothing about the chat (P01S34 D4).
+  await until(() => a.title?.startsWith('#1 ') || undefined, 'numbered once saved');
+  assert.deepEqual([a.title, icon(a)], ['#1 fix the login bug in th…', ['running', '#2563EB']]);
 
   // B, while A changes files: a brainstorm, a rerun with full access and a message with write access go on unremarked.
   await mock.commands.get('harness.newChat')!();
@@ -484,7 +493,7 @@ test('tabs: a title tells the task and how its latest work ended; a second tab c
   await snapshot(b.webview);
   assert.deepEqual(notices(b.webview), [], 'the title shows which tab is running: no notice about it');
   assert.deepEqual(notices(a.webview), []);
-  assert.equal(b.title, '@codex @gemini ideas · Running', 'a tab is named by its first message');
+  assert.deepEqual([b.title, icon(b)], ['#2 ideas', ['running', '#15803D']], 'a tab is named by its first message');
 
   // Closing A stops it and saves what it had written; B works on. Reopened, A is as it was left and nothing reruns.
   const aId = latest(a.webview).conversation.id;
@@ -500,7 +509,7 @@ test('tabs: a title tells the task and how its latest work ended; a second tab c
   const reopened = mock.panels.at(-1)!;
   const back = await snapshot(reopened.webview);
   const kept = back.conversation.messages.find((m) => m.agent === 'claude')!;
-  assert.deepEqual([back.conversation.id, back.running, kept.status, messageText(kept), reopened.title], [aId, false, 'stopped', '0.1.0', '@claude fix the login bu… · Stopped']);
+  assert.deepEqual([back.conversation.id, back.running, kept.status, messageText(kept), reopened.title, icon(reopened)], [aId, false, 'stopped', '0.1.0', '#1 fix the login bug in th… · Stopped', ['stopped', '#2563EB']]);
   await mock.commands.get('harness.reopenClosedTab')!();
   assert.deepEqual(mock.infos.splice(0), [strings().host.nothingToReopen]);
 
@@ -523,8 +532,52 @@ test('tabs: a title tells the task and how its latest work ended; a second tab c
   writeFileSync(release, '');
   await tidy;
   await snapshot(b.webview);
-  assert.equal(b.title, '@codex @gemini ideas · Done');
+  assert.deepEqual([b.title, icon(b)[0]], ['#2 ideas', 'done']);
   assert.equal(started(), runs, 'nothing reran');
+});
+
+test('tabs: numbers and work names tell chats apart, in the tab, the header and the history (P01S34)', { skip: process.platform === 'darwin' }, async (t) => {
+  const [x, y, z] = [chat('X'), chat('Fix the exported report'), chat('Z')];
+  y.work = { name: '報表匯出', round: 1 };
+  const { sidebar, dispose, historyDir } = startHost({ saved: [x, y, z], last: x.id });
+  t.after(dispose);
+  const project = (await snapshot(sidebar)).historyProject!;
+  const numbers = () => Object.fromEntries((latest(sidebar)?.history ?? []).map((row) => [row.id, row.number]));
+  await until(() => latest(sidebar)?.number === 1 || undefined, 'the chat on screen is numbered');
+  // Tidying up the history doesn't open a chat, so it takes no number.
+  await sidebar.send({ type: 'historyAction', id: z.id, project, action: 'archive' });
+  await until(() => latest(sidebar).history.find((row) => row.id === z.id)?.archived, 'Z archived');
+  await mock.commands.get('harness.newTab')!();
+  const tab = mock.panels.at(-1)!;
+  assert.deepEqual([tab.title, icon(tab)], ['AI Team', ['none', '#6B7280']]);
+  await tab.webview.send({ type: 'openChat', id: y.id });
+  const opened = await until(() => mock.panels.find((p) => p.title === '#2 報表匯出'), 'Y in a tab');
+  assert.deepEqual(icon(opened), ['none', '#15803D'], 'nobody answered in it yet');
+  await until(() => numbers()[y.id] === 2 || undefined, 'the list has its number');
+  assert.deepEqual([numbers()[x.id], numbers()[z.id]], [1, undefined]);
+  const row = latest(sidebar).history.find((r) => r.id === y.id)!;
+  assert.deepEqual([row.work, row.title, row.name], ['報表匯出', 'Fix the exported report', undefined]);
+
+  // Neither copy can be read: chats go on without new numbers, and the panel says so once.
+  const book = join(historyDir!, 'collab', 'v1');
+  for (const copy of ['numbers.json', 'numbers.bak.json']) writeFileSync(join(book, copy), '{');
+  await sidebar.send({ type: 'openChat', id: z.id });
+  await until(() => (latest(sidebar)?.conversation.id === z.id && latest(sidebar).numbersBroken) || undefined, 'told about the numbers');
+  assert.equal(latest(sidebar).number, undefined);
+  assert.equal(opened.title, '#2 報表匯出', 'a number already shown stays');
+  assert.equal(readFileSync(join(book, 'numbers.json'), 'utf8'), '{');
+});
+
+test('tabs: without a shared history a chat has its name and status, and no number (P01S34 D1)', async (t) => {
+  const saved = chat('A first message nobody named, too long for a tab');
+  env.remoteName = 'ssh-remote';
+  const host = startHost({ saved: [saved] });
+  t.after(() => { env.remoteName = undefined; host.dispose(); });
+  const { panel, done } = host.restore(panelMemory(saved.id, true, PREFS));
+  await done;
+  const state = await snapshot(panel.webview);
+  await until(() => panel.title === 'A first message nobody…' || undefined, `title: ${panel.title}`);
+  assert.deepEqual([state.number, state.numbersBroken, icon(panel)[1]], [undefined, undefined, '#6B7280']);
 });
 
 test('sidebar: new chat and history switch leave the live chat, queued sends and permissions together', async (t) => {
@@ -621,7 +674,8 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
   await until(() => cards(a.webview)[0].status === 'answered' || undefined, 'answer');
   assert.ok(a.title?.endsWith(state.waiting));
   await a.webview.send({type:'answerQuestion',cardId:second.id,reply:{cancel:true}});
-  await until(() => a.title?.endsWith(state.running) || undefined, 'not waiting');
+  await until(() => icon(a)[0] === 'running' || undefined, 'not waiting');
+  assert.ok(!a.title?.includes(state.waiting));
   assert.ok(b.title?.endsWith(state.waiting));
   assert.deepEqual(cards(b.webview).map((c)=>c.status),['waiting','waiting']);
   await ra;

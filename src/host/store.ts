@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { rename } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import * as vscode from 'vscode';
-import type { Conversation } from '../core/types';
+import { chatToSave } from '../core/suggestion';
+import { keptChat, type Conversation } from '../core/types';
+import { ChatNumbers } from './chatNumbers';
 import { SharedHistory, summary, type HistoryEntry } from './sharedHistory';
 import { physical } from './historyLock';
 
@@ -37,6 +39,8 @@ export class ConversationStore {
   }
 
   readonly shared?: SharedHistory;
+  /** The numbers of this project's chats (P01S34 D1): only where windows share a history. */
+  readonly numbers?: ChatNumbers;
   readonly ready: Promise<void>;
   historyChanged?: () => void;
   private readonly localVersions = new Map<string, number>();
@@ -55,14 +59,30 @@ export class ConversationStore {
     const profile = context.globalStorageUri;
     if (!vscode.env.remoteName && first?.scheme === 'file' &&
       (profile?.scheme === 'file' || profile?.scheme === 'vscode-userdata') && isAbsolute(profile.fsPath)) {
-      this.shared = SharedHistory.local(first.fsPath, context.globalStorageUri.fsPath, () => { this.historyChanged?.(); this.external?.(); }, base);
+      this.shared = SharedHistory.local(first.fsPath, context.globalStorageUri.fsPath, () => {
+        // Another window saving a chat for the first time numbers it as well.
+        void this.numbers?.refresh();
+        this.historyChanged?.();
+        this.external?.();
+      }, base);
     }
+    if (this.shared) this.numbers = new ChatNumbers(this.shared.dir, () => { this.historyChanged?.(); this.changed?.(); });
     this.ready = this.shared?.init(context.storageUri?.scheme === 'file' ? this.dir.fsPath : undefined) ?? Promise.resolve();
   }
 
   async refresh(): Promise<void> {
     await this.ready;
-    await this.shared?.refresh();
+    // An old chat opened in another window gets its number without its own file changing.
+    await Promise.all([this.shared?.refresh(), this.numbers?.refresh()]);
+  }
+
+  /** The user opened a saved chat: one from before there were numbers takes its number now (P01S34 D1). */
+  async opened(conv: Conversation): Promise<void> {
+    if (!this.numbers || !keptChat(conv)) return;
+    await this.ready;
+    const blocked = this.blocked(conv);
+    // A copy that can only be read, or a chat that is gone, isn't one to refer to.
+    if (!blocked || blocked === 'busy') await this.numbers.assign(conv.id);
   }
 
   private readonly admitting = new Map<string, Promise<void>>();
@@ -185,7 +205,7 @@ export class ConversationStore {
   }
 
   list(): IndexEntry[] {
-    return this.index().map(({ pinned, archived, ...entry }) => entry);
+    return this.index().map(({ pinned, archived, work, ...entry }) => entry);
   }
 
   private index(): IndexEntry[] {
@@ -226,7 +246,7 @@ export class ConversationStore {
     const metadataOnly = !!edit && this.unsaved.get(conv.id)?.metadataOnly !== false;
     const publish = this.shared?.prepare(conv);
     if (this.shared && !publish) return this.writes;
-    const json = publish ? '' : JSON.stringify(conv);
+    const json = publish ? '' : JSON.stringify(chatToSave(conv));
     const entry = this.entry(conv);
     return this.queued(async () => {
       if (this.removed.has(entry.id)) return;
@@ -267,6 +287,9 @@ export class ConversationStore {
           this.historyChanged?.();
         }
         if (this.unsaved.delete(entry.id)) this.changed?.();
+        // Only once the chat is there to keep the number, and without holding up the saves after it. Pinning or
+        // archiving a chat nobody opened doesn't number it.
+        if (edit !== 'detached' && !this.removed.has(entry.id)) void this.numbers?.assign(entry.id);
       },
       error => {
         if (this.removed.has(entry.id)) return;

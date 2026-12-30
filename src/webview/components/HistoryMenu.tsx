@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import type { ViewState } from '../../core/types';
+import { rowName, type ViewState } from '../../core/types';
 import { t } from '../../i18n';
 import type { ToHost } from '../../protocol';
 import { cx } from '../util';
+import { ChatNumber } from './ChatNumber';
 import { HistoryResults } from './HistoryResults';
 import { post } from '../vscode';
 
@@ -113,7 +114,8 @@ export function HistoryMenu({ state, status, onClose }: Props) {
   }
 
   function row(h: Row) {
-    const title = h.name || h.title || s.newChat;
+    const name = rowName(h, s.newChat);
+    const title = (h.number ? `#${h.number} ` : '') + name;
     const info = h.blocked ? s.host.shared[h.blocked] : status(h);
     return (
       <div key={h.id} data-history-id={h.id} className={cx('history-item', h.id === state.conversation.id && 'current')}
@@ -129,8 +131,9 @@ export function HistoryMenu({ state, status, onClose }: Props) {
         }}>
         <button className="history-open" title={title + ' · ' + info} disabled={h.blocked === 'broken'}
           onClick={() => { post({ type: 'openChat', id: h.id }); onClose(); }}>
-          <span className="history-title">{title}</span>
+          <span className="history-title"><ChatNumber number={h.number} />{name}</span>
           <span className="history-time">{info}</span>
+          {!!h.title && h.title !== name && <span className="history-first">{h.title}</span>}
         </button>
         <button className="icon-button subtle history-actions" aria-haspopup="menu" aria-expanded={menu?.row.id === h.id}
           title={labels.actions} aria-label={labels.actions + ' · ' + title}
@@ -189,7 +192,7 @@ export function HistoryMenu({ state, status, onClose }: Props) {
       </>}
       {menu && <div className="history-popup" ref={popup} role="menu" tabIndex={-1} onKeyDown={navigate}
         onContextMenu={e => e.preventDefault()} aria-label={labels.actions}>
-        <div className="history-label">{menu.row.name || menu.row.title || s.newChat}</div>
+        <div className="history-label">{rowName(menu.row, s.newChat)}</div>
         {reason && <div className="history-reason">{reason}</div>}
         {item('rename')}
         {item(menu.row.pinned ? 'unpin' : 'pin')}

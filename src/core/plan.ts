@@ -2,19 +2,14 @@
 // ```team-plan (tasks to execute) and, after an iteration, ```team-status (is the goal reached?).
 // Pure helpers (no Node APIs): the webview uses stripPlanBlock too.
 import { t } from '../i18n';
+import { PLAN_FENCE as FENCE, STATUS_FENCE } from './suggestion';
 import { DOMAINS, TIERS, type AgentId, type Domain, type PlanTask, type TeamStatus, type Tier } from './types';
 
-const FENCE = '```team-plan';
-const STATUS_FENCE = '```team-status';
+export { stripPlanBlock } from './suggestion';
+
 const MAX_TASKS = 8;
 /** It ends up as a CLI argument: a plain model id, nothing else. */
 const MODEL_SLUG = /^\w[\w.:/-]{0,79}$/;
-
-/** The lead's prose without the machine-readable blocks (also while they are still streaming). */
-export function stripPlanBlock(text: string): string {
-  const cuts = [text.indexOf(FENCE), text.indexOf(STATUS_FENCE)].filter((i) => i >= 0);
-  return cuts.length ? text.slice(0, Math.min(...cuts)).trimEnd() : text;
-}
 
 /** The lead's verdict after an iteration. */
 export function parseStatus(text: string): TeamStatus | undefined {

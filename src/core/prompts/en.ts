@@ -1,6 +1,7 @@
 import { addressed, userTag } from '../appearance';
 import { DOMAINS, type AgentId, type Autonomy, type TaskStatus } from '../types';
-import { PREDICT_TRIGGER, PROMPT_SUGGESTION_LENGTH, SUGGESTION_EXAMPLE } from '../suggestion';
+import { PREDICT_TRIGGER, PROMPT_SUGGESTION_LENGTH, SUGGESTION_EXAMPLE, WORK_NAME_EXAMPLE } from '../suggestion';
+import type { NamingAsk } from '../workName';
 
 /** Another member of the chat, for the standing rules' roster (P01S27 D2 A02). */
 export interface Teammate {
@@ -57,6 +58,25 @@ export const en = {
   get predictRule() {
     return predictRule();
   },
+  /**
+   * How to name the chat's work (P01S34 D3), sent whole in the turns that need a name: they are few, and the standing
+   * rules stay as every open session heard them. `name`: the one it has, unless this asks for the first.
+   */
+  workName: (ask: NamingAsk, name: string) =>
+    [
+      `[Harness] ${
+        ask === 'first'
+          ? `The user tells tabs apart by a work name, and this chat has none yet. If you can tell what is being worked on, end your reply with \`${WORK_NAME_EXAMPLE}\` on its own line, with the name in place of the dots.`
+          : ask === 'revise'
+            ? `This chat's work name is "${name}". If the work turned out to be something else, end your reply with \`${WORK_NAME_EXAMPLE}\` on its own line, with the new name in place of the dots. If the name still fits, leave it out.`
+            : `This chat's work name is "${name}". Only if the whole chat has moved on to another big piece of work, end your reply with \`${WORK_NAME_EXAMPLE}\` on its own line, with the new name in place of the dots. A next step of the same work keeps the name.`
+      } The user doesn't see this line.`,
+      "- Name the thing and what is done to it, in the conversation's language: 16 characters at most, with a Chinese, Japanese or Korean character counting as two. For example `Login checks`, `TTS comparison`.",
+      "- Name the real goal. Don't copy the first message, and leave out @names, file names and links.",
+      '- For routine work, say what is special this time: `Desk mod update`, not `Check updates`.',
+      ...(ask === 'first' ? ["- Write no name when there is only a greeting or a connection test, or the goal isn't clear yet."] : []),
+      '- Put it before the `next` line and before any team blocks.',
+    ].join('\n'),
   /**
    * The standing rules in this language (P01S27 D2, A01–A11); the tool rules (A12, A13) follow in English. `team`: the
    * other members, whose rules come only with them. `cwd`: only for a CLI that doesn't tell the model its own. `rule`:

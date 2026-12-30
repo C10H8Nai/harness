@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
-import type { Conversation } from '../core/types';
+import { rowName, type Conversation } from '../core/types';
 import { t } from '../i18n';
 import type { ToHost } from '../protocol';
+import { summary } from './sharedHistory';
 import type { ConversationStore } from './store';
 
 type Request = Extract<ToHost, { type: 'historyAction' }>;
@@ -25,7 +26,7 @@ export async function manageHistory(store: ConversationStore, request: Request, 
   const entry = find();
   if (!entry || !valid()) return reject();
   if (entry.blocked) return reject(t().host.shared[entry.blocked]);
-  const title = entry.name || entry.title || t().newChat;
+  const title = rowName(entry, t().newChat);
   let change: Partial<Pick<Conversation, 'name' | 'pinned' | 'archived'>>;
   switch (action) {
     case 'rename': {
@@ -59,7 +60,7 @@ export async function manageHistory(store: ConversationStore, request: Request, 
       const acquired = await store.use(chat, async latest => {
         if (!valid()) return;
         if (action === 'delete') {
-          if ((latest.name || latest.title || t().newChat) !== title) return;
+          if (rowName(summary(latest), t().newChat) !== title) return;
           await store.remove(id);
           await target.deleted();
         } else {

@@ -191,6 +191,7 @@ export class ChatSession {
     void this.flush();
     this.queue.length = 0;
     this.orch.load(conv, !!this.store.blocked(conv));
+    void this.store.opened(conv);
     return this.kind === 'sidebar' ? this.store.setLast(keptChat(conv) ? conv.id : undefined) : Promise.resolve();
   }
 

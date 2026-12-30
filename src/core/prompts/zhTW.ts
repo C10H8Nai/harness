@@ -2,7 +2,7 @@ import { addressed, userTag } from '../appearance';
 import { DOMAINS } from '../types';
 import { zhUser as ceo } from '../../i18n/zhTW';
 import type { Prompts, Teammate } from './en';
-import { PREDICT_TRIGGER, PROMPT_SUGGESTION_LENGTH, SUGGESTION_EXAMPLE } from '../suggestion';
+import { PREDICT_TRIGGER, PROMPT_SUGGESTION_LENGTH, SUGGESTION_EXAMPLE, WORK_NAME_EXAMPLE } from '../suggestion';
 
 const predictRule = () =>
   `只有這一輪的訊息裡有 \`${PREDICT_TRIGGER}\` 時，才在回覆最後另起一行寫 \`${SUGGESTION_EXAMPLE}\`，內容是${ceo('lr')}很可能接著送出的一句話（${PROMPT_SUGGESTION_LENGTH} 字內，用他的口氣與對話所用的語言）。有團隊區塊時，放在區塊之前。點名同事交棒，或想不到自然的一句時，就不要寫。`;
@@ -31,6 +31,21 @@ export const zhTW: Prompts = {
   get predictRule() {
     return predictRule();
   },
+  workName: (ask, name) =>
+    [
+      `[Harness] ${
+        ask === 'first'
+          ? `使用者靠工作名分辨分頁，這段對話還沒有。看得出在做哪件事的話，在回覆最後另起一行寫 \`${WORK_NAME_EXAMPLE}\`，把 … 換成工作名。`
+          : ask === 'revise'
+            ? `這段對話的工作名是「${name}」。真正在做的事和它不同時，在回覆最後另起一行寫 \`${WORK_NAME_EXAMPLE}\`，把 … 換成新的工作名。還合適就不要寫。`
+            : `這段對話的工作名是「${name}」。只有整段對話已經換成另一件大工作時，才在回覆最後另起一行寫 \`${WORK_NAME_EXAMPLE}\`，把 … 換成新的工作名。同一件事的下一步不要改。`
+      }使用者看不到這一行。`,
+      '- 寫「對象＋動作」，用對話所用的語言，4～7 個字，最多 8 個字，英文、數字和空格兩個算一個字。例如 `登入驗證`、`OC外套手稿`。',
+      '- 寫真正要做的事。不照抄第一句話，不放 @名字、檔名和網址。',
+      '- 例行工作寫出這次的重點，例如 `模組更新與折疊桌`，不要只寫 `檢查更新`。',
+      ...(ask === 'first' ? ['- 只有打招呼、測試連線，或還看不出要做什麼時，不要寫。'] : []),
+      '- 放在 `next` 那一行和團隊區塊之前。',
+    ].join('\n'),
   standing: (self, team, cwd, user, rule = true) =>
     [
       `你在這個對話裡的名字是 ${self}${
