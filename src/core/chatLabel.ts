@@ -6,13 +6,34 @@ import { tabStatus, type Conversation, type TabStatus } from './types';
  * No Node or VS Code APIs, since the panel shows the same colors.
  */
 
-/** Six colors that carry white text on light and dark themes, in the order numbers take them. */
-export const CHAT_COLORS = ['#2563EB', '#15803D', '#C2410C', '#7C3AED', '#BE185D', '#0E7490'];
+/** A color for each kind of theme: it draws thin lines and small text straight on the theme's background. */
+export interface ThemeColor {
+  light: string;
+  dark: string;
+}
+
+/**
+ * Six muted colors, in the order numbers take them: a strong one on every tab was too much color for VS Code. The third
+ * and fifth lean away from the yellow and red below, which must not be taken for a chat's own.
+ */
+export const CHAT_COLORS: ThemeColor[] = [
+  { light: '#3D6CB0', dark: '#7FA6DC' },
+  { light: '#4B7F3C', dark: '#86B37A' },
+  { light: '#9F5C3B', dark: '#D09879' },
+  { light: '#7552AE', dark: '#AE93DA' },
+  { light: '#9B4C7C', dark: '#D58EB6' },
+  { light: '#1F7C84', dark: '#5FB3B3' },
+];
 /** A chat without a number (no shared history, or a new page): no color of its own to confuse with another chat's. */
-const NO_COLOR = '#6B7280';
+export const NO_COLOR: ThemeColor = { light: '#6B6B6B', dark: '#A6A6A6' };
+/** The two states that need the user look the same in every chat, so that they stand out among its colors. */
+export const ALERT_COLORS: Partial<Record<TabStatus, ThemeColor>> = {
+  waiting: { light: '#8A5D00', dark: '#D9A938' },
+  error: { light: '#C4314B', dark: '#F27878' },
+};
 
 /** Derived rather than stored, so every window agrees on it. */
-export function chatColor(number?: number): string {
+export function chatColor(number?: number): ThemeColor {
   return number ? CHAT_COLORS[(number - 1) % CHAT_COLORS.length] : NO_COLOR;
 }
 
@@ -60,29 +81,32 @@ export function tabTitle(
   return `${o.number ? `#${o.number} ` : ''}${name}${status && !QUIET.has(status) ? ` · ${o.words[status]}` : ''}`;
 }
 
+/** Drawn in lines, as the file icons beside them are, on a 20 × 20 grid. */
 const GLYPHS: Record<TabStatus | 'none', string> = {
-  // A still ring. Turning it on five tabs made VS Code use a third more CPU (P01S34 D4), as it repaints without a pause.
-  running: '<circle cx="10" cy="10" r="5" stroke-opacity=".35"/><path d="M10 5a5 5 0 0 1 5 5"/>',
-  waiting: '<path d="M10 4.8v6.4M10 15v.1" stroke-width="2.6"/>',
-  done: '<path d="M5.2 10.4 8.6 13.8 14.8 6.6"/>',
-  stopped: '<rect x="6.6" y="6.6" width="6.8" height="6.8" rx="1" fill="#fff"/>',
-  error: '<path d="M6 6l8 8M14 6l-8 8"/>',
-  interrupted: '<path d="M7.6 6v8M12.4 6v8"/>',
+  // A still ring with a gap. Turning it on five tabs made VS Code use a third more CPU (P01S34 D4), as it repaints without a pause.
+  running: '<path d="M10 3a7 7 0 1 0 7 7"/>',
+  waiting: '<circle cx="10" cy="10" r="8"/><path d="M10 5.8v5M10 14.1v.1" stroke-width="2.2"/>',
+  done: '<path d="M3.4 10.6 7.8 15 16.6 5.4"/>',
+  // Lines as thick as the square is wide fill it.
+  stopped: '<rect x="7.25" y="7.25" width="5.5" height="5.5" stroke-width="5.5"/>',
+  error: '<circle cx="10" cy="10" r="8"/><path d="M7.1 7.1l5.8 5.8M12.9 7.1l-5.8 5.8"/>',
+  interrupted: '<path d="M6.6 4v12M13.4 4v12"/>',
   // The team, as on the activity bar: nobody has answered in this chat yet.
   none:
-    '<g transform="translate(2 2.4) scale(.6667)" stroke-width="2"><circle cx="12" cy="6.5" r="2.6"/><circle cx="5.5" cy="16" r="2.6"/>' +
+    '<g transform="translate(0 .6) scale(.8333)"><circle cx="12" cy="6.5" r="2.6"/><circle cx="5.5" cy="16" r="2.6"/>' +
     '<circle cx="18.5" cy="16" r="2.6"/><path d="M10.6 8.7 7 13.8M13.4 8.7 17 13.8M8.2 16h7.6"/></g>',
 };
 
 /**
- * A team tab's icon as SVG: the chat's color with its status in white on it. An icon file can't follow the theme
- * (`currentColor` draws black in a dark one), so it brings its own background. The `id` names what it shows.
+ * A team tab's icon as SVG, one for light themes and one for dark ones: an icon file can't follow the theme itself
+ * (`currentColor` draws black in a dark one). The shape is the status, and the color the chat, unless the status needs
+ * the user. The `id` names what it shows.
  */
-export function tabIcon(status: TabStatus | undefined, number?: number): string {
+export function tabIcon(status: TabStatus | undefined, number?: number): ThemeColor {
   const shown = status ?? 'none';
-  return (
+  const color = (status && ALERT_COLORS[status]) ?? chatColor(number);
+  const draw = (stroke: string) =>
     `<svg xmlns="http://www.w3.org/2000/svg" id="${shown}" width="20" height="20" viewBox="0 0 20 20">` +
-    `<rect width="20" height="20" rx="5" fill="${chatColor(number)}"/>` +
-    `<g fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${GLYPHS[shown]}</g></svg>`
-  );
+    `<g fill="none" stroke="${stroke}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${GLYPHS[shown]}</g></svg>`;
+  return { light: draw(color.light), dark: draw(color.dark) };
 }

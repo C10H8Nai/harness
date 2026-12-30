@@ -1417,9 +1417,11 @@ export class Controller implements vscode.Disposable {
     const title = tabTitle(conv, { number, running, untitled: PANEL_TITLE, words: t().host.tabStatus });
     if (panel.title !== title) panel.title = title;
     const icon = tabIcon(tabStatus(conv, running), number);
-    if (this.icons.get(panel) === icon) return;
-    this.icons.set(panel, icon);
-    panel.iconPath = vscode.Uri.parse(`data:image/svg+xml;base64,${Buffer.from(icon).toString('base64')}`);
+    // Every color has a light and a dark half, so one of the two pictures tells whether either changed.
+    if (this.icons.get(panel) === icon.light) return;
+    this.icons.set(panel, icon.light);
+    const uri = (svg: string) => vscode.Uri.parse(`data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`);
+    panel.iconPath = { light: uri(icon.light), dark: uri(icon.dark) };
   }
 
   /** A chat's number, for the desktop's own views: the phone keeps showing chats by their first message. */
