@@ -33,7 +33,7 @@ import { handoffMentions, parseMentions, withoutAddressees } from '../core/menti
 import { Orchestrator, SUBAGENT_STEPS, SUBAGENT_TEXT_CHARS, discussionTier, mentionTaken, mergeBackground, mergeSubagent, newConversation, pruneSubagents, sessionContext } from '../core/orchestrator';
 import { agentName, setLooks } from '../core/appearance';
 import { standingRules, turnText } from '../core/prompts/assemble';
-import { CHAT_COLORS, chatColor, fitWidth, tabIcon, tabTitle, textWidth } from '../core/chatLabel';
+import { ALERT_COLORS, CHAT_COLORS, chatColor, fitWidth, NO_COLOR, tabIcon, tabTitle, textWidth } from '../core/chatLabel';
 import { PREDICT_TRIGGER } from '../core/suggestion';
 import { listenLocal, nullLogger, resolveBinary, runJsonl } from '../core/proc';
 import { supportsHistoryLock, Writer } from '../host/historyLock';
@@ -7642,7 +7642,7 @@ test('a local server never takes a port fetch refuses', async () => {
 test('a tab shows its number, a name that fits and the status only when it needs the user (P01S34 D4)', () => {
   assert.deepEqual(['登入驗證', 'OpenCode酒館', '15款TTS評測', 'Login checks', 'Проверка входа', '🍵 茶'].map(textWidth), [4, 6, 5.5, 6, 7, 2.5]);
   assert.deepEqual([fitWidth('剛好十二個字的第一句話喔', 12), fitWidth('這一句話比十二個字還要再長一點', 12)], ['剛好十二個字的第一句話喔', '這一句話比十二個字還要…']);
-  assert.deepEqual([1, 6, 7, 365, undefined].map(chatColor), [CHAT_COLORS[0], CHAT_COLORS[5], CHAT_COLORS[0], CHAT_COLORS[4], '#6B7280']);
+  assert.deepEqual([1, 6, 7, 365, undefined].map(chatColor), [CHAT_COLORS[0], CHAT_COLORS[5], CHAT_COLORS[0], CHAT_COLORS[4], NO_COLOR]);
 
   // An emoji is one character however it is put together.
   assert.deepEqual(['API錯誤處理調整✅', 'API錯誤處理調整🍵', '登入驗證👩‍💻調整', '✔️1️⃣🇹🇼', '©2026'].map(textWidth), [8.5, 8.5, 7, 3, 3]);
@@ -7681,7 +7681,19 @@ test('a tab shows its number, a name that fits and the status only when it needs
     ['#1 登入驗證', '#12 登入驗證', '#365 登入驗證 · S', '#1 登入驗證 · E', '#1 登入驗證 · I', '#1 登入驗證 · W', '登入驗證 · S', '#2 幫我看一下登入過期之後…', '#3 The name the user gave t…', 'AI Team'],
   );
   const states = [undefined, 'running', 'waiting', 'done', 'stopped', 'error', 'interrupted'] as const;
-  assert.equal(new Set(states.map((s) => tabIcon(s, 1))).size, states.length);
-  assert.ok(states.every((s) => !tabIcon(s, 1).includes('<animate')), 'a moving icon repaints without a pause');
-  assert.ok(states.every((s) => !tabIcon(s).includes('currentColor')), 'an icon file does not follow the theme');
+  // The `id` names the status for the tests, so it can't count as a difference the user sees.
+  const drawn = (svg: string) => ({ shape: svg.replace(/ id="\w+"|#\w{6}/g, ''), colors: [...new Set(svg.match(/#\w{6}/g))] });
+  for (const theme of ['light', 'dark'] as const) {
+    assert.equal(new Set(states.map((s) => drawn(tabIcon(s, 1)[theme]).shape)).size, states.length, 'the shape alone tells the status');
+    for (const s of states) {
+      // The chat's color, or grey without a number. Only what needs the user looks the same in every chat.
+      const colors = [1, 2, 7, undefined].map((n) => drawn(tabIcon(s, n)[theme]).colors);
+      const alert = s && ALERT_COLORS[s];
+      assert.deepEqual(colors, (alert ? [alert, alert, alert, alert] : [CHAT_COLORS[0], CHAT_COLORS[1], CHAT_COLORS[0], NO_COLOR]).map((c) => [c[theme]]), `${s} ${theme}`);
+      const svg = tabIcon(s, 1)[theme];
+      assert.ok(!svg.includes('<animate'), 'a moving icon repaints without a pause');
+      assert.ok(!svg.includes('currentColor'), 'an icon file does not follow the theme');
+    }
+  }
+  assert.deepEqual(Object.keys(ALERT_COLORS), ['waiting', 'error']);
 });

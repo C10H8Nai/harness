@@ -742,15 +742,28 @@ textarea:focus-visible {
   font-size: 11px;
 }
 
-/* White on the chat's own color, the same in every theme: it has to match the icon of its tab. */
+/* The color of its tab's icon. Text this small needs more contrast than the icon's lines, so it leans to white or black. */
 .chat-number {
+  --chat: var(--chat-dark);
   flex: none;
   margin-right: 6px;
-  padding: 0 5px;
+  padding: 0 4px;
+  border: 1px solid color-mix(in srgb, var(--chat) 60%, transparent);
   border-radius: 4px;
-  color: #fff;
+  color: color-mix(in srgb, var(--chat) 70%, #fff);
   font-size: 11px;
   font-weight: 600;
+}
+
+/* VS Code also calls the light high-contrast theme `vscode-high-contrast`. */
+.vscode-light .chat-number,
+.vscode-high-contrast-light .chat-number {
+  --chat: var(--chat-light);
+  color: color-mix(in srgb, var(--chat) 80%, #000);
+}
+
+.vscode-high-contrast .chat-number {
+  border-color: var(--chat);
 }
 
 .title-button .chat-number {
