@@ -110,7 +110,7 @@ export function startHost(
   };
   activate(context);
   const sidebar = vscode.fakeWebview();
-  vscode.mock.viewProviders.get('harness.chat').resolveWebviewView({ webview: sidebar, onDidDispose: () => {} });
+  vscode.mock.viewProviders.get('harness.chat').resolveWebviewView(vscode.fakeView(sidebar));
   const states = (w: ReturnType<typeof vscode.fakeWebview>) => w.posted.filter((m) => m.type === 'state').map((m) => m.state as ViewState);
   const local = SharedHistory.local(vscode.mock.workspaceDir, context.globalStorageUri.fsPath, () => {});
   const onDisk = (id: string): Conversation | undefined => {

@@ -18,7 +18,7 @@ export function activate(context: vscode.ExtensionContext): void {
       'harness.chat',
       {
         resolveWebviewView(view) {
-          const detach = c.attach(view.webview);
+          const detach = c.attach(view);
           view.onDidDispose(() => detach.dispose());
         },
       },
