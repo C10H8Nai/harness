@@ -18,6 +18,7 @@ import { MessageActions, MessageView, RoundHeader } from './components/MessageVi
 import type { ReviewChoice } from './components/ReviewPicker';
 import { StopChoice, type StopChoosing } from './components/StopChoice';
 import { TrustNotice } from './components/TrustNotice';
+import { ChatLinks, useChatLinks } from './chatLinks';
 import { enterChat } from './previews';
 import { pageSuggestion } from './suggestion';
 import { messageRows, type Piece } from './util';
@@ -44,6 +45,7 @@ export function App() {
   useEffect(() => setLocalPrefs(undefined), [hostPrefs]);
   const [atBottom, setAtBottom] = useState(true);
   const [commands, setCommands] = useState<CommandLists>({});
+  const chatLinks = useChatLinks(state);
   const composer = useRef<ComposerHandle>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -230,17 +232,19 @@ export function App() {
   const byId = new Map(messages.map((m) => [m.id, m]));
   const day = new Date().toDateString();
   const view = (m: ChatMessage, piece?: Piece) => (
-    <MessageView
-      message={m}
-      blocked={blocked && !!m.questions?.length}
-      incoming={linkedCards(m, byId)}
-      handOver={handOver(m)}
-      piece={piece}
-      locale={state.locale}
-      looks={state.looks}
-      extraMembers={state.extraMembers}
-      day={day}
-    />
+    <ChatLinks.Provider value={chatLinks}>
+      <MessageView
+        message={m}
+        blocked={blocked && !!m.questions?.length}
+        incoming={linkedCards(m, byId)}
+        handOver={handOver(m)}
+        piece={piece}
+        locale={state.locale}
+        looks={state.looks}
+        extraMembers={state.extraMembers}
+        day={day}
+      />
+    </ChatLinks.Provider>
   );
 
   return (
@@ -307,6 +311,7 @@ export function App() {
           commands={commands}
           sessions={state.conversation.sessions}
           chat={state.conversation.id}
+          project={state.historyProject}
           onStop={() => {
             if (choosing && !only) setChoosing(null);
             else askStop(messages);

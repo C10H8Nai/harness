@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { helper, unverified } from './record';
+import { mkdir, realpath, readFile, readdir, rename, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { t } from '../../i18n';
@@ -24,6 +25,7 @@ export interface OpenCodeMember {
   cliAgents?: Partial<Record<Autonomy, string>>;
   /** Files and folders in its home that it can't open while other members are in the chat. */
   privateFiles?: string[];
+  recordAnswers?: boolean;
   /** Seconds without any event before a run is stopped. */
   idleSeconds?: number;
   /** Seconds a run may take at most. */
@@ -54,6 +56,7 @@ export class OpenCodeAdapter implements AgentAdapter {
 
   // The setting can change between two runs, so both are read each time.
   userQuestions() { return this.member().textQuestions === true ? 'text' as const : 'interactive' as const; }
+  get recordAnswers(): string | undefined { return this.member().recordAnswers === true ? '2.6.7' : undefined; }
   get memberQuestions(): boolean { return this.userQuestions() === 'interactive'; }
 
   constructor(
@@ -88,6 +91,7 @@ export class OpenCodeAdapter implements AgentAdapter {
 
   async run(req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
     const m = this.member();
+    if (req.record) return this.record(m, req, onEvent, signal);
     const autonomy: Autonomy = req.ephemeral ? 'readonly' : req.autonomy;
     const idleSeconds = seconds(m.idleSeconds, OPENCODE_IDLE_SECONDS);
     const maxSeconds = seconds(m.maxSeconds, OPENCODE_MAX_SECONDS);
@@ -329,6 +333,39 @@ export class OpenCodeAdapter implements AgentAdapter {
     }
   }
 
+  private async record(m: OpenCodeMember, req: RunRequest, emit: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
+    const path = await this.binary();
+    const home = this.home();
+    if (!path || !home || m.recordAnswers !== true) return unverified();
+    const cwd = req.cwd;
+    const env = this.env('readonly', home);
+    const list = tryParseJson(await helper(path, ['debug', 'agents', '--standalone'], cwd, env, signal) ?? '');
+    if (!Array.isArray(list) || !list.length || list.some(a => typeof a?.id !== 'string' || !a.id.trim())) return unverified();
+    const agents = list.map(a => a.id);
+    const agent = m.cliAgents?.readonly?.trim();
+    if (agent && !agents.includes(agent)) return unverified();
+    const hidden = Array.isArray(m.privateFiles) ? m.privateFiles.filter(f => typeof f === 'string' && f.trim()) : [];
+    if (hidden.length) {
+      // A search inside the project needs no external-directory permission. Fail closed for overlapping roots.
+      const project = await realpath(cwd);
+      const config = await realpath(home);
+      const outside = (p: string) => isAbsolute(p) || /^\.\.(?:[\\/]|$)/.test(p);
+      if (!outside(relative(project, config)) || !outside(relative(config, project)) ||
+          hidden.some(f => outside(relative(home, resolve(home, f.trim()))))) return unverified();
+    }
+    env.OPENCODE_CONFIG_CONTENT = opencodeConfig('readonly', cwd, home, agents, [], hidden, undefined, !!hidden.length);
+    const args = ['run', '--format', 'json', '--standalone', '--archived'];
+    if (agent) args.push('--agent', agent);
+    if (req.model) args.push('--model', req.model);
+    const state = new OpenCodeStream(cwd, emit, nullLogger);
+    const res = await runJsonl(path, args, { cwd, env, signal, stdin: req.prompt }, line => state.handle(tryParseJson(line)));
+    const id = state.sessionId;
+    const cleaned = id && /^ses_[a-zA-Z0-9_-]+$/.test(id) &&
+      await helper(path, ['session', 'delete', id, '--standalone'], cwd, env) !== undefined;
+    return { ok: !!cleaned && res.code === 0 && !state.failure, text: state.text, usage: state.usage,
+      stopped: res.aborted, recordExit: res.code, error: state.failure || res.stderr };
+  }
+
   private async binary(): Promise<string | undefined> {
     const set = this.member().path?.trim();
     const found = await resolveBinary(set || 'opencode');
@@ -474,8 +511,9 @@ export function opencodePermissions(autonomy: Autonomy, cwd: string, home: strin
 }
 
 /** The `OPENCODE_CONFIG_CONTENT` of a run: the rules at the top and in every agent, so no agent's own allowances win. */
-export function opencodeConfig(autonomy: Autonomy, cwd: string, home: string, agents: string[], tools: string[] = [], hidden: string[] = [], rules?: string): string {
-  const permissions = [...opencodePermissions(autonomy, cwd, home), ...hidden.flatMap((f) => hide(resolve(home, f.trim()), cwd))];
+export function opencodeConfig(autonomy: Autonomy, cwd: string, home: string, agents: string[], tools: string[] = [], hidden: string[] = [], rules?: string, closeHome = false): string {
+  const base = opencodePermissions(autonomy, cwd, home).filter(r => !closeHome || r.action !== 'external_directory');
+  const permissions = [...base, ...hidden.flatMap((f) => hide(resolve(home, f.trim()), cwd))];
   for (const action of tools) permissions.push({ action, resource: '*', effect: 'allow' });
   // Added to the instructions in the member's own config.
   return JSON.stringify({ permissions, ...(rules && { instructions: [rules] }), agents: Object.fromEntries(agents.map((a) => [a, { permissions }])) });

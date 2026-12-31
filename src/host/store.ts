@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { rename } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import * as vscode from 'vscode';
+import { chatAliases, chatName } from '../core/chatLabel';
+import { chatRecord, chatSpeakers, type ChatPeer, type ChatRead } from '../core/chatRecord';
+import type { ChatNames } from '../protocol';
+import { OpenChats } from './openChats';
 import { chatToSave } from '../core/suggestion';
 import { keptChat, type Conversation } from '../core/types';
 import { ChatNumbers } from './chatNumbers';
@@ -41,6 +45,7 @@ export class ConversationStore {
   readonly shared?: SharedHistory;
   /** The numbers of this project's chats (P01S34 D1): only where windows share a history. */
   readonly numbers?: ChatNumbers;
+  readonly windows?: OpenChats;
   readonly ready: Promise<void>;
   historyChanged?: () => void;
   private readonly localVersions = new Map<string, number>();
@@ -66,7 +71,10 @@ export class ConversationStore {
         this.external?.();
       }, base);
     }
-    if (this.shared) this.numbers = new ChatNumbers(this.shared.dir, () => { this.historyChanged?.(); this.changed?.(); });
+    if (this.shared) {
+      this.numbers = new ChatNumbers(this.shared.dir, () => { this.historyChanged?.(); this.changed?.(); });
+      this.windows = new OpenChats(this.shared.dir);
+    }
     this.ready = this.shared?.init(context.storageUri?.scheme === 'file' ? this.dir.fsPath : undefined) ?? Promise.resolve();
   }
 
@@ -74,6 +82,81 @@ export class ConversationStore {
     await this.ready;
     // An old chat opened in another window gets its number without its own file changing.
     await Promise.all([this.shared?.refresh(), this.numbers?.refresh()]);
+  }
+
+  /** Only the desktop menu includes private chats. The model's roster below is built separately. */
+  async chatMenu(currentId: string) {
+    const { shared, numbers, windows } = this;
+    if (!shared || !numbers || !windows || !this.matches(this.project)) return [];
+    await this.ready;
+    const [open] = await Promise.all([windows.read(), numbers.refresh()]);
+    return shared.entries().flatMap(entry => {
+      const { id, blocked } = entry;
+      const number = numbers.get(id);
+      if (!number || id === currentId || blocked === 'conflict' || blocked === 'broken') return [];
+      const running = shared.owns(id) || blocked === 'busy';
+      return [{ number, name: chatName(entry), speakers: shared.speakers(id), running, open: running || !!open?.has(id) }];
+    }).sort((a, b) => Number(b.open) - Number(a.open));
+  }
+
+  /** Resolve links against the complete cache, never the currently loaded page of history. */
+  chatNames(currentId: string, numbers: number[]): ChatNames {
+    const names: ChatNames = {};
+    if (!this.matches(this.project)) return names;
+    for (const n of new Set(numbers)) {
+      const id = this.numbers?.id(n);
+      const entry = id && id !== currentId ? this.shared?.entry(id) : undefined;
+      if (entry && !entry.blocked) names[n] = chatAliases(entry);
+    }
+    return names;
+  }
+
+  async otherChats(currentId: string): Promise<ChatPeer[] | undefined> {
+    const { shared, numbers, windows } = this;
+    if (!shared || !numbers || !windows || !this.matches(this.project)) return;
+    await this.ready;
+    const [open] = await Promise.all([windows.read(), numbers.refresh()]);
+    if (!open) return;
+    const peers: ChatPeer[] = [];
+    for (const id of open) {
+      const number = numbers.get(id);
+      if (!number || id === currentId) continue;
+      const speakers = shared.speakers(id);
+      const entry = shared.entry(id);
+      if (speakers.length >= 2 && entry && !entry.blocked) {
+        // A newer reply by an existing participant must not cause a new roster notice.
+        peers.push({ number, name: chatName(entry), speakers: [...speakers].sort() });
+      }
+    }
+    return peers.sort((a, b) => a.number - b.number);
+  }
+
+  /** Authorize and extract from the very same saved copy. Never ask for a writer or use a live tab. */
+  async readChat(currentId: string, number: number): Promise<ChatRead> {
+    const unavailable = { status: 'unreachable' } as const;
+    const { shared, numbers, windows } = this;
+    if (!shared || !numbers || !windows || !this.matches(this.project)) return unavailable;
+    try {
+      await this.ready;
+      if (!numbers.id(number)) await numbers.refresh();
+      const id = numbers.id(number);
+      if (!id) return unavailable;
+      if (id === currentId) return { status: 'self' };
+      const chat = await shared.load(id);
+      if (!chat) return unavailable;
+      const speakers = chatSpeakers(chat);
+      if (speakers.length < 2) return unavailable;
+      const [open, writing] = await Promise.all([windows.read(), shared.writing(id)]);
+      const busy = writing ? chat.messages.flatMap(m =>
+        m.role === 'agent' && m.status === 'streaming' && m.agent ? [m.agent] : []) : [];
+      return {
+        status: 'ok', number, name: chatName(chat), speakers, record: chatRecord(chat), busy,
+        state: open?.has(id) ? undefined : writing ? 'old' : 'closed',
+      };
+    } catch {
+      // JSON errors can contain excerpts of the file itself. Never pass them to the caller or logger.
+      return { status: 'unreadable' };
+    }
   }
 
   /** The user opened a saved chat: one from before there were numbers takes its number now (P01S34 D1). */
@@ -151,7 +234,10 @@ export class ConversationStore {
 
   async drain(): Promise<void> { await this.writes; }
 
-  dispose(): void { this.shared?.dispose(); }
+  async dispose(): Promise<void> {
+    this.shared?.dispose();
+    await this.windows?.dispose();
+  }
 
   saveStatus(id: string): PendingSave['status'] | undefined {
     return this.unsaved.get(id)?.status;

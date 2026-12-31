@@ -253,7 +253,7 @@ function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props)
           const card = incoming?.[i];
           return card && <IncomingQuestion key={ref.id} card={card} from={ref.from} />;
         })}
-        {m.questions?.map((card) => shows(card.id) && <QuestionForm key={card.id} card={card} blocked={blocked} />)}
+        {m.questions?.map((card) => shows(card.id) && <QuestionForm key={card.id} card={card} blocked={blocked} from={agent} />)}
         {tail && isPlan && live && !asking && writes('```team-') && (
           <div className="thinking">
             {writes('```team-plan') ? s.assigning : s.summing}
@@ -373,7 +373,7 @@ function Parts({ parts, live, start, images, message }: { parts: Part[]; live: b
         const paths = images.get(b.part);
         return (
           <Fragment key={i}>
-            <Markdown text={b.text} part={b.part} />
+            <Markdown text={b.text} part={b.part} chats />
             {paths && <ReplyImages paths={paths} onPlay={(path) => pinMedia(message, path, b.part)} />}
           </Fragment>
         );

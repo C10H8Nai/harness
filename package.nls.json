@@ -42,6 +42,7 @@
   "config.extraAgents.autoPick": "`true`: the router and unnamed brainstorms may call it without anyone naming it. `false`: it works only when named or picked for a role. Left out: only when named, unless nobody else on this computer takes unnamed messages.",
   "config.extraAgents.cliAgents": "OpenCode only. The agent for each permission: readonly, auto (edits), full. Left out: the default agent.",
   "config.extraAgents.idleSeconds": "Stop a run after this many seconds without any output.",
+  "config.extraAgents.recordAnswers": "OpenCode only. Allow read-only answers from other chats’ records after verifying this member’s configuration. Off by default.",
   "config.extraAgents.privateFiles": "Files and folders in the member's config folder that it can't open or change while other members are in the chat, e.g. persona/USER.md. Text searches still find them: list them in an .ignore file in that folder too.",
   "config.extraAgents.textQuestions": "For local models without a question tool. Use a structured text question and answer in the next turn of the same session. Disables native questions and teammate tools.",
   "config.extraAgents.maxSeconds": "Stop a run after this many seconds in all.",

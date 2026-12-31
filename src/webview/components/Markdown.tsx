@@ -1,7 +1,10 @@
+import { chatColor, chatLinks } from '../../core/chatLabel';
 import { fileLink, isFileRef } from '../../core/paths';
 import { markdown as md } from '../replyImages';
-import { memo, useMemo, type MouseEvent } from 'react';
+import { memo, useContext, useEffect, useMemo, type KeyboardEvent, type MouseEvent } from 'react';
 import { t } from '../../i18n';
+import type { ChatNames } from '../../protocol';
+import { ChatLinks, chatNumbersIn } from '../chatLinks';
 import { post } from '../vscode';
 
 const escape = md.utils.escapeHtml;
@@ -34,20 +37,59 @@ md.renderer.rules.fence = (tokens, idx) => {
   );
 };
 
+/** Inside a link the link says where to go, and what to copy. */
+const inLink = (tokens: { type: string }[], idx: number) =>
+  tokens.slice(0, idx).reduce((open, { type }) => (type === 'link_open' ? true : type === 'link_close' ? false : open), false);
+
+// A chat named by its number and name goes to it (P01S34 D5). Only a member's reply comes with names to match.
+md.renderer.rules.text = (tokens, idx, _options, env: { chats?: { names: ChatNames; current?: number } } | undefined) => {
+  const { content } = tokens[idx];
+  if (!env?.chats || inLink(tokens, idx)) return escape(content);
+  let html = '';
+  let at = 0;
+  for (const { start, end, number } of chatLinks(content, env.chats.names, env.chats.current)) {
+    const tag = `#${number}`;
+    const { light, dark } = chatColor(number);
+    html +=
+      `${escape(content.slice(at, start))}<a class="chat-link" role="link" tabindex="0" data-chat="${number}">` +
+      `<span class="chat-number" style="--chat-light:${light};--chat-dark:${dark}">${tag}</span> ` +
+      `<span class="chat-link-name">${escape(content.slice(start + tag.length + 1, end))}</span></a>`;
+    at = end;
+  }
+  return html + escape(content.slice(at));
+};
+
 md.renderer.rules.code_inline = (tokens, idx) => {
   const content = tokens[idx].content;
-  // Inside a link the link says where to go, and what to copy.
-  const inLink = tokens.slice(0, idx).reduce((open, { type }) => (type === 'link_open' ? true : type === 'link_close' ? false : open), false);
-  if (!inLink && isFileRef(content)) {
+  if (!inLink(tokens, idx) && isFileRef(content)) {
     return `<code class="file-ref" data-path="${escape(content)}" data-vscode-context="${escape(linkContext(content, 'file'))}" title="${escape(t().openFile)}">${escape(content)}</code>`;
   }
   return `<code>${escape(content)}</code>`;
 };
 
-/** Agent output rendered as markdown; file references and links route through the extension host. */
-export const Markdown = memo(function Markdown({ text, part }: { text: string; part?: number }) {
-  const html = useMemo(() => md.render(text), [text]);
-  return <div className="markdown" data-part={part} onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
+/** Agent output rendered as markdown; file references and links route through the extension host. `chats`: other chats it names are links. */
+export const Markdown = memo(function Markdown({ text, part, chats }: { text: string; part?: number; chats?: boolean }) {
+  const links = useContext(ChatLinks);
+  const numbers = useMemo(() => (chats ? chatNumbersIn(text) : []), [text, chats]);
+  useEffect(() => links?.look(numbers), [numbers, links?.look]);
+  // As text, so that only a name this reply uses renders it again.
+  const names = JSON.stringify(Object.fromEntries(numbers.flatMap((n) => (links?.names[n] ? [[n, links.names[n]]] : []))));
+  const current = links?.current;
+  const html = useMemo(() => md.render(text, names === '{}' ? {} : { chats: { names: JSON.parse(names), current } }), [text, names, current]);
+  const open = (e: MouseEvent | KeyboardEvent) => {
+    const chat = (e.target as HTMLElement).closest<HTMLElement>('[data-chat]');
+    if (chat) links?.open(Number(chat.dataset.chat));
+    return !!chat;
+  };
+  return (
+    <div
+      className="markdown"
+      data-part={part}
+      onClick={(e) => open(e) || onClick(e)}
+      onKeyDown={(e) => e.key === 'Enter' && open(e)}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
 });
 
 function onClick(e: MouseEvent<HTMLDivElement>) {

@@ -1,3 +1,4 @@
+import type { ChatNames } from '../protocol';
 import { withoutAddressees } from './mentions';
 import { tabStatus, type Conversation, type TabStatus } from './types';
 
@@ -70,15 +71,63 @@ const FIRST_MESSAGE_WIDTH = 12;
 /** All is well: the icon says so, and the tab keeps its room for the name. */
 const QUIET = new Set<TabStatus>(['running', 'done']);
 
+type Label = { title: string; name?: string; work?: string | { name: string }; blank?: boolean };
+const manual = (name?: string) => name && (name.length > OWN_NAME_CHARS ? `${name.slice(0, OWN_NAME_CHARS)}…` : name);
+const work = (c: Label) => typeof c.work === 'string' ? c.work : c.work?.name;
+const first = (c: Label) => fitWidth(withoutAddressees(c.title), FIRST_MESSAGE_WIDTH);
+
+export function chatName(c: Label, untitled = ''): string {
+  return manual(c.name) || work(c) || (c.blank ? untitled : first(c));
+}
+
+/** Former work and first-message names still occur in earlier replies. Try the longest prefix first. */
+export function chatAliases(c: Label): string[] {
+  return [...new Set([manual(c.name), c.name, work(c), !c.blank && first(c)]
+    .filter((name): name is string => !!name))].sort((a, b) => b.length - a.length);
+}
+
+/** Call on plain text nodes only, never code or existing links. Offsets are half-open. */
+export function chatLinks(text: string, names: ChatNames, currentNumber?: number) {
+  const links: { start: number; end: number; number: number }[] = [];
+  const tag = /#([1-9]\d*) /g;
+  let hit: RegExpExecArray | null;
+  while ((hit = tag.exec(text))) {
+    const number = Number(hit[1]);
+    if (number === currentNumber || !Number.isSafeInteger(number)) continue;
+    const match = names[number]?.find(name => name && text.startsWith(name, tag.lastIndex));
+    if (!match) continue;
+    tag.lastIndex += match.length;
+    links.push({ start: hit.index, end: tag.lastIndex, number });
+  }
+  return links;
+}
+
+// Parallel messages can start in a different order than their questions.
+function waitingOn(conv: Pick<Conversation, 'messages'>): string {
+  let best = Infinity, mark = '';
+  for (const m of conv.messages) {
+    if (m.status !== 'streaming') continue;
+    for (const card of m.questions ?? []) {
+      if (!card.member?.chat || card.status !== 'waiting') continue;
+      const order = m.questionCuts?.find(cut => cut.card === card.id)?.order ?? Infinity;
+      if (!mark || order < best) {
+        best = order;
+        mark = ` ⇄ #${card.member.chat.number}`;
+      }
+    }
+  }
+  return mark;
+}
+
 /** A team tab's title: number, name, and its status in words when it needs the user. `untitled`: a new page. */
 export function tabTitle(
   conv: Pick<Conversation, 'name' | 'work' | 'title' | 'messages'>,
   o: { number?: number; running: boolean; untitled: string; words: Record<TabStatus, string> },
 ): string {
-  const own = conv.name && (conv.name.length > OWN_NAME_CHARS ? `${conv.name.slice(0, OWN_NAME_CHARS)}…` : conv.name);
-  const name = own || conv.work?.name || (conv.messages.length ? fitWidth(withoutAddressees(conv.title), FIRST_MESSAGE_WIDTH) : o.untitled);
+  const name = chatName({ title: conv.title, name: conv.name, work: conv.work, blank: !conv.messages.length }, o.untitled);
   const status = tabStatus(conv, o.running);
-  return `${o.number ? `#${o.number} ` : ''}${name}${status && !QUIET.has(status) ? ` · ${o.words[status]}` : ''}`;
+  const suffix = status && !QUIET.has(status) ? ` · ${o.words[status]}` : status === 'running' ? waitingOn(conv) : '';
+  return `${o.number ? `#${o.number} ` : ''}${name}${suffix}`;
 }
 
 /** Drawn in lines, as the file icons beside them are, on a 20 × 20 grid. */

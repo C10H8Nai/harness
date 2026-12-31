@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { agentName } from '../../core/appearance';
 import { type AgentId, type QuestionCard, type QuestionReply, type Selection } from '../../core/types';
 import { t } from '../../i18n';
+import { cx, recordTime } from '../util';
 import { post } from '../vscode';
+import { ChatNumber } from './ChatNumber';
 
 function jump(id: string) {
   const el = document.getElementById(id);
@@ -18,10 +20,39 @@ function Answer({ card, index }: { card: QuestionCard; index: number }) {
   ].filter(Boolean).join(', ')}</div>;
 }
 
-function label(card: QuestionCard) {
+/** What a card about another chat says of its own (P01S34 D6); undefined leaves it to the words every card has. */
+function chatLabel(card: QuestionCard, from?: AgentId): string | undefined {
+  const { chat, target, proxy } = card.member!;
+  if (!chat) return;
+  const s = t().question.chat;
+  const { number: n, problem } = chat;
+  const who = agentName(target);
+  if (problem) {
+    const { why } = problem;
+    const others = s.either((problem.others ?? []).map(agentName));
+    // `reset` is in Unix seconds, as every quota time is.
+    const reset = problem.reset ? recordTime(problem.reset * 1000) : '';
+    if (why === 'absent') return s.problem.absent(who, n, others);
+    // Nobody was named and all are out: the card then carries the asker, for want of another, and no list of others at all.
+    if (why === 'quota') return target === from && !problem.others ? s.problem.quotaAll(n, reset) : s.problem.quota(who, reset, n, others);
+    if (why === 'unverified' || why === 'missing') return s.problem[why](who);
+    return s.problem[why](n);
+  }
+  if (card.status === 'waiting') return s.reading(who, n);
+  if (card.status !== 'answered' || proxy) return;
+  return [
+    s.read[chat.state ?? 'idle'](who, n),
+    chat.until && s.until(recordTime(chat.until)),
+    chat.from && s.from(recordTime(chat.from, true)),
+  ].filter(Boolean).join(' · ');
+}
+
+function label(card: QuestionCard, from?: AgentId) {
   const s = t().question;
   const peer = card.member;
   if (!peer) return s[card.status];
+  const own = chatLabel(card, from);
+  if (own) return own;
   if (peer.failure) return s.failures[peer.failure];
   const name = agentName(peer.target);
   if (card.status === 'waiting') return s.waitingOn(name);
@@ -40,8 +71,10 @@ export function IncomingQuestion({ card, from }: { card: QuestionCard; from: Age
   </section>;
 }
 
-export function QuestionForm({ card, blocked }: { card: QuestionCard; blocked?: boolean }) {
+/** `from`: whose message the card is in, the member that asks. */
+export function QuestionForm({ card, blocked, from }: { card: QuestionCard; blocked?: boolean; from?: AgentId }) {
   const s = t().question;
+  const chat = card.member?.chat;
   const waiting = card.status === 'waiting';
   const status = useRef<HTMLDivElement>(null);
   const submitting = useRef(false);
@@ -71,7 +104,7 @@ export function QuestionForm({ card, blocked }: { card: QuestionCard; blocked?: 
   };
 
   return (
-    <form id={'question-' + card.id} tabIndex={-1} className="question-card" data-status={card.status} onSubmit={(event) => {
+    <form id={'question-' + card.id} tabIndex={-1} className={cx('question-card', chat && 'other-chat', chat?.problem && 'problem')} data-status={card.status} onSubmit={(event) => {
       event.preventDefault();
       if (!waiting || blocked) return;
       const answers: Record<string, Selection> = Object.create(null);
@@ -86,7 +119,12 @@ export function QuestionForm({ card, blocked }: { card: QuestionCard; blocked?: 
       }
       send({ answers });
     }}>
-      <div className="question-status" ref={status} role="status" tabIndex={-1}>{label(card)}</div>
+      {chat && <div className="question-title">
+        <span>{s.chat.asks(from ? agentName(from) : '')}</span>
+        {/* Without a name there may be no such chat: then no color of its own either. */}
+        {chat.name ? <><ChatNumber number={chat.number} />{chat.name}</> : '#' + chat.number}
+      </div>}
+      <div className="question-status" ref={status} role="status" tabIndex={-1}>{label(card, from)}</div>
       {card.member?.work && <button className="link-button" type="button" onClick={() => jump('incoming-' + card.id)}>
         {s.viewWork(agentName(card.member.target))}
       </button>}
@@ -126,10 +164,11 @@ export function QuestionForm({ card, blocked }: { card: QuestionCard; blocked?: 
               )}
               {invalidHere && <div className="question-error" role="alert">{s.invalid}</div>}
             </>}
-            {card.status === 'answered' && <Answer card={card} index={index} />}
+            {card.status === 'answered' && !chat && <Answer card={card} index={index} />}
           </fieldset>
         );
       })}
+      {card.status === 'answered' && chat && <Answer card={card} index={0} />}
       {waiting && <div className="question-actions">
         <button type="submit" disabled={blocked}>{card.member ? s.answerInstead : s.submit}</button>
         <button type="button" disabled={blocked} onClick={() => send({ cancel: true })}>{s.cancel}</button>

@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import type { ChatPeer } from '../chatRecord';
+import { agentName } from '../appearance';
 import { memberInstructions } from '../agents/memberTools';
 import type { RunRequest, TurnParts } from '../types';
 import type { Teammate } from './en';
@@ -27,6 +29,7 @@ export interface StandingInput {
    * them in its messages, where a turn in the middle would read it too (P01S27 D4).
    */
   ruleInTurn?: boolean;
+  across?: boolean;
 }
 
 /**
@@ -36,6 +39,7 @@ export interface StandingInput {
 export function standingRules(o: StandingInput): string {
   return [
     prompts().standing(o.self, o.team, o.cwd, o.user, !o.ruleInTurn),
+    o.across && prompts().chatsRule,
     o.tools && '[Harness] ' + o.tools,
     o.team.some((m) => m.askable) && '[Harness] When ask_member is offered: ' + memberInstructions,
   ].filter(Boolean).join('\n\n');
@@ -67,6 +71,16 @@ export function rosterNotice(team: Teammate[]): string {
   return team.length ? prompts().rosterChanged(team) : prompts().noTeammates;
 }
 
+/** Store a digest only: neither titles nor names from a previous roster belong in this chat's file. */
+export function chatNotice(peers: ChatPeer[] | undefined, previous?: string): { key?: string; text?: string } {
+  if (!peers) return { key: previous };
+  if (!peers.length) return previous ? { text: prompts().chatsEmpty } : {};
+  const text = [prompts().chatsList, ...peers.map(p => '- #' + p.number + ' ' + p.name.replace(/\s+/g, ' ') +
+    ' (' + p.speakers.map(id => (agentName(id) || id) + '/' + id).join(', ') + ')')].join('\n');
+  const key = createHash('sha256').update(text).digest('hex');
+  return { key, text: key === previous ? undefined : text };
+}
+
 /** What an adapter adds to a turn for its CLI. */
 export interface TurnExtras {
   /** How read-only work is limited, for a CLI whose permissions don't say it themselves. */
@@ -84,7 +98,7 @@ export function turnText(source: TurnParts | string, extras: TurnExtras = {}): s
   const t: TurnParts = typeof source === 'string' ? { task: source } : source;
   const tools = extras.tools?.length ? `[Harness] Tools on offer: ${extras.tools.join(', ')}.` : '';
   const now = [...(t.notes ?? []), extras.readonly, t.naming, t.predict, tools].map((line) => line?.trim()).filter(Boolean).join('\n');
-  return [[t.renamed, t.news].filter(Boolean).join('\n\n'), t.context, now, t.task].filter(Boolean).join('\n\n---\n\n');
+  return [[t.renamed, t.news, t.chats].filter(Boolean).join('\n\n'), t.context, now, t.task].filter(Boolean).join('\n\n---\n\n');
 }
 
 /** A CLI with no place for standing rules hears them ahead of a new session's first message. */

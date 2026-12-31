@@ -54,7 +54,7 @@ function* renderedBlocks(text: string) {
   }
 }
 
-function* body(m: ChatMessage): Generator<[number, string]> {
+export function* visibleBody(m: ChatMessage): Generator<[number, string]> {
   const plan = m.kind === 'plan' || m.kind === 'report';
   for (const [index, part] of m.parts.entries()) {
     if (part.type !== 'text') continue;
@@ -93,7 +93,7 @@ export function searchConversation(chat: Conversation, query: string): SearchHit
   if (!find(chat.name || chat.work?.name)) find(chat.title);
   for (const m of chat.messages) {
     if (m.role !== 'agent' && m.role !== 'system' && m.role !== 'user') continue;
-    for (const [part, text] of body(m)) {
+    for (const [part, text] of visibleBody(m)) {
       // Search the visible phrase first for a readable snippet. Raw Markdown remains searchable too.
       if (m.role !== 'system' && /[`*_\[&\\]/.test(text)) {
         let found = false;

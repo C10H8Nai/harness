@@ -40,6 +40,7 @@ export class ChatNumbers {
   private readonly pending = new Map<string, Promise<number | undefined>>();
   private queue = Promise.resolve();
   private readonly known = new Map<string, number>();
+  private readonly ids = new Map<number, string>();
   private tag?: string;
   private synced = false;
   private damaged = false;
@@ -52,6 +53,8 @@ export class ChatNumbers {
   get broken(): boolean { return this.damaged; }
 
   get(id: string): number | undefined { return this.known.get(id); }
+
+  id(number: number): string | undefined { return this.ids.get(number); }
 
   assign(id: string): Promise<number | undefined> {
     if (!valid(id)) return Promise.resolve(undefined);
@@ -147,7 +150,10 @@ export class ChatNumbers {
     this.synced = !!state?.synced;
     if (state) {
       for (const [id, n] of Object.entries(state.book.numbers)) {
-        if (n < state.confirmed) this.known.set(id, n);
+        if (n < state.confirmed) {
+          this.known.set(id, n);
+          this.ids.set(n, id);
+        }
       }
     }
     if (wasBroken !== this.damaged || size !== this.known.size) this.changed();

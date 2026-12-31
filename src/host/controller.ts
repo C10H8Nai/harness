@@ -46,7 +46,7 @@ import {
 } from '../core/types';
 import { autoPicks, extraMembers, isBuiltIn, memberKey, registerMembers, type MemberProblem } from '../core/roster';
 import { locale, resolveLocale, setLocale, t } from '../i18n';
-import type { ToHost, ToWebview } from '../protocol';
+import type { ChatMenuRow, ToHost, ToWebview } from '../protocol';
 import { ViewChannel } from './viewChannel';
 import { LookStore } from './looks';
 import { BACK, quickInputUi, runAddMember, saveAutoPick, saveCliAgent, savedPaths, saveMember, type WizardUi } from './addMember';
@@ -133,6 +133,7 @@ export class Controller implements vscode.Disposable {
   private target: ChatSession;
   private panelsByFocus: ChatSession[] = [];
   private sidebarTouched = false;
+  private sidebarOpened = false;
   private moving?: Promise<void>;
   /** Chats of the team tabs the CEO closed, the last one last (P01S01C03). */
   private readonly closedTabs: string[] = [];
@@ -203,6 +204,7 @@ export class Controller implements vscode.Disposable {
       log: logger,
       cwd: () => this.cwd(),
       available: () => this.available(),
+      version: agent => this.statuses[agent]?.version,
       limits: () => this.limits,
       onLimits: (agent, limits) => this.updateLimits(agent, limits),
       onExhausted: (agent, exhausted) => this.setExhausted(agent, exhausted),
@@ -485,7 +487,13 @@ export class Controller implements vscode.Disposable {
   /** 側邊欄的 webview 會留在原位，對應的 session 則可能移進編輯器。 */
   attach(view: vscode.WebviewView): vscode.Disposable {
     const { webview } = view;
-    const watch = () => this.sight(webview, view.visible, this.sidebar);
+    const watch = () => {
+      if (view.visible && !this.sidebarOpened) {
+        this.sidebarOpened = true;
+        this.scheduleEmit(this.sidebar);
+      }
+      this.sight(webview, view.visible, this.sidebar);
+    };
     const detach = this.connect(webview, () => this.sidebar);
     watch();
     const seen = view.onDidChangeVisibility(watch);
@@ -517,7 +525,7 @@ export class Controller implements vscode.Disposable {
         }
         return;
       }
-      if (m.type !== 'ready' && session === this.sidebar) this.sidebarTouched = true;
+      if (m.type !== 'ready' && m.type !== 'lookupChats' && session === this.sidebar) this.sidebarTouched = true;
       const action = m.type === 'attach' ? this.attachFiles(webview, m)
         : m.type === 'preview' ? this.previews(session, webview, m)
         : m.type === 'lookMedia' ? this.lookMedia(session, webview, m)
@@ -586,6 +594,7 @@ export class Controller implements vscode.Disposable {
   private bindPanel(session: ChatSession, panel: vscode.WebviewPanel): void {
     session.kind = 'panel';
     session.panel = panel;
+    this.scheduleEmit(session);
     // Not `active`: a tab beside the one in use, or in another window, is in view too.
     const watch = () => this.sight(panel.webview, panel.visible, session);
     watch();
@@ -1027,8 +1036,39 @@ export class Controller implements vscode.Disposable {
     this.scheduleEmit();
   }
 
+  private openHere(session: ChatSession): boolean {
+    return !!session.panel || (session === this.sidebar && this.sidebarOpened) || session.orch.running;
+  }
+
   private async handle(session: ChatSession, m: ToHost, phone = false): Promise<void> {
     const view = session.webview;
+    if (m.type === 'listChats' || m.type === 'lookupChats' || m.type === 'revealChat') {
+      if (phone || !view) return;
+      const { project, chat } = m;
+      const current = () => !this.closing && session.webview === view && session.orch.conversation.id === chat && this.store.matches(project);
+      if (!current()) return;
+      const words = t().host.chats;
+      if (m.type === 'listChats') {
+        const menu = await this.store.chatMenu(chat);
+        if (!current()) return;
+        const rows: ChatMenuRow[] = menu.map(({ number, name, speakers, running, open }) => ({
+          number, name, state: running ? 'running' : open ? 'open' : 'closed',
+          ...(speakers.length < 2 && { disabled: speakers.length ? words.only(agentName(speakers[0]) || speakers[0]) : words.none }),
+        }));
+        void view.postMessage({ type: 'chatMenu', project, chat, request: m.request, rows } satisfies ToWebview);
+      } else if (m.type === 'lookupChats') {
+        const names = this.store.chatNames(chat, m.numbers);
+        void view.postMessage({ type: 'chatNames', project, chat, request: m.request, names } satisfies ToWebview);
+      } else {
+        const id = this.store.numbers?.id(m.number);
+        if (!id || id === chat) return;
+        const owner = this.owner(id);
+        if (owner && this.openHere(owner)) return this.reveal(owner, session.panel?.viewColumn);
+        const elsewhere = (await this.store.windows?.read())?.has(id) || this.store.shared?.reason(id) === 'busy';
+        if (current()) void vscode.window.showInformationMessage(elsewhere ? words.elsewhere(m.number) : words.closed(m.number));
+      }
+      return;
+    }
     if (m.type === 'searchHistory') return !phone && view ? this.search.start(view, m) : undefined;
     if (m.type === 'historyLocated') return phone ? undefined : this.search.located(session, m.token);
     if (m.type === 'openHistoryHit') {
@@ -1326,6 +1366,15 @@ export class Controller implements vscode.Disposable {
     if (this.emitTimer) return;
     this.emitTimer = setTimeout(() => {
       this.emitTimer = undefined;
+      // Visibility throttles frames, not the roster. Publish one set for the whole window.
+      if (this.store.windows) {
+        const ids: string[] = [];
+        for (const s of this.sessions) {
+          const id = s.orch.conversation.id;
+          if (this.openHere(s) && this.store.numbers?.get(id)) ids.push(id);
+        }
+        void this.store.windows.update(ids);
+      }
       for (const s of this.dirty) {
         this.emit(s);
         this.releaseIdle(s);
@@ -1688,7 +1737,7 @@ export class Controller implements vscode.Disposable {
       await this.store.setLast(keptChat(last.orch.conversation) ? last.orch.conversation.id : undefined);
       this.search.dispose();
       this.files.dispose();
-      this.store.dispose();
+      await this.store.dispose();
       await media;
     })());
   }

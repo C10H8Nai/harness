@@ -36,6 +36,16 @@ export function messageTime(ts: number, now = Date.now()): { short: string; full
   return { short, full: d.toLocaleString(dateLocale) };
 }
 
+/** A time on a card about another chat (P01S34 D7): `14:32` today, `12-28 18:05` before that, or the day alone. */
+export function recordTime(ts: number, dayOnly = false): string {
+  const two = (n: number) => String(n).padStart(2, '0');
+  const d = new Date(ts);
+  const time = `${two(d.getHours())}:${two(d.getMinutes())}`;
+  if (d.toDateString() === new Date().toDateString()) return time;
+  const day = `${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+  return dayOnly ? day : `${day} ${time}`;
+}
+
 /** A window whose reset time has passed is effectively empty again. */
 export function liveWindow(w?: LimitWindow | null): LimitWindow | undefined {
   if (!w) return undefined;

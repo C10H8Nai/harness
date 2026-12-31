@@ -1,3 +1,4 @@
+import { claudeRecord } from './record';
 import { homedir } from 'node:os';
 import { relative, isAbsolute } from 'node:path';
 import { t } from '../../i18n';
@@ -19,6 +20,7 @@ const READONLY_TOOLS = ['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch', ...READ
 
 /** Drives the official `claude` binary in print mode with stream-json output. */
 export class ClaudeAdapter implements AgentAdapter {
+  readonly recordAnswers = '2.1.354';
   readonly id = 'claude' as const;
   private unsupportedQuestions?: string;
   /** The effort levels each model takes, as the CLI reports them with the model list. Empty until that has been read. */
@@ -54,6 +56,7 @@ export class ClaudeAdapter implements AgentAdapter {
     if (req.model) args.push('--model', req.model);
     // An older model pinned from the menu may not take the tier's effort: Opus 4.6 has no xhigh, Haiku 4.5 none at all.
     const effort = req.effort && fitEffort(req.effort, req.model ? this.efforts[req.model] : undefined);
+    if (req.record) return claudeRecord(path, req, onEvent, signal, userLine, parseClaudeLimits, effort);
     if (effort) args.push('--effort', effort);
     if (req.sessionId) args.push('--resume', req.sessionId);
     // A session keeps the text it started with, and takes this one when it is compacted: also midway through a run.
