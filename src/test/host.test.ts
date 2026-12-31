@@ -16,6 +16,7 @@ import { activate } from '../extension';
 import { newConversation } from '../core/orchestrator';
 import { ConversationStore } from '../host/store';
 import { ChatNumbers } from '../host/chatNumbers';
+import { OpenChats } from '../host/openChats';
 import { BRIDGE_BRANDS } from '../host/cliBridges';
 import { silentCli } from './session-host';
 import * as vscode from './vscode-mock';
@@ -3111,4 +3112,375 @@ test('history search: replace only affected saved results, invalidate stale clic
   });
   assert.equal(opened, 'new unsaved reply');
   assert.deepEqual(b.page({ pinned: 1, recent: 1, archived: 1 }).historyUnsaved, [stable.id]);
+});
+
+numberTest('C02 window leases survive idle, discard a crashed process and tolerate a corrupt file', { timeout: 90_000 }, async t => {
+  const { spawn } = await import('node:child_process');
+  const { statSync } = await import('node:fs');
+  const worker = process.env.HARNESS_WINDOW_WORKER;
+  if (worker && process.send) {
+    const other = new OpenChats(worker);
+    await other.update(['both', 'peer', 'four']);
+    process.send('ready');
+    await once(process, 'message');
+    return;
+  }
+  const { dir } = numberFixture(t);
+  const folder = join(dir, 'collab', 'v1', 'windows');
+  const local = new OpenChats(dir);
+  await local.update(['both', 'two', 'three']);
+  const child = spawn(process.execPath, ['--test-name-pattern=^C02 window leases', __filename], {
+    env: { ...process.env, NODE_TEST_CONTEXT: undefined, HARNESS_WINDOW_WORKER: dir },
+    windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+  });
+  const exit = once(child, 'exit');
+  t.after(async () => {
+    if (child.exitCode === null && !child.signalCode) child.kill();
+    await exit;
+    await local.dispose();
+  });
+  assert.equal((await Promise.race([once(child, 'message'), exit.then(() => [])]))[0], 'ready');
+  const stamp = () => readdirSync(folder).sort().map(f => {
+    const s = statSync(join(folder, f), { bigint: true });
+    return [f, s.ino, s.mtimeNs];
+  });
+  const before = stamp();
+  assert.equal(before.length, 2);
+  assert.deepEqual(await local.read(), new Set(['both', 'peer', 'four', 'two', 'three']));
+  await local.update(['three', 'two', 'both', 'both']);
+  // Keep routine runs fast. The release check uses a full minute of actual idle time.
+  if (process.env.HARNESS_CHECK_IDLE === '1') await new Promise(resolve => setTimeout(resolve, 60_000));
+  assert.deepEqual(stamp(), before);
+  child.kill();
+  await exit;
+  assert.deepEqual(await local.read(), new Set(['both', 'two', 'three']));
+  assert.equal(stamp().length, 1);
+  const broken = new OpenChats(dir);
+  try {
+    await broken.update(['bad']);
+    writeFileSync(join(folder, broken['id'] + '.json'), '{');
+    assert.deepEqual(await local.read(), new Set(['both', 'two', 'three']));
+  } finally { await broken.dispose(); }
+  await local.update([]);
+  assert.deepEqual(stamp(), []);
+  await local.update(['again']);
+  await local.dispose();
+  assert.deepEqual(stamp(), []);
+});
+
+numberTest('C02 saved record: one-to-one, absent and deleted are indistinguishable, including stale cache', async t => {
+  const { dir } = numberFixture(t);
+  const before = { path: vscode.mock.workspaceDir, remote: vscode.env.remoteName };
+  vscode.mock.workspaceDir = dir;
+  vscode.env.remoteName = undefined;
+  const store = new ConversationStore({
+    globalStorageUri: vscode.Uri.file(join(dir, 'profile')), storageUri: vscode.Uri.file(join(dir, 'workspace')),
+    workspaceState: vscode.memento(),
+  } as any, undefined, undefined, join(dir, 'private'));
+  t.after(async () => {
+    await store.dispose();
+    vscode.mock.workspaceDir = before.path;
+    vscode.env.remoteName = before.remote;
+  });
+  await store.ready;
+  const shared = store.shared!;
+  const chat = newConversation();
+  chat.name = 'private-title';
+  const data = join(shared.dir, chat.id + '.json');
+  const first: ChatMessage = { id: 'first', role: 'agent', agent: 'claude', status: 'done', createdAt: 3, parts: [{ type: 'text', text: 'private-token' }] };
+  const other: ChatMessage = { ...first, id: 'other', createdAt: 5, agent: 'codex', status: 'error', parts: [] };
+  chat.messages = [first, other];
+  const save = () => writeFileSync(data, JSON.stringify({ chat }));
+  const number = (await store.numbers!.assign(chat.id))!;
+  const ask = () => store.readChat('source', number);
+  await store.windows!.update([chat.id]);
+  const missing = await store.readChat('source', number + 1000);
+  assert.deepEqual(missing, { status: 'unreachable' });
+  const q = { id: 'q', secret: true, prompt: 'private-question', options: [], multiple: false, allowOther: true };
+  for (const questions of [undefined, [{ id: 'card', status: 'answered' as const, questions: [q] }]]) {
+    other.questions = questions;
+    save();
+    await shared.refresh();
+    assert.deepEqual(await ask(), missing);
+    assert.deepEqual(await store.otherChats('source'), []);
+    assert.equal((await store.chatMenu('source'))[0].speakers.length, 1);
+  }
+  q.secret = false;
+  q.prompt = 'public';
+  save();
+  await shared.refresh();
+  assert.equal((await ask()).status, 'ok');
+  assert.deepEqual(await store.otherChats('source'), [{ number, name: chat.name, speakers: ['claude', 'codex'] }]);
+  assert.deepEqual(await store.otherChats(chat.id), []);
+  assert.deepEqual(await store.readChat(chat.id, number), { status: 'self' });
+  assert.ok(!('speakers' in shared.entries()[0]));
+  // A disk change after the roster was built must not let a cached participant list authorize a read.
+  other.questions = undefined;
+  save();
+  assert.deepEqual(await ask(), missing);
+  other.status = 'done';
+  other.parts = [{ type: 'text', text: 'final' }];
+  save();
+  const original = readFileSync(data);
+  const use = t.mock.method(shared, 'use');
+  const open = await ask();
+  assert.ok(open.status === 'ok' && open.record.text.includes('final') && !open.state);
+  assert.equal(use.mock.callCount(), 0);
+  assert.deepEqual(readFileSync(data), original);
+  assert.equal(existsSync(join(shared.dir, chat.id + '.active')), false);
+  assert.deepEqual(store.list(), []);
+  other.parts[0] = { type: 'text', text: 'not saved' };
+  assert.deepEqual(await ask(), open);
+  await store.windows!.update([]);
+  const closed = await ask();
+  assert.ok(closed.status === 'ok' && closed.state === 'closed');
+  await shared.use((await shared.load(chat.id))!, async current => {
+    current.messages.push({ ...first, id: 'pending', status: 'streaming', parts: [{ type: 'text', text: 'not finished' }] });
+    await shared.prepare(current)!();
+    const old = await ask();
+    assert.ok(old.status === 'ok' && old.state === 'old');
+    await store.windows!.update([chat.id]);
+    const busy = await ask();
+    assert.ok(busy.status === 'ok' && busy.state === undefined && busy.busy[0] === 'claude');
+    assert.doesNotMatch(busy.record.text, /not finished/);
+  });
+  await shared.remove(chat.id);
+  assert.deepEqual(await ask(), missing);
+  const broken = (await store.numbers!.assign('broken'))!;
+  writeFileSync(join(shared.dir, 'broken.json'), '{');
+  assert.deepEqual(await store.readChat('source', broken), { status: 'unreadable' });
+});
+
+numberTest('C02 desktop: hidden tabs register, keep their marks and resolve links beyond the first page', async t => {
+  const { Controller } = await import('../host/controller');
+  const { dir } = numberFixture(t);
+  const before = { path: vscode.mock.workspaceDir, remote: vscode.env.remoteName, settings: vscode.mock.settings };
+  vscode.mock.workspaceDir = dir;
+  vscode.env.remoteName = undefined;
+  vscode.mock.settings = {
+    'harness.agents.claude.path': fakeCli('claude-stream.jsonl'), 'harness.agents.codex.path': fakeCli('codex-stream.jsonl'),
+    'harness.agents.gemini.path': fakeCli('gemini-stream.jsonl'), 'harness.language': 'en',
+  };
+  const ctrl = new Controller({
+    subscriptions: [], extensionUri: vscode.Uri.file(resolve(__dirname, '..')),
+    globalStorageUri: vscode.Uri.file(join(dir, 'profile')), storageUri: vscode.Uri.file(join(dir, 'workspace')),
+    globalState: vscode.memento(), workspaceState: vscode.memento(), secrets: vscode.secretStorage(),
+  } as any, vscode.window.createOutputChannel() as any, join(dir, 'private'));
+  const store = ctrl['store'];
+  const shared = store.shared!;
+  const remote = new OpenChats(shared.dir);
+  t.after(async () => {
+    await remote.dispose();
+    await ctrl.shutdown();
+    ctrl.dispose();
+    vscode.mock.workspaceDir = before.path;
+    vscode.mock.settings = before.settings;
+    vscode.env.remoteName = before.remote;
+  });
+  await store.ready;
+  const a = newConversation(), b = newConversation();
+  a.name = 'sidebar';
+  b.name = 'database';
+  b.title = 'first';
+  b.updatedAt = 1;
+  b.messages = ['claude', 'codex'].map((agent, i) => ({
+    id: agent, agent, role: 'agent', status: 'done', parts: [{ type: 'text', text: 'saved' }], createdAt: i,
+  }));
+  for (const chat of [a, b, ...Array.from({ length: 101 }, () => newConversation())]) {
+    writeFileSync(join(shared.dir, chat.id + '.json'), JSON.stringify({ chat }));
+  }
+  await store.refresh();
+  await store.numbers!.assign(a.id);
+  const number = (await store.numbers!.assign(b.id))!;
+  await store.setLast(a.id);
+  await ctrl['loadLast']();
+  await settled();
+  assert.deepEqual(await store.windows!.read(), new Set(), 'a background load is not an open sidebar');
+  const view = vscode.fakeView();
+  ctrl.attach(view as any);
+  const panel = vscode.fakePanel();
+  panel.setVisible(false);
+  await ctrl.restorePanel(panel as any, { conversationId: b.id });
+  await settled();
+  assert.deepEqual(await store.windows!.read(), new Set([a.id, b.id]));
+  const local = ctrl['owner'](b.id)!;
+  const watch = watched(panel.webview);
+  const pending = (n: number, order: number): ChatMessage => ({
+    id: 'work' + n, role: 'agent', agent: 'claude', parts: [], createdAt: 3, status: 'streaming',
+    questions: [{ id: 'ask' + n, questions: [], member: { target: 'codex', chat: { number: n } }, status: 'waiting' }],
+    questionCuts: [{ at: 0, card: 'ask' + n, order, after: 'codex', steers: 0 }],
+  });
+  const late = pending(5, 2), early = pending(4, 1);
+  const conversation = local.orch.conversation;
+  conversation.messages.push(late, early);
+  let running = true;
+  Object.defineProperty(local.orch, 'running', { configurable: true, get: () => running });
+  const check = async (suffix: string) => {
+    ctrl['scheduleEmit'](local);
+    await until(() => panel.title === '#' + number + ' database' + suffix, 'hidden tab ' + suffix);
+  };
+  await check(' ⇄ #4');
+  early.questions!.push({ id: 'user', questions: [], status: 'waiting' });
+  await check(' · ' + i18n().host.tabStatus.waiting);
+  early.questions!.pop();
+  await check(' ⇄ #4');
+  early.questions![0].status = 'answered';
+  await check(' ⇄ #5');
+  running = false;
+  late.status = early.status = 'stopped';
+  await check(' · ' + i18n().host.tabStatus.stopped);
+  assert.equal(watch.frames.length, 0);
+  assert.ok(!store.page({ recent: 1, pinned: 1, archived: 1 }).history.some(e => e.id === b.id));
+  const req = { project: store.project, chat: a.id, request: 'r1' };
+  const web = view.webview;
+  await web.send({ ...req, type: 'lookupChats', numbers: [number, 1] });
+  assert.deepEqual(web.posted.find(m => m.type === 'chatNames')?.names, { [number]: ['database', 'first'] });
+  await web.send({ ...req, type: 'listChats' });
+  assert.deepEqual(web.posted.find(m => m.type === 'chatMenu')?.rows, [{ number, name: 'database', state: 'open' }]);
+  const click = () => web.send({ ...req, type: 'revealChat', number });
+  await click();
+  assert.equal(panel.reveals, 1);
+  panel.dispose();
+  await settled();
+  assert.deepEqual(await store.windows!.read(), new Set([a.id]));
+  await remote.update([b.id]);
+  await click();
+  assert.equal(vscode.mock.infos.at(-1), i18n().host.chats.elsewhere(number));
+  await remote.update([]);
+  await click();
+  assert.equal(vscode.mock.infos.at(-1), i18n().host.chats.closed(number));
+  assert.equal(ctrl['sidebar'].orch.conversation.id, a.id);
+});
+
+numberTest('C02 host: real store, private vs missing, phone vs desktop and bytes reaching a separate reader', async t => {
+  const { Controller } = await import('../host/controller');
+  const { dir } = numberFixture(t);
+  const before = { path: vscode.mock.workspaceDir, remote: vscode.env.remoteName, settings: vscode.mock.settings };
+  vscode.mock.workspaceDir = dir;
+  vscode.env.remoteName = undefined;
+  vscode.mock.settings = { 'harness.routing.classifier': 'heuristic', 'harness.language': 'en' };
+  const logs: string[] = [];
+  const ctrl = new Controller({
+    subscriptions: [], extensionUri: vscode.Uri.file(resolve(__dirname, '..')),
+    globalStorageUri: vscode.Uri.file(join(dir, 'profile')), storageUri: vscode.Uri.file(join(dir, 'workspace')),
+    globalState: vscode.memento(), workspaceState: vscode.memento(), secrets: vscode.secretStorage(),
+  } as any, { ...vscode.window.createOutputChannel(), info: (s: string) => logs.push(s), error: (s: string) => logs.push(s) } as any,
+  join(dir, 'private'));
+  t.after(async () => {
+    await ctrl.shutdown();
+    ctrl.dispose();
+    vscode.mock.workspaceDir = before.path;
+    vscode.mock.settings = before.settings;
+    vscode.env.remoteName = before.remote;
+  });
+  const store = ctrl['store'], sidebar = ctrl['sidebar'];
+  await store.ready;
+  const root = store.shared!.dir;
+  const source = sidebar.orch.conversation;
+  const target = newConversation();
+  target.name = 'PRIVATE_TITLE';
+  const file = join(root, target.id + '.json');
+  const first: ChatMessage = { id: 'A', role: 'agent', agent: 'claude', createdAt: 10, status: 'done',
+    parts: [{ type: 'text', text: 'PRIVATE_TOKEN' }] };
+  target.messages = [first];
+  const save = async () => {
+    writeFileSync(file, JSON.stringify({ chat: target }));
+    await store.refresh();
+  };
+  await save();
+  await store.numbers!.assign(source.id);
+  const number = (await store.numbers!.assign(target.id))!;
+  const read = t.mock.method(store, 'readChat');
+  const list = t.mock.method(store, 'otherChats');
+  const prompts: import('../core/types').RunRequest[] = [];
+  const results: any[] = [];
+  let readers = 0;
+  let requested = number;
+  for (const id of ['claude', 'codex']) {
+    ctrl['statuses'][id] = { id, installed: true, version: '3.0.0' };
+    const adapter = ctrl['adapters'][id];
+    adapter.readLimits = async () => undefined;
+    adapter.run = async req => {
+      prompts.push(req);
+      if (req.record) {
+        readers++;
+        return { ok: true, text: 'verified' };
+      }
+      if (req.memberTool) {
+        let receipt!: (ok: boolean) => void;
+        results.push(await new Promise(resolve => {
+          receipt = req.memberTool!('ask_member', { chat: requested, question: 'What changed?' }, v => { resolve(v); return true; });
+        }));
+        receipt(true);
+      }
+      return { ok: true, text: 'done', sessionId: id };
+    };
+  }
+  const send = async (agent: string, phone = false, autonomy: 'readonly' | 'auto' | 'full' = 'full') => {
+    const m = { type: 'send' as const, text: '@' + agent + ' 問 #2', phone, prefs: { ...sidebar.prefs, autonomy } };
+    if (phone) {
+      const before = prompts.length;
+      await ctrl['telegram']['host'].post(m);
+      await until(() => prompts.length > before && !sidebar.orch.running && !store.shared!.holds(source), 'phone finished');
+    } else {
+      await store.use(source, async () => { await sidebar.run(m); await sidebar.flush(); await store.drain(); });
+    }
+  };
+  for (const mode of ['readonly', 'auto', 'full'] as const) await send('claude', true, mode);
+  assert.deepEqual(prompts.map(p => p.autonomy), ['readonly', 'auto', 'full']);
+  for (const p of prompts) {
+    assert.ok(p.fromPhone && !p.memberTool && !p.turn?.chats);
+    assert.doesNotMatch(JSON.stringify(p), /open chats|across chats|PRIVATE/);
+  }
+  assert.deepEqual([list.mock.callCount(), read.mock.callCount(), readers], [0, 0, 0]);
+  for (const id of ['claude', 'codex']) {
+    requested = number;
+    await send(id);
+    requested = number + 999;
+    await send(id);
+    const normalize = ({ status, reason, others, reset }: any) => ({ status, reason, others, reset });
+    assert.deepEqual(normalize(results.at(-2)), normalize(results.at(-1)));
+    assert.equal(results.at(-2).reason, 'unreachable');
+  }
+  assert.equal(readers, 0);
+  const saved = () => readFileSync(join(root, source.id + '.json'), 'utf8');
+  assert.doesNotMatch(JSON.stringify([saved(), logs, prompts, results]), new RegExp('PRIVATE_|' + target.id));
+  const q = { id: 'a', prompt: 'public question', options: [], multiple: false, allowOther: true };
+  target.messages.push(
+    { ...first, id: 'b', createdAt: 11, agent: 'codex', endedAt: 12,
+      parts: [{ type: 'text', text: 'FINAL_TOKEN\n```team-plan\nHIDDEN_PLAN\n```' }], kind: 'plan',
+      questions: [{ id: 'card', questions: [q, { ...q, id: 'b', secret: true, prompt: 'HIDDEN_Q' }], status: 'answered',
+        answers: { a: { options: [], text: 'public answer' }, b: { options: [], text: 'HIDDEN_A' } } },
+        { id: 'cross', status: 'answered', questions: [{ ...q, prompt: 'HIDDEN_CROSS' }], member: { target: 'claude', chat: { number: 7 } } }] },
+    ...(['streaming', 'stopped'] as const).map(status => ({ ...first, id: status, status, parts: [{ type: 'text' as const, text: 'HIDDEN_' + status }] })));
+  await save();
+  const snapshot = readFileSync(file);
+  requested = number;
+  read.mock.resetCalls();
+  const viewer = ctrl['createSession']('panel');
+  ctrl['focused'](viewer);
+  const phoneChat = () => ctrl['telegram']['host'].state().conversation.id;
+  const viewing = phoneChat();
+  assert.notEqual(viewing, source.id);
+  await send('claude');
+  assert.deepEqual([read.mock.callCount(), readers], [1, 1]);
+  assert.equal(results.at(-1).source.by, 'codex');
+  assert.equal(results.at(-1).source.until, 12);
+  assert.match(prompts.at(-1)!.prompt, /PRIVATE_TOKEN.*FINAL_TOKEN.*public answer/s);
+  assert.doesNotMatch(prompts.at(-1)!.prompt, /HIDDEN_/);
+  assert.doesNotMatch(saved() + logs.join(''), /PRIVATE_TOKEN|FINAL_TOKEN|HIDDEN_/);
+  assert.deepEqual(readFileSync(file), snapshot);
+  assert.equal(ctrl['target'], viewer);
+  assert.equal(phoneChat(), viewing);
+  assert.equal(sidebar.orch.conversation.id, source.id);
+  target.messages.push({ id: 'long', role: 'user', createdAt: 30, status: 'done',
+    parts: [{ type: 'text', text: 'HEAD' + 'x'.repeat(26_000) + 'TAIL' }] });
+  await save();
+  await send('claude');
+  const body = prompts.at(-1)!.prompt.split('--- BEGIN RECORD ---\n')[1].split('\n--- END RECORD ---')[0];
+  assert.equal(body.length, 24_000);
+  assert.match(body, /HEAD.*中間已略去.*TAIL$/);
+  assert.equal(results.at(-1).source.until, 30);
+  const card = source.messages.at(-1)!.questions!.at(-1)!.member!.chat!;
+  assert.deepEqual([card.from, card.until], [30, 30]);
 });

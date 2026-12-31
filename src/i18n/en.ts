@@ -208,6 +208,8 @@ export const en = {
     } as Record<Autonomy, Labeled>,
     mentionAll: 'All',
     mentionAllHint: 'brainstorm with the whole team',
+    chatsLabel: 'Other chats',
+    chatStates: { running: 'running', open: 'open', closed: 'not open' },
     /** Whom the draft goes to, above the input (P01S25C02); `guide` and `aside` as in the send modes. */
     recipient: {
       to: 'To',
@@ -323,6 +325,32 @@ export const en = {
     note: 'Optional note (sent with your selection)', otherPlaceholder: 'Enter another answer…',
     invalid: 'Check your answer to this question.', submit: 'Submit', cancel: 'Cancel question',
     queued: 'Message queued. Answer on the question card.',
+    /** A question to another chat (P01S34 D6): who reads its record, why, what that covers, or why nobody could be asked. */
+    chat: {
+      asks: (who: string) => `${who} asks`,
+      either: (names: string[]) => names.join(', ').replace(/, (?=[^,]*$)/, ' or '),
+      reading: (who: string, n: number) => `${who} is reading the record of #${n}…`,
+      read: {
+        idle: (who: string, n: number) => `Answered by ${who} from the record of #${n}`,
+        busy: (who: string, n: number) => `${who} is busy in #${n}, so ${who} answered from its record`,
+        closed: (who: string, n: number) => `#${n} isn’t open, so ${who} answered from its record`,
+        old: (who: string, n: number) => `The window with #${n} hasn’t been updated yet, so ${who} answered from its record`,
+      },
+      until: (time: string) => `up to ${time}`,
+      from: (time: string) => `nothing before ${time} was read`,
+      problem: {
+        unreachable: (n: number) => `#${n} can’t be asked right now`,
+        unreadable: (n: number) => `The record of #${n} can’t be read`,
+        absent: (who: string, n: number, others: string) => `${who} isn’t in #${n}` + (others && `. Ask ${others} instead`),
+        unverified: (who: string) => `${who} can’t answer about other chats yet`,
+        missing: (who: string) => `${who} can’t be used in this window`,
+        quota: (who: string, reset: string, n: number, others: string) =>
+          `${who} is out of quota` + (reset && `, back at ${reset}`) + (others && `. Ask ${others} about #${n} instead`),
+        quotaAll: (n: number, reset: string) => `Every member of #${n} is out of quota` + (reset && `, the first is back at ${reset}`),
+        none: (n: number) => `No member of #${n} can answer from another chat right now`,
+        timeout: () => 'Reading the record took more than 10 minutes and was stopped',
+      },
+    },
   },
 
   message: {
@@ -443,6 +471,12 @@ export const en = {
   },
 
   host: {
+    chats: {
+      only: (name: string) => `Only ${name} has spoken. At least two members must speak before you can ask.`,
+      none: 'At least two members must speak before you can ask.',
+      elsewhere: (n: number) => `#${n} is open in another window.`,
+      closed: (n: number) => `#${n} is closed. Open it from history.`,
+    },
     shared: { busy: 'In use in another window', conflict: 'Read-only conflict copy', broken: 'Some history could not be read.', numbers: "The chat numbers can't be read, so new chats get none for now. The chats themselves are fine.", removed: 'This conversation was deleted.', occupied: 'This conversation is in use in another window.', retry: 'Retry save' },
     chatNotFound: 'Chat not found.',
     fileNotFound: (file: string) => `File not found: ${file}`,

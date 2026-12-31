@@ -380,6 +380,11 @@
                 "minimum": 1,
                 "description": "%config.extraAgents.idleSeconds%"
               },
+              "recordAnswers": {
+                "type": "boolean",
+                "default": false,
+                "description": "%config.extraAgents.recordAnswers%"
+              },
               "privateFiles": {
                 "type": "array",
                 "items": {

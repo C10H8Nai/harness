@@ -75,7 +75,7 @@ This is a fork of [Harness](https://github.com/DimitriyKuschel/harness) by Dimit
 **Tabs and history**
 
 - Every editor tab is its own chat, with its own members, mode, access, queue and work. Tabs come back after a reload with their chat and draft. Rename a tab, move it to a new window, or reopen a closed one; closing a tab stops the work it started.
-- Tell tabs apart at a glance: a tab reads `#1 Login checks`. The number stays with the chat in every window that shares its history, and a deleted chat's is never given out again. The icon has the number's color and shows what the chat is doing; one that waits for you is always yellow and a failed one red, and those, like a stopped or interrupted one, say so in words too. Members name the work in a line you don't see, and a name you give comes first. The history keeps your first message under the name, and search finds both.
+- Tell tabs apart at a glance: a tab reads `#1 Login checks`. The number stays with the chat in every window that shares its history, and a deleted chat's is never given out again. The icon has the number's color and shows what the chat is doing; one that waits for you is always yellow and a failed one red, and those, like a stopped or interrupted one, say so in words too. While a member is waiting on a question to another chat, the tab adds `⇄ #2` (unless a status word is shown). Members name the work in a line you don't see, and a name you give comes first. The history keeps your first message under the name, and search finds both. Type `#` in the input to pick another chat, and a chat named in a reply (`#2 Login checks`) turns into a link that switches to it in the same window or tells you where it is.
 - On Windows and Linux, windows of the same local project opened with the same VS Code user data share one history. Search it, jump to the matching part, and rename, pin, archive or delete chats from it.
 - If VS Code closes mid-turn, the reply so far is kept and marked interrupted; the next message resumes the same CLI session.
 
@@ -94,6 +94,7 @@ This is a fork of [Harness](https://github.com/DimitriyKuschel/harness) by Dimit
 - Ask Claude to check something every 20 minutes: its own timers wake it in the same reply, which shows the next time, and you can talk to it meanwhile. They end when the window closes or reloads. When Codex or Gemini waits for a timer of its own, the reply shows it the same way.
 - Commands show which runner they use and what they run; Claude's tools show their progress.
 - Members ask you questions on a card you answer in the chat: Claude, Codex, Gemini and OpenCode, and local models in plain text. All but the local models in plain text may also ask each other in the same tab.
+- Members can also ask another numbered chat in the same project (where at least two members have spoken), up to three times per turn, even if that chat is busy or closed, without interrupting it. The answer comes from a read-only pass over that chat's saved transcript, and the card notes how recent the record is (and if older rounds were skipped); you can answer in place or cancel while it waits. Answering requires Claude Code 2.1.354, Codex 0.177.3, Antigravity CLI (`agy`) 1.6.7, or OpenCode 2.6.7 (added OpenCode members also need `recordAnswers: true` in `harness.extraAgents`; added ACP members cannot answer yet). With an older CLI, everything else works as before, except that member cannot answer for other chats and the card says it "can’t answer about other chats yet". When Gemini answers, the transcript it read goes into local `agy` history and Harness removes it from `agy`'s history as soon as that answer finishes; if Gemini starts subagents or the computer stops abruptly, entries may remain.
 - After a reply, the member may suggest your next message: press Tab to take it.
 
 **Files and media**
@@ -169,7 +170,7 @@ In VS Code's Restricted Mode the chat opens, but agents don't run until the fold
 
 - `harness.language`: the language of the interface and of the agents' instructions: `auto` (follows VS Code), `en`, `ru` or `zh-tw`.
 - `harness.agents.*`: turn Claude, Codex and Gemini on or off, set their paths, and connect Claude to Chrome.
-- `harness.extraAgents`: members you add, such as OpenCode; **Harness: Add a member** fills it in for you. `autoPick` says whether a member takes messages that name nobody; the member's menu changes it.
+- `harness.extraAgents`: members you add, such as OpenCode; **Harness: Add a member** fills it in for you. `autoPick` says whether a member takes messages that name nobody; the member's menu changes it. Set `recordAnswers: true` on an OpenCode member to let it answer questions from other chats.
 - `harness.models`: the model and effort for each complexity level of each agent.
 - `harness.strengths`: what each agent is good at; the classifier and the lead see it when assigning tasks.
 - `harness.routing.classifier`: `llm` (more accurate, one cheap call per message) or `heuristic` (no call).

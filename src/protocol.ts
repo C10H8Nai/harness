@@ -3,8 +3,21 @@ import type { MediaLook, MediaProblem, MediaRequest, MediaSource, Volume } from 
 import type { AgentId, Autonomy, QuestionReply, ComposerDraft, NativeCommand, PreferencePick, Prefs, SendMode, TurnStop } from './core/types';
 import type { StateFrame } from './viewSync';
 
+export interface ChatMenuRow {
+  number: number;
+  name: string;
+  state: 'running' | 'open' | 'closed';
+  /** A localized explanation for the user only. Never sent to the model. */
+  disabled?: string;
+}
+type ChatRequest = { project: string; chat: string; request: string };
+export type ChatNames = Partial<Record<number, string[]>>;
+
 /** Webview → extension host. */
 export type ToHost =
+  | ({ type: 'listChats' } & ChatRequest)
+  | ({ type: 'lookupChats'; numbers: number[] } & ChatRequest)
+  | { type: 'revealChat'; project: string; chat: string; number: number }
   | { type: 'syncHistory' }
   | { type: 'searchHistory'; project: string; request: string; query: string }
   | { type: 'openHistoryHit'; project: string; request: string; id: string; hit: import('./core/historySearch').SearchHit }
@@ -91,6 +104,8 @@ export type ToHost =
 
 /** Extension host → webview. */
 export type ToWebview =
+  | ({ type: 'chatMenu'; rows: ChatMenuRow[] } & ChatRequest)
+  | ({ type: 'chatNames'; names: ChatNames } & ChatRequest)
   | { type: 'historyResults'; project: string; request: string; rows: import('./core/historySearch').SearchRow[];
       removed: string[]; done: boolean; partial: boolean }
   | { type: 'historyOpened'; request: string }

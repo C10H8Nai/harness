@@ -1,3 +1,4 @@
+import { codexRecord } from './record';
 import { open, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -19,6 +20,7 @@ export class CodexAdapter implements AgentAdapter {
     this.server = new CodexServer(async () => (await resolveBinary(this.binary())) ?? this.binary(), log);
   }
 
+  readonly recordAnswers = '0.177.3';
   readonly memberQuestions = true;
   readonly standing = { tools: askUserInstructions };
   // The CLI tells the model its working directory (P01S27 §5, checked in its session records).
@@ -37,6 +39,7 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   async run(req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
+    if (req.record) return codexRecord((await resolveBinary(this.binary())) ?? this.binary(), req, onEvent, signal, parseCodexRateLimits);
     const autonomy = req.noTools ? 'readonly' : req.autonomy;
     // A skill is called by its `$name`, which Codex picks up anywhere in the prompt; a "/command" would be plain text to it.
     const message = req.native ? `$${req.native.name}${req.native.args ? ' ' + req.native.args : ''}` : req.turn ?? req.prompt;

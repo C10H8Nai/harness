@@ -211,6 +211,8 @@ export const zhTW: Strings = {
     },
     mentionAll: '全部',
     mentionAllHint: '和整個團隊腦力激盪',
+    chatsLabel: '其他對話',
+    chatStates: { running: '執行中', open: '開著', closed: '未開啟' },
     recipient: {
       to: '送給',
       guide: '引導',
@@ -318,6 +320,30 @@ export const zhTW: Strings = {
     note: '補充說明（選填，將連同選項送出）', otherPlaceholder: '輸入其他答案…',
     invalid: '請確認這一題的答案。', submit: '送出答案', cancel: '取消提問',
     queued: '訊息已排隊，請在提問卡回答。',
+    chat: {
+      asks: (who) => who + ' 問',
+      either: (names) => (names.length < 2 ? names.join() : `${zhPad(names.slice(0, -1).join('、'), 'r')}或${zhPad(names[names.length - 1], 'l')}`),
+      reading: (who, n) => `由${zhPad(who, 'lr')}讀 #${n} 的紀錄中…`,
+      read: {
+        idle: (who, n) => `由${zhPad(who, 'lr')}讀 #${n} 的紀錄回答`,
+        busy: (who, n) => `#${n} 的${zhPad(who, 'lr')}正在忙，由${zhPad(who, 'lr')}讀紀錄代答`,
+        closed: (who, n) => `#${n} 沒開著，由${zhPad(who, 'lr')}讀紀錄代答`,
+        old: (who, n) => `#${n} 的視窗還沒更新，由${zhPad(who, 'lr')}讀紀錄代答`,
+      },
+      until: (time) => `內容到 ${time}`,
+      from: (time) => `只讀了 ${time} 之後的內容`,
+      problem: {
+        unreachable: (n) => `#${n} 現在問不到`,
+        unreadable: (n) => `#${n} 的紀錄讀不到`,
+        absent: (who, n, others) => `${zhPad(who, 'r')}不在 #${n}` + (others && `，可以問${zhPad(others, 'l')}`),
+        unverified: (who) => `${zhPad(who, 'r')}還不能跨對話回答`,
+        missing: (who) => `這個視窗無法使用${zhPad(who, 'l')}`,
+        quota: (who, reset, n, others) => `${zhPad(who, 'r')}的額度用完了` + (reset && `，${reset} 恢復`) + (others && `。#${n} 還可以問${zhPad(others, 'l')}`),
+        quotaAll: (n, reset) => `#${n} 的成員額度都用完了` + (reset && `，最早 ${reset} 恢復`),
+        none: (n) => `#${n} 的成員目前都不能跨對話回答`,
+        timeout: () => '讀紀錄超過 10 分鐘，已停止',
+      },
+    },
   },
 
   message: {
@@ -432,6 +458,12 @@ export const zhTW: Strings = {
   },
 
   host: {
+    chats: {
+      only: (name: string) => `只有 ${name} 說過話，兩位以上才能問`,
+      none: '還沒有人說過話，兩位以上才能問',
+      elsewhere: (n: number) => `#${n} 開在另一個視窗`,
+      closed: (n: number) => `#${n} 沒開著，可以從歷史清單打開`,
+    },
     shared: { busy: '其他視窗使用中', conflict: '衝突副本，僅供檢視', broken: '部分歷史紀錄無法讀取。', numbers: '對話編號檔讀不到，新對話先不編號。對話內容不受影響。', removed: '這段對話已刪除。', occupied: '這段對話正在另一個視窗使用中', retry: '重試存檔' },
     chatNotFound: '找不到這個對話。',
     fileNotFound: (file) => `找不到檔案：${file}`,

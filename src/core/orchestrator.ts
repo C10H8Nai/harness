@@ -7,10 +7,11 @@ import { messageRows } from './messageOrder';
 import { parsePlan, parseStatus } from './plan';
 import { isBuiltIn, manualMembers } from './roster';
 import { prompts } from './prompts';
-import { rosterNotice, rulesVersion, standingRules, teamKey, turnText, type StandingInput } from './prompts/assemble';
+import { chatNotice, rosterNotice, rulesVersion, standingRules, teamKey, turnText, type StandingInput } from './prompts/assemble';
 import type { Teammate } from './prompts/en';
 import { runLocalQuestion } from './localQuestions';
-import { MemberQuestions } from './memberQuestions';
+import type { ChatRead, ChatPeer } from './chatRecord';
+import { MemberQuestions, type Across } from './memberQuestions';
 import type { Logger } from './proc';
 import { truncate } from './proc';
 import { exhaustedUntil, quotaError, spentUntil } from './quota';
@@ -67,6 +68,12 @@ export interface OrchestratorDeps {
   cwd: () => string;
   /** Installed and enabled agents. */
   available: () => AgentId[];
+  version?: (agent: AgentId) => string | undefined;
+  chats?: {
+    list(id: string): Promise<ChatPeer[] | undefined>;
+    read(id: string, number: number): Promise<ChatRead>;
+    number(id: string): number | undefined;
+  };
   /** Agents usable elsewhere that this chat leaves out (its members): told apart from unavailable ones. */
   excluded?: () => AgentId[];
   limits: () => Partial<Record<AgentId, AgentLimits>>;
@@ -391,10 +398,71 @@ export class Orchestrator {
     return {
       self: agentName(agent), user: userName(), team: this.team(agent), cwd: adapter.tellsCwd ? undefined : this.deps.cwd(),
       tools: adapter.standing?.tools, ruleInTurn: !adapter.standing,
+      across: !!this.deps.chats && this.canAskMembers(agent) && !this.deps.fromPhone?.(),
     };
   }
 
+  private readonly across: Across = {
+    read: async number => this.deps.chats?.read(this.conversation.id, number) ?? { status: 'unreachable' },
+    blocked: agent => {
+      const d = this.deps;
+      if (!d.available().includes(agent) && !d.excluded?.().includes(agent)) return { why: 'missing' };
+      const minimum = d.adapters[agent]?.recordAnswers;
+      const actual = d.version?.(agent)?.trim().replace(/^opencode\s+/i, '').match(/^v?(\d+)\.(\d+)\.(\d+)(?:\s|$)/);
+      if (!minimum || !actual) return { why: 'unverified' };
+      const diff = minimum.split('.').map((s, i) => Number(actual[i + 1]) - Number(s)).find(n => n !== 0);
+      if (diff !== undefined && diff < 0) return { why: 'unverified' };
+      const reset = this.exhausted(agent);
+      return reset ? { why: 'quota', reset } : undefined;
+    },
+    answer: async (agent, chat, from, question, signal) => {
+      const d = this.deps;
+      const prefs = d.currentPrefs?.();
+      if (!prefs || signal.aborted) return { failure: 'failed' };
+      const route = d.router.forAgent(agent, question, this.routeContext(prefs, this.conversation.messages.length, 'readonly'));
+      const record = chat.record;
+      const number = d.chats?.number(this.conversation.id);
+      const time = (ms?: number) => ms === undefined ? undefined : new Date(ms).toISOString();
+      const prompt = [
+        prompts().recordRule.replace('#N', '#' + chat.number),
+        JSON.stringify({ from: time(record.from), until: time(record.until), omitted: record.omitted }),
+        '--- BEGIN RECORD ---', record.text, '--- END RECORD ---',
+        '[Harness] ' + (number ? '#' + number + ' ' : '') + agentName(from) + '\n' + question,
+      ].join('\n');
+      const start = Date.now();
+      let answer: string | undefined;
+      let exit: number | null = null;
+      try {
+        const out = await d.adapters[agent].run({
+          prompt, cwd: d.cwd(), model: route.model, effort: route.effort, autonomy: 'readonly',
+          record: true, ephemeral: true, shared: () => true,
+        }, event => {
+          if (signal.aborted) return;
+          if (event.kind === 'tool') answer = '';
+          if (event.kind === 'text') answer = (answer ?? '') + (answer && event.newBlock ? '\n\n' : '') + event.delta;
+          if (event.kind === 'limits') d.onLimits(agent, event.limits);
+        }, signal);
+        exit = out.recordExit ?? null;
+        if (signal.aborted || out.stopped) return { failure: 'stopped' };
+        if (!out.ok) {
+          const hit = quotaError(out.error);
+          if (hit) {
+            d.onExhausted(agent, { until: hit.until, message: 'Quota exhausted' });
+            return { failure: 'quota', problem: { why: 'quota', reset: hit.until } };
+          }
+          if (out.unverified) return { failure: 'unsupported', problem: { why: 'unverified' } };
+          return { failure: 'failed' };
+        }
+        return { answer: answer ?? out.text };
+      } finally {
+        d.log.info(JSON.stringify({ number: chat.number, agent, chars: record.text.length, seconds: (Date.now() - start) / 1000, exit }));
+        d.onRunEnd(agent, start);
+      }
+    },
+  };
+
   readonly members = new MemberQuestions({
+    across: this.across,
     cut: this.cut,
     changed: () => { this.deps.onChange(); this.checkpoint(); },
     unavailable: (agent) => {
@@ -862,6 +930,7 @@ export class Orchestrator {
         msg.status = 'done';
         // A compacted session goes on with the standing rules it was given: no need to tell it them again (P01S27 D3).
         // A CLI that has them only in the conversation may keep no more than a summary: the next turn tells them again.
+        delete session.chats;
         if (adapter.standing) Object.assign(session, { rules: rulesVersion(standing), teammates: teamKey(standing.team) });
         else {
           delete session.rules;
@@ -1814,11 +1883,14 @@ export class Orchestrator {
     const asks = eligible ? adapter.userQuestions?.(route.autonomy) : undefined;
     // A teammate waits for this answer, so it can't turn into a question to the user.
     const local = asks === 'text' && !o.answering;
-    const member = eligible && this.canAskMembers(route.agent) && o.kind !== 'review' ? this.members.open(route.agent, msg, eligible) : undefined;
+    const member = eligible && this.canAskMembers(route.agent) && o.kind !== 'review' ? this.members.open(route.agent, msg, eligible, ac.signal) : undefined;
     try {
+      const peers = member && this.deps.chats ? await this.deps.chats.list(conv.id).catch(() => undefined) : undefined;
       // A CLI that can't go on with a session starts one each time and is shown the chat from the start (P01S32C02 D10).
       let session = o.ephemeral || adapter.forgets?.() ? undefined : o.side ? o.resume : conv.sessions[route.agent];
       for (let attempt = 0; attempt < 2; attempt++) {
+        if (ac.signal.aborted) { msg.status = 'stopped'; break; }
+        const chats = chatNotice(peers, session?.chats);
         const seen = session?.seen ?? -1;
         const ahead = new Set(session?.seenSteers);
         const context = o.ephemeral || o.native ? '' : this.contextFor(route.agent, seen, o, ahead);
@@ -1832,7 +1904,9 @@ export class Orchestrator {
         // Who to reach by which name: only those in this chat, as the standing rules have it.
         const renamed = session && (session.names ?? rosterKey({})) !== names
           ? prompts().namesChanged(rosterLine(tag, [route.agent, ...standing.team.map((m) => m.id)])) : '';
-        const rules = rulesVersion(standing);
+        // A phone turn omits the desktop-only rule but preserves the version already delivered.
+        const rules = this.deps.fromPhone?.() && this.deps.chats && this.canAskMembers(route.agent) &&
+            session?.rules === rulesVersion({ ...standing, across: true }) ? session.rules : rulesVersion(standing);
         const teammates = teamKey(standing.team);
         // A session keeps the standing rules it began with (P01S22 §2): it hears once what changed since. All of them
         // when their version changed, else who the others are now (P01S27 D3). OpenCode reads them anew on every run.
@@ -1846,7 +1920,7 @@ export class Orchestrator {
         const timers = session ? this.restoredTimers(route.agent, session.id) : [];
         const notes = [timers.length && prompts().timersBack(timers.map((x) => x.id)), o.side && prompts().sideNote, togetherNote(o.parallel), o.followup && prompts().followupNote]
           .filter((n): n is string => !!n);
-        const turn: TurnParts = { renamed, news, context, notes, naming: naming && prompts().workName(naming, conv.work?.name ?? ''), predict, task: o.task };
+        const turn: TurnParts = { renamed, news, chats: chats.text, context, notes, naming: naming && prompts().workName(naming, conv.work?.name ?? ''), predict, task: o.task };
         const req: RunRequest = {
           prompt: turnText(turn),
           turn,
@@ -1889,7 +1963,7 @@ export class Orchestrator {
               (!local || (current() && (!owner || owner === event.id)))) {
             owner = event.id;
             const context = session?.id === event.id ? session.context : undefined;
-            conv.sessions[route.agent] = { id: event.id, ...cursor, ...told, ...(context && { context }) };
+            conv.sessions[route.agent] = { id: event.id, ...cursor, ...told, ...(chats.key && { chats: chats.key }), ...(context && { context }) };
           }
           this.apply(msg, event);
         };
@@ -1911,7 +1985,7 @@ export class Orchestrator {
 
         if (outcome.sessionId && (reached || outcome.ok) && !o.ephemeral && !o.side && (!local || (current() && (!owner || outcome.sessionId === owner)))) {
           const context = sessionContext(session, outcome);
-          conv.sessions[route.agent] = { id: outcome.sessionId, ...cursor, ...told, ...(context && { context }) };
+          conv.sessions[route.agent] = { id: outcome.sessionId, ...cursor, ...told, ...(chats.key && { chats: chats.key }), ...(context && { context }) };
         }
         if (outcome.usage) msg.usage = outcome.usage;
         if (outcome.notice) this.notice(outcome.notice, msg.id);

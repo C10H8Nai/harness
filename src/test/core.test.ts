@@ -32,8 +32,9 @@ import { resolveLocale, setLocale, t } from '../i18n';
 import { handoffMentions, parseMentions, withoutAddressees } from '../core/mentions';
 import { Orchestrator, SUBAGENT_STEPS, SUBAGENT_TEXT_CHARS, discussionTier, mentionTaken, mergeBackground, mergeSubagent, newConversation, pruneSubagents, sessionContext } from '../core/orchestrator';
 import { agentName, setLooks } from '../core/appearance';
-import { standingRules, turnText } from '../core/prompts/assemble';
-import { ALERT_COLORS, CHAT_COLORS, chatColor, fitWidth, NO_COLOR, tabIcon, tabTitle, textWidth } from '../core/chatLabel';
+import { chatNotice, standingRules, turnText } from '../core/prompts/assemble';
+import { chatRecord, chatSpeakers } from '../core/chatRecord';
+import { ALERT_COLORS, CHAT_COLORS, chatAliases, chatLinks, chatColor, fitWidth, NO_COLOR, tabIcon, tabTitle, textWidth } from '../core/chatLabel';
 import { PREDICT_TRIGGER } from '../core/suggestion';
 import { listenLocal, nullLogger, resolveBinary, runJsonl } from '../core/proc';
 import { supportsHistoryLock, Writer } from '../host/historyLock';
@@ -5872,7 +5873,11 @@ test('P01S15C03: loss, missed input, failed receipts, reload and stop never repl
 const asksAnyone: Partial<AgentAdapter> = { memberQuestions: true, userQuestions: () => 'interactive' };
 const asksInText: Partial<AgentAdapter> = { memberQuestions: false, userQuestions: () => 'text' };
 
-function memberSession(autonomy: Autonomy = 'readonly', local = false) {
+function memberSession(autonomy: Autonomy = 'readonly', local = false, shared?: {
+  readChat(id: string, number: number): Promise<import('../core/chatRecord').ChatRead>;
+  otherChats(id: string): Promise<import('../core/chatRecord').ChatPeer[] | undefined>;
+  logs: string[];
+}) {
   const calls: { agent: AgentId; req: RunRequest; emit: (ev: AgentEvent) => void; finish(text?: string, error?: string, usage?: { input: number; output: number; cached: number }): void; inputs: string[] }[] = [];
   const limits: Partial<Record<AgentId, AgentLimits>> = {};
   const off = new Set<AgentId>();
@@ -5896,10 +5901,12 @@ function memberSession(autonomy: Autonomy = 'readonly', local = false) {
   const adapters = { claude: { ...adapter('claude'), ...asksAnyone }, codex: { ...adapter('codex'), ...asksAnyone }, gemini: adapter('gemini') };
   if (local) Object.assign(adapters, { maid: { ...adapter('maid'), ...asksAnyone } });
   const session = new ChatSession('panel', { mode: 'auto', profile: 'balanced', autonomy, autopilot: false }, {
-    adapters, router: new Router(() => config, adapters, () => tmpdir()),
-    log: { info() {}, error() {} }, cwd: () => tmpdir(), available: () => (Object.keys(adapters) as AgentId[]).filter((id) => !off.has(id)), limits: () => limits,
+    adapters, router: new Router(() => config, adapters, () => tmpdir()), version: () => '2.1.354',
+    log: { info(s) { shared?.logs.push(s); }, error(s) { shared?.logs.push(s); } }, cwd: () => tmpdir(),
+    available: () => (Object.keys(adapters) as AgentId[]).filter((id) => !off.has(id)), limits: () => limits,
     onLimits() {}, onExhausted() {}, onRunEnd() {}, maxIterations: () => 1, maxHandoffs: () => 2,
-  }, { save: async () => {}, setLast: async () => {} } as any, () => {}, () => {}, () => {});
+  }, { ...(shared && { ...shared, shared: {}, numbers: { get: () => 1 } }),
+    save: async () => {}, setLast: async () => {} } as any, () => {}, () => {}, () => {});
   const send = (text: string, priority = false) => session.run({ type: 'send', text, prefs: session.prefs, priority });
   const ask = (i: number, member = 'codex') => {
     const log: any[] = [];
@@ -7696,4 +7703,513 @@ test('a tab shows its number, a name that fits and the status only when it needs
     }
   }
   assert.deepEqual(Object.keys(ALERT_COLORS), ['waiting', 'error']);
+});
+
+test('C02 record: include only public saved content, and rank speakers by completion', () => {
+  const msg = (agent: string, text: string, at: number, extra: Partial<ChatMessage> = {}): ChatMessage => ({
+    id: String(at), role: agent ? 'agent' : 'user', agent: agent || undefined,
+    parts: [{ type: 'text', text }], status: 'done', createdAt: at, ...extra,
+  });
+  const q = { id: 'yes', prompt: 'public?', options: [{ id: 'x', label: 'selected' }, { id: 'y', label: 'LEAK' }], multiple: false, allowOther: true };
+  const card = { id: 'public', status: 'answered' as const, questions: [q, { ...q, id: 'no', secret: true, prompt: 'LEAK' }],
+    answers: { yes: { options: ['x'], text: 'note' }, no: { options: [], text: 'LEAK' } } };
+  const lead = msg('claude', 'explain\n<!-- work: LEAK -->\n<!-- next: LEAK -->\n```team-plan\nLEAK\n```', 2, { kind: 'plan', endedAt: 6 });
+  lead.parts.push({ type: 'tool', name: 'TodoWrite', status: 'ok', id: 't', detail: 'LEAK' });
+  lead.parts.push(...Array.from({ length: 13 }, (_, i): ToolPart => ({
+    type: 'tool', name: 'Edit', id: String(i), detail: i === 12 ? 'LEAK' : 'file-' + i, status: 'ok',
+  })), { type: 'tool', name: 'Read', id: 'r', detail: 'LEAK', status: 'ok' });
+  const messages = [
+    msg('', 'request\n\n`src/LEAK.txt`\n`C:/LEAK.png`', 1), lead,
+    msg('codex', 'answer', 3, { questions: [card, { ...card, id: 'outside', member: { target: 'reader', chat: { number: 4 } },
+      questions: [{ ...q, prompt: 'LEAK' }] }] }),
+    msg('gemini', 'LEAK', 7, { status: 'streaming' }), msg('failed', 'LEAK', 8, { status: 'error' }),
+    msg('stopped', 'LEAK', 9, { status: 'stopped' }), msg('', 'LEAK', 10, { role: 'system' }),
+    msg('secret', '', 11, { questions: [{ ...card, questions: [card.questions[1]] }] }),
+    msg('reader', '', 12, { questions: [{ ...card, member: { target: 'other', chat: { number: 2 } } }] }),
+    msg('silent', '<!-- work: LEAK -->', 13), msg('asking', '', 14, { questions: [{ ...card, status: 'waiting' }] }),
+  ];
+  const record = chatRecord({ messages });
+  assert.deepEqual(chatSpeakers({ messages }), ['asking', 'claude', 'codex', 'stopped', 'failed']);
+  assert.doesNotMatch(record.text, /LEAK/);
+  assert.match(record.text, /request.*answer.*public\?.*selected note.*explain.*file-11/s);
+  assert.deepEqual([record.until, record.from, record.omitted], [6, undefined, false]);
+});
+
+test('C02 record: spend 24k on newest rounds first, including headers, gaps, cuts and steers', () => {
+  const msg = (at: number, text: string, agent?: string): ChatMessage => ({
+    id: String(at), role: agent ? 'agent' : 'user', agent, parts: [{ type: 'text', text }], createdAt: at, status: 'done',
+  });
+  const read = (...messages: ChatMessage[]) => chatRecord({ messages });
+  const block = '字'.repeat(13_000);
+  const middle = msg(4, 'extra' + block, 'codex');
+  const keep = [msg(3, 'second'), middle, msg(5, 'second end', 'claude'), msg(6, 'third'), msg(7, 'third end' + block, 'codex')];
+  const full = read(...keep);
+  assert.equal(full.from, undefined);
+  assert.match(full.text, /second.*略去部分中間回覆.*second end.*third.*third end/s);
+  const long = read(msg(1, 'first'), msg(2, block, 'claude'), ...keep);
+  assert.deepEqual([long.from, long.until, long.omitted], [3, 7, true]);
+  assert.doesNotMatch(long.text, /first|extra/);
+  assert.ok(long.text.length <= 24_000);
+  const paste = msg(8, 'head' + block.repeat(3) + 'tail');
+  const steer = { ...msg(10, 'new instruction'), steered: ['codex'] };
+  const reply = { ...msg(9, 'start' + block.repeat(3) + 'end', 'codex'), endedAt: 11 };
+  for (const status of ['streaming', 'done'] as const) {
+    const partial = read(msg(1, 'old'), paste, { ...reply, status }, steer);
+    assert.equal(partial.text.length, 24_000);
+    assert.match(partial.text, /head.*中間已略去.*tail.*new instruction/s);
+    assert.equal(partial.from, 8);
+    assert.equal(partial.until, status === 'done' ? 11 : 10);
+    if (status === 'done') assert.match(partial.text, /instruction.*start.*中間已略去.*end$/s);
+    else assert.doesNotMatch(partial.text, /start/);
+  }
+  assert.match(read(msg(1, 'older'), msg(1, 'recent')).text, /older.*recent/s);
+  const exact = 'x'.repeat(24_001 - read(msg(1, 'x')).text.length);
+  assert.equal(read(msg(1, exact)).omitted, false);
+  const oneOver = read(msg(1, exact + 'y'));
+  assert.equal(oneOver.text.length, 24_000);
+  assert.match(oneOver.text, /x…（中間已略去）x+y$/);
+});
+
+test('C02 links: match full aliases by number, skip self and plain issue numbers', () => {
+  const names = { 1: ['own'], 2: chatAliases({ name: 'renamed', work: 'data', title: '@claude first' }), 3: ['data'] };
+  const text = '#1 own, #2 renamed, #2 data, #2 first, #3 data, #3 first, 必修 #2';
+  assert.deepEqual(chatLinks(text, names, 1).map(l => text.slice(l.start, l.end)), ['#2 renamed', '#2 data', '#2 first', '#3 data']);
+});
+
+const peer = { number: 2, name: 'Schema', speakers: ['codex', 'claude'] };
+const exampleChat = { ...peer, status: 'ok' as const, busy: ['codex'],
+  record: { text: 'TRANSCRIPT_TOKEN', until: 100, from: 42, omitted: true } };
+
+test('C02 roster: first, unchanged, renamed, undelivered, compacted, removed, phone and three locales', async () => {
+  let peers: typeof peer[] | undefined = [peer];
+  const s = memberSession('full', false, { logs: [], otherChats: async () => peers, readChat: async () => exampleChat });
+  const { session, calls, adapters } = s;
+  const run = async (phone = false, fail = false) => {
+    const n = calls.length;
+    const work = session.run({ type: 'send', text: '@claude work', phone, prefs: session.prefs }, phone);
+    await eventually(() => calls.length > n, 'prompt');
+    calls[n].finish('ok', fail ? 'not accepted' : undefined);
+    await work;
+    return calls[n].req;
+  };
+  const phone = await run(true);
+  assert.ok(!phone.memberTool && !phone.turn?.chats && !phone.systemPrompt?.includes(prompts().chatsRule));
+  const first = await run();
+  assert.match(first.turn!.chats!, /#2 Schema/);
+  assert.ok(first.turn!.news!.includes(prompts().chatsRule));
+  assert.ok(!(await run()).turn?.chats);
+  assert.ok(!(await run(true)).turn?.news);
+  const again = await run();
+  assert.ok(!again.turn?.news && !again.turn?.chats);
+  peers = [{ ...peer, name: 'Renamed' }];
+  assert.match((await run(false, true)).turn!.chats!, /Renamed/);
+  assert.match((await run()).turn!.chats!, /Renamed/);
+  peers = undefined;
+  assert.ok(!(await run()).turn?.chats);
+  peers = [{ ...peer, name: 'Renamed' }];
+  assert.ok(!(await run()).turn?.chats);
+  adapters.claude.listCommands = async () => [];
+  adapters.claude.compact = async () => ({ ok: true });
+  await session.orch.nativeCommand('@claude /compact', 'claude', 'compact', '', async () =>
+    ({ command: { name: 'compact', description: '', kind: 'compact' } }), session.prefs);
+  assert.equal(s.conv.sessions.claude?.chats, undefined);
+  assert.match((await run()).turn!.chats!, /Renamed/);
+  peers = [];
+  assert.equal((await run()).turn!.chats, prompts().chatsEmpty);
+  assert.ok(!(await run()).turn?.chats);
+  const old = prompts();
+  try {
+    for (const locale of ['en', 'zh-tw', 'ru'] as const) {
+      setLocale(locale);
+      const input = { team: [], self: 'Solo' };
+      const rules = standingRules({ ...input, across: true });
+      assert.ok(rules.includes(prompts().chatsRule));
+      assert.match(rules, /ListAgents/);
+      assert.ok(!standingRules(input).includes(prompts().chatsRule));
+      const list = chatNotice([peer, { ...peer, number: 4, name: 'Schema backup' }]).text!;
+      const clarify = { en: /ask the user.*progress/i, 'zh-tw': /問使用者.*進度/, ru: /спроси.*ходе работы/i }[locale];
+      assert.match(list.split('\n')[0], clarify);
+      assert.doesNotMatch(rules, clarify);
+      assert.match(list, /#2 Schema.*\n- #4 Schema backup/);
+    }
+  } finally {
+    for (const locale of ['en', 'zh-tw', 'ru'] as const) { setLocale(locale); if (old === prompts()) break; }
+  }
+});
+
+test('C02 lookup: select speakers, isolate the asker, ignore progress, cap turns and keep same-page tools', async () => {
+  const logs: string[] = [];
+  const s = memberSession('full', false, {
+    logs, otherChats: async () => [peer],
+    readChat: async (_, n) => n === 1 ? { status: 'self' } : n === 2 ? exampleChat : { status: 'unreachable' },
+  });
+  const { calls, conv, adapters, limits, send } = s;
+  for (const a of Object.values(adapters)) Object.assign(a, { recordAnswers: '2.1.354' });
+  const work = send('@claude ask');
+  await eventually(() => !!calls.length, 'asker');
+  const ask = (extra: object = {}, caller = 0) => {
+    const values: any[] = [];
+    const ack = calls[caller].req.memberTool!('ask_member', { question: 'What?', chat: 2, ...extra }, v => !!values.push(v));
+    const take = async () => { await eventually(() => !!values.length, 'tool result'); ack(true); return values[0]; };
+    return { values, ack, take };
+  };
+  for (const bad of [{ chat: 1 }, { chat: -1 }, { options: ['a'] }, { multiSelect: true }, { clarifies: 'x' }]) {
+    assert.ok((await ask(bad).take()).error);
+  }
+  assert.ok(!conv.messages[1].questions);
+  assert.equal((await ask({ chat: 404 }).take()).reason, 'unreachable');
+  const absent = await ask({ member: 'gemini' }).take();
+  assert.equal(absent.reason, 'absent');
+  assert.deepEqual(absent.others, peer.speakers);
+  const reset = Math.floor(Date.now() / 1000) + 2000;
+  for (const [i, id] of peer.speakers.entries()) limits[id] = { exhausted: { until: reset + i }, updatedAt: 0 } as AgentLimits;
+  assert.equal((await ask().take()).reset, reset);
+  const all = conv.messages[1].questions!.at(-1)!.member!;
+  assert.equal(all.target, 'claude');
+  assert.deepEqual(all.chat!.problem, { why: 'quota', reset });
+  assert.equal((await ask({ member: 'claude' }).take()).reset, reset + 1);
+  const named = conv.messages[1].questions!.at(-1)!.member!;
+  assert.equal(named.target, 'claude');
+  assert.deepEqual(named.chat!.problem, { why: 'quota', reset: reset + 1, others: [] });
+  for (const id of peer.speakers) delete limits[id];
+  Object.assign(adapters.claude, { recordAnswers: '2.1.355' });
+  assert.equal((await ask({ member: 'claude' }).take()).reason, 'unverified');
+  Object.assign(adapters.claude, { recordAnswers: '2.1.354' });
+  assert.equal(calls.length, 1);
+  const first = ask({ options: [], allowOther: false, clarifies: '' });
+  assert.ok((await ask().take()).error);
+  await eventually(() => calls.length === 2, 'separate reader');
+  const { agent, req, emit, finish } = calls[1];
+  assert.equal(agent, 'codex');
+  assert.ok(req.ephemeral && req.record && req.shared?.() && req.autonomy === 'readonly');
+  for (const key of ['sessionId', 'inbox', 'askUser', 'memberTool', 'answering', 'native', 'systemPrompt']) assert.ok(!(key in req));
+  assert.match(req.prompt, /TRANSCRIPT_TOKEN.*#1 .*What\?/s);
+  emit({ kind: 'text', delta: 'progress'.repeat(800) });
+  emit({ kind: 'tool', name: 'Read', id: 'r' });
+  emit({ kind: 'text', delta: '@gemini answer' });
+  finish('wrong fallback');
+  const result = await first.take();
+  assert.deepEqual(result.answer, ['@gemini answer']);
+  assert.equal(result.source.state, 'busy');
+  assert.equal(result.source.until, exampleChat.record.until);
+  assert.ok(result.source.omitted && result.source.note);
+  assert.equal(conv.messages.length, 2);
+  assert.ok(!conv.sessions.codex);
+  const self = ask({ member: 'claude' });
+  await eventually(() => calls.length === 3, 'same agent');
+  assert.equal(calls[2].agent, 'claude');
+  calls[2].emit({ kind: 'text', delta: 'progress' });
+  calls[2].emit({ kind: 'tool', id: 'r', name: 'Read' });
+  calls[2].finish('progress');
+  assert.equal((await self.take()).reason, 'unanswered');
+  const third = ask();
+  await eventually(() => calls.length === 4, 'third');
+  calls[3].finish('a'.repeat(4100));
+  assert.equal((await third.take()).answer[0].length, 4000);
+  assert.match((await ask().take()).error, /Three/);
+  const here = ask({ chat: null, member: 'codex' });
+  await eventually(() => calls.length === 5, 'same chat still wakes');
+  assert.ok(calls[4].req.answering);
+  const id = conv.messages[1].questions!.at(-1)!.id;
+  calls[4].req.memberTool!('reply_member', { question_id: id, answer: 'same' }, () => true)(true);
+  assert.deepEqual(await here.take(), { question_id: id, status: 'answered', by: 'codex', answer: ['same'] });
+  // A reverse question still frees the first RPC and returns its result with the clarification receipt.
+  const original = ask({ chat: null, member: 'codex' });
+  const originalId = conv.messages[1].questions!.at(-1)!.id;
+  const clarify = ask({ chat: null, member: 'claude', clarifies: originalId }, 4);
+  assert.deepEqual(await original.take(), { status: 'pending', question_id: originalId });
+  const reverseId = conv.messages[2].questions!.at(-1)!.id;
+  const receipt: any[] = [];
+  const accepted = calls[0].req.memberTool!('reply_member', { question_id: reverseId, answer: 'scope' }, v => !!receipt.push(v));
+  assert.deepEqual((await clarify.take()).answer, ['scope']);
+  calls[4].req.memberTool!('reply_member', { question_id: originalId, answer: 'next' }, () => true)(true);
+  assert.deepEqual(receipt, [{ accepted: reverseId, result: { question_id: originalId, status: 'answered', by: 'codex', answer: ['next'] } }]);
+  accepted(true);
+  const forward = ask({ chat: null, member: 'codex' });
+  const forwardId = conv.messages[1].questions!.at(-1)!.id;
+  const reverse = ask({ chat: null, member: 'claude' }, 4);
+  const backId = conv.messages[2].questions!.at(-1)!.id;
+  assert.deepEqual(await reverse.take(), { status: 'pending', question_id: backId });
+  const held: any[] = [];
+  const received = calls[4].req.memberTool!('reply_member', { question_id: forwardId, answer: 'first' }, v => !!held.push(v));
+  assert.deepEqual((await forward.take()).answer, ['first']);
+  calls[0].req.memberTool!('reply_member', { question_id: backId, answer: 'back' }, () => true)(true);
+  assert.deepEqual(held[0].result.answer, ['back']);
+  received(true);
+  calls[4].finish();
+  calls[0].finish();
+  await work;
+  const next = send('@claude again');
+  await eventually(() => calls.length === 6, 'next turn');
+  const fresh = ask({}, 5);
+  await eventually(() => calls.length === 7, 'reset count');
+  calls[6].finish('', 'TRANSCRIPT_TOKEN');
+  assert.equal((await fresh.take()).reason, 'failed');
+  const cancelled = ask({}, 5);
+  await eventually(() => calls.length === 8, 'cancel reader');
+  s.session.orch.members.answer(conv.messages.at(-1)!.questions!.at(-1)!.id, { cancel: true });
+  assert.equal((await cancelled.take()).status, 'cancelled');
+  const spent = ask({}, 5);
+  await eventually(() => calls.length === 9, 'reader hits quota');
+  calls[8].finish('', 'RESOURCE_EXHAUSTED: quota exceeded TRANSCRIPT_TOKEN');
+  assert.equal((await spent.take()).reason, 'quota');
+  const records = logs.filter(l => l.startsWith('{"number":'));
+  assert.equal(records.length, 6);
+  for (const line of records) assert.deepEqual(Object.keys(JSON.parse(line)).sort(), ['agent', 'chars', 'exit', 'number', 'seconds']);
+  calls[5].finish();
+  await next;
+  assert.doesNotMatch(JSON.stringify([logs, conv]), /TRANSCRIPT_TOKEN/);
+});
+
+test('C02 lookup: running out mid-answer keeps a named peer distinct from the whole chat', async () => {
+  const s = memberSession('full', false, { logs: [], otherChats: async () => [peer], readChat: async () => exampleChat });
+  const { adapters, calls, conv, limits } = s;
+  for (const a of Object.values(adapters)) Object.assign(a, { recordAnswers: '2.1.354' });
+  const work = s.send('@claude ask');
+  await eventually(() => calls.length === 1, 'asker');
+  limits.codex = { exhausted: { until: Math.floor(Date.now() / 1000) + 2000 }, updatedAt: 0 } as AgentLimits;
+  const replies: unknown[] = [];
+  const ack = calls[0].req.memberTool!('ask_member', { question: 'What?', chat: 2, member: 'claude' }, v => !!replies.push(v));
+  await eventually(() => calls.length === 2, 'named reader');
+  assert.equal(calls[1].agent, 'claude');
+  calls[1].finish('', 'RESOURCE_EXHAUSTED: quota exceeded');
+  await eventually(() => replies.length === 1, 'quota response');
+  ack(true);
+  calls[0].finish();
+  await work;
+  const member = conv.messages[1].questions![0].member!;
+  assert.equal(member.target, 'claude');
+  assert.equal(member.chat!.problem!.why, 'quota');
+  assert.deepEqual(member.chat!.problem!.others, []);
+});
+
+test('C02 lookup: first settlement wins even before the RPC acknowledgement', async ctx => {
+  ctx.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const mode of ['proxy', 'cancel', 'stop', 'single', 'abandon', 'timeout', 'success']) {
+    let starts = 0, aborts = 0;
+    let finish!: (result: { answer: string }) => void;
+    const registry = new MemberQuestions({
+      cut() {}, changed() {}, wake: () => false, unavailable: () => undefined,
+      across: { read: async () => exampleChat, blocked: () => undefined, answer: async (_, __, ___, ____, signal) => {
+        starts++;
+        signal.addEventListener('abort', () => aborts++);
+        return new Promise(resolve => { finish = resolve; });
+      } },
+    });
+    const owner: ChatMessage = { id: 'a', agent: 'a', role: 'agent', status: 'streaming', parts: [], createdAt: 0 };
+    const stop = new AbortController();
+    const asker = registry.open('a', owner, {}, stop.signal);
+    const got: any[] = [];
+    const ack = asker.tool('ask_member', { chat: 2, question: 'Q' }, v => !!got.push(v));
+    await Promise.resolve();
+    const card = owner.questions![0];
+    assert.equal(starts, 1);
+    if (mode === 'stop') registry.stop();
+    else if (mode === 'single') stop.abort();
+    else if (mode === 'abandon') ack(false);
+    else if (mode === 'proxy') registry.answer(card.id, { answers: { 0: { options: [], text: 'user' } } });
+    else if (mode === 'cancel') registry.answer(card.id, { cancel: true });
+    else if (mode === 'timeout') ctx.mock.timers.tick(600000);
+    else {
+      finish({ answer: 'yes' });
+      await new Promise(resolve => setImmediate(resolve));
+      registry.answer(card.id, { cancel: true });
+    }
+    assert.equal(aborts, 1, mode);
+    assert.equal(got.length, ['stop', 'single', 'abandon'].includes(mode) ? 0 : 1);
+    ack(true);
+    if (mode === 'proxy') assert.equal(got[0].by, 'user');
+    if (mode === 'cancel') assert.equal(card.status, 'cancelled');
+    if (mode === 'success') assert.equal(got[0].answer[0], 'yes');
+    if (mode === 'timeout') assert.equal(JSON.parse(JSON.stringify(card)).member.chat.problem.why, 'timeout');
+    const before = JSON.stringify([card, got]);
+    asker.close();
+    registry.open('a', { ...owner, questions: undefined }, { write: async () => assert.fail('late delivery') });
+    finish({ answer: 'late' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(JSON.stringify([card, got]), before);
+  }
+});
+
+// Capture what crosses the OS pipe, including preflight bytes, not just the adapter's intent.
+function recordFixture(mode: string) {
+  const cwd = mkdtempSync(join(tmpdir(), 'harness-record-'));
+  const path = join(cwd, 'cli');
+  writeFileSync(path, '#!/usr/bin/env node\nconst mode = ' + JSON.stringify(mode) + ';\n' + String.raw`
+const fs = require('node:fs'), args = process.argv.slice(2);
+const log = value => fs.appendFileSync(require('node:path').join(__dirname, 'capture'), JSON.stringify(value) + '\n');
+const out = value => console.log(JSON.stringify(value));
+log({ args, permissions: process.env.OPENCODE_CONFIG_CONTENT });
+if (args.includes('mcp')) {
+  if (mode === 'list-failure') { process.exitCode = 1; return; }
+  return out([{ name: 'outside' }]);
+}
+const failure = { offline: 'Cannot connect', login: 'Login required', quota: 'RESOURCE_EXHAUSTED: quota exceeded' }[mode];
+if (args[0] === 'debug') return out([{ id: 'reader' }]);
+const { join } = require('node:path');
+const home = require('node:os').homedir();
+const dbPath = id => join(home, '.gemini', 'antigravity-cli', 'conversations', id + '.db');
+// A busy record survives a successful clean until reopened with no input.
+if (home.includes('harness-home-')) {
+  if (args[0] === '--conversation') fs.writeFileSync(dbPath(args[1]), 'idle');
+  if (args[0] === 'conversations') {
+    const db = dbPath(args[3]);
+    if (fs.readFileSync(db, 'utf8') === 'idle') fs.unlinkSync(db);
+  }
+}
+if (['conversations', 'session'].includes(args[0])) return;
+const server = args.includes('app-server');
+const claude = args.includes('-p');
+let started = false;
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  log({ line });
+  if (claude) {
+    if (started) {
+      out({ type: 'rate_limit_event', rate_limit_info: { rateLimitType: 'five_hour', utilization: 0.25 } });
+      out({ type: 'assistant', message: { content: [{ type: 'text', text: 'ok' }] } });
+      return out({ type: 'result', subtype: 'success', result: 'ok' });
+    }
+    started = true;
+    if (mode === 'silent') return;
+    const tools = ['Read', 'Grep', 'Glob', 'EndConversation'];
+    if (mode === 'extra') tools.push('Bash');
+    out({ type: 'system', subtype: 'init', plugins: [{ path: 'builtin' }], tools, skills: [], mcp_servers: mode === 'missing' ? undefined : [] });
+    if (failure) return out({ type: 'result', subtype: 'success', is_error: true, result: failure });
+    out({ type: 'result', subtype: 'success', result: 'ready' });
+  } else if (server) {
+    const m = JSON.parse(line);
+    if (m.id == null || mode === 'silent') return;
+    if (m.method === 'thread/start' && failure) return out({ id: m.id, error: { message: failure } });
+    const result = {
+      initialize: {}, 'config/read': { config: { mcp_servers: { outside: { enabled: false } } } },
+      'thread/start': { thread: { id: 'new', ephemeral: true }, sandbox: { type: 'readOnly', networkAccess: mode === 'network' }, approvalPolicy: 'never' },
+      'mcpServerStatus/list': { data: [{ tools: mode === 'extra' ? { write: {} } : {}, resources: mode === 'missing' ? undefined : [], resourceTemplates: [] }] },
+      'turn/start': { turn: { id: 'turn' } }
+    }[m.method];
+    out({ id: m.id, result });
+    if (m.method === 'turn/start') {
+      out({ method: 'account/rateLimits/updated', params: { rateLimits: { primary: { usedPercent: 25, windowDurationMins: 300 } } } });
+      out({ method: 'item/completed', params: { threadId: 'new', item: { type: 'agentMessage', text: 'ok' } } });
+      out({ method: 'turn/completed', params: { threadId: 'new', turn: { status: 'completed' } } });
+    }
+  } else if (args.includes('--no-server')) {
+    const id = require('node:crypto').randomUUID();
+    const brain = join(home, '.gemini', 'antigravity-cli', 'brain', id);
+    if (!brain.includes('harness-home-')) return;
+    fs.mkdirSync(brain, { recursive: true });
+    fs.writeFileSync(join(brain, 'turn'), line);
+    const db = dbPath(id);
+    fs.mkdirSync(require('node:path').dirname(db), { recursive: true });
+    fs.writeFileSync(db, mode === 'crash' ? 'busy' : 'idle');
+    log({ id, brain, db });
+    out({ event: 'init', conversation_id: id });
+    if (mode === 'crash') { process.exitCode = 17; return; }
+    out({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: 'wait' } });
+    out({ event: 'step_update', step_update: { step_type: 'subagent' } });
+    out({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: 'ok' } });
+    out({ event: 'result', result: { status: 'SUCCESS' } });
+  } else {
+    out({ type: 'text', sessionID: 'ses_fresh', part: { text: 'ok' } });
+  }
+});
+`);
+  chmodSync(path, 0o755);
+  if (process.platform === 'win32') writeFileSync(path + '.cmd', '@node "%~dp0\\cli" %*\r\n');
+  const capture = () => readFileSync(join(cwd, 'capture'), 'utf8');
+  const req: RunRequest = { cwd, record: true, autonomy: 'readonly', ephemeral: true, shared: () => true,
+    prompt: 'QUESTION_TOKEN TRANSCRIPT_TOKEN' };
+  return { cwd, path, capture, req };
+}
+
+test('C02 adapter gates: distinguish policy failures from outages before sending either token', { timeout: 110000 }, async () => {
+  for (const Provider of [ClaudeAdapter, CodexAdapter]) {
+    const codex = Provider === CodexAdapter ? ['network', 'list-failure'] : [];
+    for (const mode of ['extra', 'missing', 'offline', 'login', 'quota', ...codex, 'ok', 'silent']) {
+      const f = recordFixture(mode);
+      const logged: string[] = [];
+      const adapter = new Provider(() => f.path, { info: m => logged.push(m), error: m => logged.push(m) });
+      const events: AgentEvent[] = [];
+      const tracked: number[] = [];
+      const start = performance.now();
+      const out = await withProcessTracking(c => tracked.push(c.pid!), () =>
+        adapter.run(f.req, e => events.push(e), AbortSignal.timeout(42000)));
+      assert.ok(tracked.length);
+      assert.equal(out.ok, mode === 'ok', adapter.id + mode);
+      assert.equal(!!out.unverified, ['extra', 'missing', 'network'].includes(mode), adapter.id + ' ' + mode);
+      assert.equal(!!quotaError(out.error), mode === 'quota');
+      // Let the gate time itself out. Stopping it from the caller exercises a different path.
+      assert.ok(!out.stopped);
+      if (mode === 'silent') assert.ok(performance.now() - start >= 29500);
+      const bytes = f.capture();
+      assert.doesNotMatch(logged.join(''), /_TOKEN/);
+      for (const token of ['QUESTION_TOKEN', 'TRANSCRIPT_TOKEN']) assert.equal(bytes.split(token).length - 1, out.ok ? 1 : 0);
+      assert.equal(streamedText(events), out.ok ? 'ok' : '');
+      if (out.ok) assert.equal(events.find(e => e.kind === 'limits')?.limits.fiveHour?.usedPercent, 25);
+      if (adapter.id === 'claude') {
+        assert.match(bytes, /--restricted.*--no-session-persistence.*--strict-mcp-config/);
+        assert.match(bytes, /word ready/);
+      } else {
+        if (mode === 'list-failure') assert.doesNotMatch(bytes, /app-server/);
+        else {
+          assert.match(bytes, /mcp_servers.outside.enabled=false/);
+          assert.match(bytes, /initialize/);
+          if (['ok', 'extra', 'missing'].includes(mode)) assert.match(bytes, /mcpServerStatus/);
+        }
+      }
+    }
+  }
+});
+
+test('C02 adapters: Gemini reopens an interrupted record with EOF before cleaning it', async () => {
+  assert.match(homedir(), /harness-home-/);
+  const f = recordFixture('crash');
+  const gem = new GeminiAdapter(() => f.path);
+  const result = await gem.run(f.req, () => {}, AbortSignal.timeout(5000));
+  assert.ok(!result.ok && !result.stopped);
+  assert.equal(result.recordExit, 17);
+  const runs = f.capture().trim().split('\n').map(line => JSON.parse(line));
+  const { brain, db, id } = runs.find(x => x.brain);
+  assert.equal(existsSync(db), false);
+  assert.equal(existsSync(brain), false);
+  const commands = runs.filter(x => x.args).map(x => x.args);
+  assert.equal(commands.length, 3);
+  assert.deepEqual(commands[1].slice(0, 2), ['--conversation', id]);
+  assert.deepEqual(commands[2], ['conversations', 'clean', '--yes', id]);
+  assert.equal(runs.filter(x => x.line !== undefined).length, 1, 'never replay the record when reopening');
+});
+
+test('C02 adapters: Gemini cuts child progress, OpenCode opt-in and private folder rules apply per member', async () => {
+  const f = recordFixture('ok');
+  assert.match(homedir(), /harness-home-/);
+  const gem = new GeminiAdapter(() => f.path);
+  const events: AgentEvent[] = [];
+  const ok = await gem.run(f.req, e => events.push(e), AbortSignal.timeout(5000));
+  assert.ok(ok.ok);
+  assert.deepEqual(events.map(e => e.kind), ['text', 'tool', 'text']);
+  assert.match(f.capture(), /--no-server.*--input-format.*--settings/);
+  assert.doesNotMatch(f.capture(), /--add-dir|"-p"|"--conversation"/);
+  assert.match(f.capture(), /"conversations","clean","--yes","[0-9a-f-]{36}"/);
+  const home = mkdtempSync(join(tmpdir(), 'harness-record-home-'));
+  const settings = { home, path: f.path, privateFiles: ['hidden'], cliAgents: { readonly: 'reader' } };
+  const off = new OpenCodeAdapter('off', () => settings);
+  const on = new OpenCodeAdapter('on', () => ({ ...settings, recordAnswers: true }));
+  assert.ok(on.recordAnswers && !off.recordAnswers);
+  const disabled = await off.run(f.req, () => {}, AbortSignal.timeout(5000));
+  assert.ok(disabled.unverified);
+  for (const joined of [true, false]) {
+    const active = await on.run({ ...f.req, shared: () => joined }, () => {}, AbortSignal.timeout(5000));
+    assert.ok(active.ok);
+  }
+  const runs = f.capture().trim().split('\n').map(line => JSON.parse(line));
+  const { brain, db } = runs.find(x => x.brain);
+  assert.equal(existsSync(db), false);
+  assert.equal(existsSync(brain), false);
+  for (const r of runs.filter(x => x.args?.[0] === 'run')) {
+    assert.ok(r.args.includes('--archived') && !r.args.includes('--session'));
+    const config = JSON.parse(r.permissions);
+    assert.deepEqual(config.permissions, config.agents.reader.permissions);
+    assert.doesNotMatch(r.permissions, /external_directory/);
+    assert.match(r.permissions, /hidden/);
+  }
+  assert.equal(runs.filter(x => x.args?.join(' ') === 'session delete ses_fresh --standalone').length, 2);
 });

@@ -128,6 +128,19 @@ export interface MemberQuestion {
   clarifies?: string;
   proxy?: boolean;
   failure?: MemberFailure;
+  /** A question about another chat. Never persist the transcript or its storage ID here. */
+  chat?: {
+    number: number;
+    name?: string;
+    state?: 'busy' | 'closed' | 'old';
+    until?: number;
+    from?: number;
+    problem?: {
+      why: 'unreachable' | 'unreadable' | 'absent' | 'unverified' | 'missing' | 'quota' | 'none' | 'timeout';
+      others?: AgentId[];
+      reset?: number;
+    };
+  };
 }
 
 export interface QuestionCard {
@@ -153,6 +166,7 @@ export interface TurnParts {
   renamed?: string;
   /** What changed in the standing rules or the roster since the session last heard them. */
   news?: string;
+  chats?: string;
   /** What the team said since the member last read. */
   context?: string;
   /** Short lines about this turn, worded at dispatch: a side answer, replies in parallel. */
@@ -167,6 +181,8 @@ export interface TurnParts {
 
 /** A single call into an agent CLI. */
 export interface RunRequest {
+  /** A separate, verified read-only transcript lookup, never a normal session. */
+  record?: boolean;
   /** Text-only question turn. Check the live owner immediately before sending. Never fall back to a new session. */
   textTurn?: () => boolean;
   /** Original input without the format hint. Never supplied for answers or cancellations. */
@@ -361,6 +377,8 @@ export type AgentEvent =
   | { kind: 'error'; message: string };
 
 export interface RunOutcome {
+  unverified?: boolean;
+  recordExit?: number | null;
   ok: boolean;
   text: string;
   sessionId?: string;
@@ -407,6 +425,8 @@ export interface Barred {
 }
 
 export interface AgentAdapter {
+  /** Minimum tested CLI version, absent when record lookups are disabled. */
+  readonly recordAnswers?: string;
   readonly id: AgentId;
   /**
    * How a run with this permission can put questions to the user, by the member's settings now; none: it can't. Only
@@ -759,6 +779,8 @@ export interface AgentSession {
   names?: string;
   /** The other members, as last told (`rosterKey` in `prompts/assemble.ts`). */
   teammates?: string;
+  /** Digest of the last open-chat list accepted by this session. */
+  chats?: string;
   /**
    * The version of the standing rules this session heard (`rulesVersion`). Absent in sessions from before P01S27C03:
    * they hear all the rules once.

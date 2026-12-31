@@ -6,12 +6,13 @@ import { pickedFor, roleAccess, ROLE_OF_MODE } from '../../core/roles';
 import { AGENT_LABELS, COMMAND_QUERY, commandName, parseNativeCommand, shownAutonomy, type AgentId, type AgentSession, type AgentView, type Autonomy, type ComposerDraft, type Mode, type NativeCommand, type PreferencePick, type Prefs, type Profile, type Role, type SendMode } from '../../core/types';
 import { t } from '../../i18n';
 import { IMAGE_FILE, isMedia } from '../../core/paths';
-import type { ToWebview } from '../../protocol';
+import type { ChatMenuRow, ToWebview } from '../../protocol';
 import { usePreview } from '../previews';
 import { acceptsSuggestion, offeredSuggestion } from '../suggestion';
 // Not core/restore's appendDraft: a bridge draft keeps the user's input exactly as typed (P01S11C03).
 import { appendDraft as appendAsTyped, cx, draftRecipients, inChat, nextFollow, pickBlocked } from '../util';
 import { loadUiState, post, saveUiState } from '../vscode';
+import { ChatNumber } from './ChatNumber';
 import { AvatarFace } from './Looks';
 import { MembersPicker } from './MembersPicker';
 import { Recipient } from './QueueList';
@@ -55,6 +56,8 @@ interface Props {
   sessions: Partial<Record<AgentId, AgentSession>>;
   /** The open chat: a command runs only in the chat it was typed in. */
   chat: string;
+  /** Whose chats # lists; none without a shared history. */
+  project?: string;
   /** Stop (button or Esc): the view may ask first what to stop (P01S14C02). */
   onStop?: () => void;
   /** Everything was asked to stop and hasn't ended yet. */
@@ -65,6 +68,21 @@ interface Props {
 
 /** Commands shown at once; typing narrows the rest down. */
 const MENU_SIZE = 40;
+/** Chats not open that # lists before anything is typed: those used last. */
+const CLOSED_CHATS = 20;
+
+/** The rows of # for what was typed after it: a chat's number from its start, or any part of its name. */
+function chatOptions(rows: ChatMenuRow[], query: string): ChatMenuRow[] {
+  if (!query) {
+    const closed = rows.filter((r) => r.state === 'closed').slice(0, CLOSED_CHATS);
+    return [...rows.filter((r) => r.state !== 'closed'), ...closed];
+  }
+  const q = query.toLowerCase();
+  const hits = rows.filter((r) => String(r.number).startsWith(q) || r.name.toLowerCase().includes(q));
+  // Cut short, the list still has the very number typed.
+  const exact = hits.findIndex((r) => String(r.number) === q);
+  return exact < MENU_SIZE ? hits.slice(0, MENU_SIZE) : [...hits.slice(0, MENU_SIZE - 1), hits[exact]];
+}
 
 interface MentionOption {
   id: string;
@@ -133,13 +151,19 @@ function attach(data: DataTransfer): boolean {
   return true;
 }
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ blocked, prefs, onPrefs, agents, running, pending, discussionAutonomy, sendMode, chatMissing, incomingDraft, suggestion, returned, commands, sessions, chat, onStop, stopping, above }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ blocked, prefs, onPrefs, agents, running, pending, discussionAutonomy, sendMode, chatMissing, incomingDraft, suggestion, returned, commands, sessions, chat, project, onStop, stopping, above }, ref) {
   const stop = onStop ?? (() => post({ type: 'stop' }));
   const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
   // The missing-chat note travels with the draft in the view's state (read before the first render, like the draft).
   const [keptNote, setKeptNote] = useState(() => loadUiState<{ chatMissingNote: boolean }>().chatMissingNote === true);
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
   const [slash, setSlash] = useState<{ agent: AgentId; query: string; start: number } | null>(null);
+  /** `#` and what follows it, up to the caret (P01S34 D5). `rows` are what the host answered to `request`. */
+  const [chatTag, setChatTag] = useState<{ query: string; start: number; request: string } | null>(null);
+  const [chatMenu, setChatMenu] = useState<{ request: string; rows: ChatMenuRow[] }>();
+  /** The arrow keys chose a row: Enter then takes it instead of sending. */
+  const [steered, setSteered] = useState(false);
+  const chatList = useRef<HTMLDivElement>(null);
   /** Why the typed command wasn't sent; cleared on the next edit. */
   const [cmdNote, setCmdNote] = useState('');
   const [active, setActive] = useState(0);
@@ -179,6 +203,15 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     window.addEventListener('message', restore);
     return () => window.removeEventListener('message', restore);
   }, []);
+
+  useEffect(() => {
+    const receive = ({ data }: MessageEvent<ToWebview>) => {
+      if (data?.type === 'chatMenu') setChatMenu({ request: data.request, rows: data.rows });
+    };
+    window.addEventListener('message', receive);
+    return () => window.removeEventListener('message', receive);
+  }, []);
+  useEffect(() => setChatTag(null), [chat, project]);
 
   useImperativeHandle(ref, () => ({
     takeDraft() {
@@ -361,6 +394,37 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
       setMention(null);
     }
     updateSlash(value, caret);
+    updateChatTag(value, caret);
+  };
+
+  // As @, at the start of a line, after a space or after Chinese: `C#` and the # of an address stay text. The list is asked for each time it opens.
+  const updateChatTag = (value: string, caret: number) => {
+    const m = project ? /(?:^|[\s\p{Lo}])#([^\s#@]*)$/u.exec(value.slice(0, caret)) : null;
+    const start = caret - (m ? m[1].length + 1 : 0);
+    // An address can have Chinese in it too. It ends at a space or at full-width punctuation.
+    if (!m || !project || /:\/\/[^\s\u3000-\u303f\uff00-\uff65]*$/.test(value.slice(0, start))) return setChatTag(null);
+    const request = chatTag?.request ?? crypto.randomUUID();
+    if (!chatTag) post({ type: 'listChats', project, chat, request });
+    setChatTag({ query: m[1], start, request });
+    setSteered(false);
+    setActive(-1);
+  };
+  const chatRows = chatTag && chatMenu?.request === chatTag.request ? chatOptions(chatMenu.rows, chatTag.query) : [];
+  // Until a row is chosen, the number typed out in full is the one meant, and no other when it can't be asked. Else the first that can.
+  const typedChat = chatRows.findIndex((r) => String(r.number) === chatTag?.query);
+  const chatAt = active >= 0 ? active : typedChat < 0 ? chatRows.findIndex((r) => !r.disabled) : chatRows[typedChat].disabled ? -1 : typedChat;
+  useEffect(() => {
+    if (steered) chatList.current?.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
+  }, [steered, chatAt]);
+
+  const chatTagEnd = chatTag ? chatTag.start + 1 + chatTag.query.length : 0;
+  const insertChat = (row: ChatMenuRow) => {
+    if (!chatTag || row.disabled) return;
+    const tag = `#${row.number} ${row.name && row.name + ' '}`;
+    setText(text.slice(0, chatTag.start) + tag + text.slice(chatTagEnd));
+    setChatTag(null);
+    const pos = chatTag.start + tag.length;
+    requestAnimationFrame(() => area.current?.setSelectionRange(pos, pos));
   };
 
   /** The member a message is addressed to, by any name it answers to, when its CLI lists commands. */
@@ -461,6 +525,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
       setText('');
       setMention(null);
       setSlash(null);
+      setChatTag(null);
       return;
     }
     if (!body) return;
@@ -472,6 +537,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     setAttachments([]);
     setMention(null);
     setSlash(null);
+    setChatTag(null);
   };
   const pick = (mode: SendMode) => {
     setPicked(mode);
@@ -516,6 +582,36 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
       if (e.key === 'Escape') {
         e.preventDefault();
         setMention(null);
+        return;
+      }
+    }
+    if (chatRows.length && !e.nativeEvent.isComposing) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        // Rows that can't be asked are passed over; with no other, there is nothing to choose.
+        if (chatRows.every((r) => r.disabled)) return;
+        const step = e.key === 'ArrowDown' ? 1 : chatRows.length - 1;
+        let next = Math.max(chatAt, e.key === 'ArrowDown' ? -1 : 0);
+        do next = (next + step) % chatRows.length;
+        while (chatRows[next].disabled);
+        setActive(next);
+        setSteered(true);
+        return;
+      }
+      if (e.key === 'Tab' && !e.shiftKey) {
+        e.preventDefault();
+        if (chatRows[chatAt]) insertChat(chatRows[chatAt]);
+        return;
+      }
+      // "Fix must-fix #2" ends in a number and is sent as it is: Enter takes a row only once one is chosen, or before any digit.
+      if (e.key === 'Enter' && !e.shiftKey && !e.altKey && chatRows[chatAt] && (steered || !/^\d/.test(chatTag!.query))) {
+        e.preventDefault();
+        insertChat(chatRows[chatAt]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setChatTag(null);
         return;
       }
     }
@@ -628,6 +724,26 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
             ))}
           </div>
         )}
+        {chatRows.length > 0 && (
+          <div className="mention-menu command-menu chat-menu" role="listbox" aria-label={c.chatsLabel} ref={chatList} onMouseDown={(e) => e.preventDefault()}>
+            {chatRows.map((r, i) => (
+              <button
+                key={r.number}
+                role="option"
+                aria-selected={i === chatAt}
+                aria-disabled={!!r.disabled}
+                className={cx('mention-option', i === chatAt && 'active', r.disabled && 'disabled', i > 0 && r.state === 'closed' && chatRows[i - 1].state !== 'closed' && 'apart')}
+                title={r.name}
+                onMouseDown={() => insertChat(r)}
+                onMouseMove={() => !r.disabled && setActive(i)}
+              >
+                <ChatNumber number={r.number} />
+                <span className="mention-label">{r.name}</span>
+                <span className="mention-hint">{r.disabled ?? c.chatStates[r.state]}</span>
+              </button>
+            ))}
+          </div>
+        )}
         {recipients && (
           <div className="recipients">
             {starts && (
@@ -682,6 +798,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
               setCmdNote('');
               updateMention(e.target.value, e.target.selectionStart);
             }}
+            // The menu is for the tag being typed: a caret moved away from it closes the menu.
+            onSelect={(e) => { if (chatTag && e.currentTarget.selectionStart !== chatTagEnd) setChatTag(null); }}
             onKeyDown={onKeyDown}
             onPaste={(e) => {
               // A screenshot or a copied file. Text copied from an office app also carries a picture of itself: keep the text.
@@ -691,8 +809,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
             }}
             onBlur={() =>
               setTimeout(() => {
+                // Back in the input already: a menu open now was opened since.
+                if (document.hasFocus() && document.activeElement === area.current) return;
                 setMention(null);
                 setSlash(null);
+                setChatTag(null);
               }, 100)
             }
           />

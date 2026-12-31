@@ -43,6 +43,11 @@ export class ChatSession {
   ) {
     this.orch = new Orchestrator({
       ...deps,
+      chats: store.shared ? {
+        list: id => store.otherChats(id),
+        read: (id, number) => store.readChat(id, number),
+        number: id => store.numbers?.get(id),
+      } : undefined,
       // Read at each dispatch: a pick changed mid-run applies to the work that starts after it.
       available: () => chatMembers(deps.available(), this.prefs),
       excluded: () => {

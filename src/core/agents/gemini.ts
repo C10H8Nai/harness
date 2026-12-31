@@ -1,3 +1,4 @@
+import { geminiRecord } from './record';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -72,6 +73,7 @@ export class GeminiAdapter implements AgentAdapter {
   readonly id = 'gemini' as const;
   // The CLI tells the model its working directory (P01S27 §5, checked in its session records).
   readonly tellsCwd = true;
+  readonly recordAnswers = '1.6.7';
   readonly memberQuestions = true;
   private models: string[] = [];
   /** Folders outside the workspace that a conversation's prompts named: later turns may go back to them. */
@@ -108,6 +110,8 @@ export class GeminiAdapter implements AgentAdapter {
   }
 
   async run(req: RunRequest, onEvent: (e: AgentEvent) => void, signal: AbortSignal): Promise<RunOutcome> {
+    if (req.record) return geminiRecord((await resolveBinary(this.binary())) ?? this.binary(), req, onEvent, signal,
+      geminiEffortFlag(req.model, this.models) ? req.effort : undefined);
     // First of all, so what is sent from here on keeps its order. Print mode reads no more input once it runs: what is
     // sent meanwhile waits for the end of the turn.
     const acp = overAcp(req);

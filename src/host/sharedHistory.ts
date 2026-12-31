@@ -4,7 +4,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chatToSave } from '../core/suggestion';
-import type { Conversation } from '../core/types';
+import { chatSpeakers } from '../core/chatRecord';
+import type { AgentId, Conversation } from '../core/types';
 import { acquire, alive, atomic, digest, physical, supportsHistoryLock, Writer } from './historyLock';
 
 export interface HistoryEntry {
@@ -21,7 +22,7 @@ export interface HistoryEntry {
 }
 
 type RecordFile = { chat: Conversation; conflict?: boolean; imported?: string[] };
-type Cached = { tag: string; version?: string; entry: HistoryEntry };
+type Cached = { tag: string; version?: string; entry: HistoryEntry; speakers?: AgentId[] };
 const valid = (id: string) => /^[a-zA-Z0-9_-]{1,160}$/.test(id);
 const code = (e: unknown) => (e as NodeJS.ErrnoException).code;
 
@@ -188,6 +189,13 @@ export class SharedHistory {
     return this.cache.get(id)?.entry.blocked ?? (this.occupied.has(id) ? 'busy' : undefined);
   }
 
+  // Not part of HistoryEntry: this information must never be added to the phone's index.
+  speakers(id: string): readonly AgentId[] { return this.cache.get(id)?.speakers ?? []; }
+
+  entry(id: string): Readonly<HistoryEntry> | undefined { return this.cache.get(id)?.entry; }
+
+  async writing(id: string): Promise<boolean> { return this.owns(id) || await this.active(id); }
+
   version(id: string): string | undefined { return this.cache.get(id)?.version; }
 
   entries(): HistoryEntry[] {
@@ -237,7 +245,10 @@ export class SharedHistory {
           if (prev?.tag === tag) { cache.set(id, prev); continue; }
           const r = await this.record(id);
           if (!r) continue;
-          cache.set(id, { tag, version: this.versions.get(r.chat), entry: { ...summary(r.chat), ...(r.conflict && { blocked: 'conflict' }) } });
+          cache.set(id, {
+            tag, version: this.versions.get(r.chat), speakers: chatSpeakers(r.chat),
+            entry: { ...summary(r.chat), ...(r.conflict && { blocked: 'conflict' }) },
+          });
           dirty = true;
         } catch {
           cache.set(id, { tag: '', entry: { id, title: id, updatedAt: 0, blocked: 'broken' } });
