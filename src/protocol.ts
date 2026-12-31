@@ -104,7 +104,7 @@ export type ToHost =
 
 /** Extension host → webview. */
 export type ToWebview =
-  | ({ type: 'chatMenu'; rows: ChatMenuRow[] } & ChatRequest)
+  | ({ type: 'chatMenu'; rows: ChatMenuRow[]; unreadable?: true } & ChatRequest)
   | ({ type: 'chatNames'; names: ChatNames } & ChatRequest)
   | { type: 'historyResults'; project: string; request: string; rows: import('./core/historySearch').SearchRow[];
       removed: string[]; done: boolean; partial: boolean }

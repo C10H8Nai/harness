@@ -4,6 +4,8 @@ import { acceptsQuestions, interruptQuestions, questionCuts, Questions } from '.
 import { messageRows as coreRows } from '../core/messageOrder';
 import { waitingForUser, type QuestionReply } from '../core/types';
 
+import { history, redo, undo } from '@codemirror/commands';
+import { EditorState, type TransactionSpec } from '@codemirror/state';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import type { ChildProcess } from 'node:child_process';
@@ -45,6 +47,8 @@ import { prompts } from '../core/prompts';
 import { exhaustedUntil, quotaError } from '../core/quota';
 import { manualMembers, registerMembers } from '../core/roster';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
+import { chatKind, chatTags, endsTag, holdTag, keepTag, openTag, pickChat, settleTag, tagAt, waitingTags } from '../webview/chatChip';
+import { broughtIn, chips, chipsIn, sentText, withChips } from '../webview/chips';
 import { appendDraft, contextText, latestSubagents, menuLeft, messageRows, subagentTime, toolIcon } from '../webview/util';
 import { AGENT_IDS, AGENT_LABELS, COMMAND_QUERY, commandName, inboxText, messageText, parseNativeCommand, stopWork, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type AgentSession, type Autonomy, type BackgroundTask, type ChatMessage, type Conversation, type InboxText, type NativeCommand, type Prefs, type RunInbox, type RunRequest, type ToolPart } from '../core/types';
 import { MemberQuestions } from '../core/memberQuestions';
@@ -7776,6 +7780,179 @@ test('C02 links: match full aliases by number, skip self and plain issue numbers
   assert.deepEqual(chatLinks(text, names, 1).map(l => text.slice(l.start, l.end)), ['#2 renamed', '#2 data', '#2 first', '#3 data']);
 });
 
+/** The draft without its view: what is typed, picked, pasted and undone, and which stretches are chips. */
+function chipDraft(doc = '', saved: Parameters<typeof chips>[1] = []) {
+  const names = new Map([['2', '資料表改版'], ['6', '文件整理'], ['7', '請 @all 看一下']]);
+  const rows = [...names].map(([number, name]) => ({ number: Number(number), name }));
+  const kind = chatKind(names);
+  let state = EditorState.create({ doc, selection: { anchor: doc.length }, extensions: [history(), chips({ chat: kind }, saved), chatTags] });
+  const apply = (spec: TransactionSpec) => { state = state.update(spec).state; };
+  const step = (run: typeof undo) => run({ state, dispatch: (tr) => { state = tr.state; } });
+  const put = (text: string, more: TransactionSpec) => {
+    const { from, to } = state.selection.main;
+    apply({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, ...more });
+  };
+  return {
+    apply, step, put, kind, rows,
+    state: () => state,
+    /** As the composer does: each character on its own, and a number ended by one is settled at once. */
+    type(text: string) {
+      for (const char of text) {
+        put(char, { userEvent: 'input.type' });
+        const at = state.selection.main.head - 1;
+        const tag = endsTag(char) && openTag(state, at);
+        if (!tag || !/^\d+$/.test(tag.query)) continue;
+        apply({ effects: holdTag.of(tag.start) });
+        apply(settleTag(state, kind, rows, tag.start));
+      }
+    },
+    /** The text, chips in brackets and the caret as |. */
+    read() {
+      let text = state.doc.toString();
+      const marks = [[state.selection.main.head, '|'] as const, ...chipsIn(state).flatMap((c) => [[c.from, '['], [c.to, ']']] as const)];
+      for (const [at, mark] of marks.sort((a, b) => b[0] - a[0])) text = text.slice(0, at) + mark + text.slice(at);
+      return text;
+    },
+    sent: () => sentText(state.doc.toString(), chipsIn(state)),
+  };
+}
+
+test('P01S36 D2: where a # opens the menu, and what ends its number', () => {
+  const query = (text: string) => tagAt(text)?.query;
+  for (const text of ['#2', '去問 #2', '去跟#2', '（#2', '(#2', '#2、#2', '「#2', '（https://example.org/規格）去問#2']) assert.equal(query(text), '2', text);
+  for (const text of ['C#2', '##2', 'https://example.org/#2', 'https://example.org/規格#2', '#2 ', '#2，', '#2)', 'a.#2']) assert.equal(query(text), undefined, text);
+  assert.equal(query('#資料'), '資料');
+  assert.equal(query('#2.5'), '2.5');
+  for (const char of ' \n　，。、；：！？,;:!?()（）「」') assert.ok(endsTag(char), JSON.stringify(char));
+  for (const char of '.-/說a5') assert.ok(!endsTag(char), char);
+});
+
+test('P01S36 D2, D3: a number turns into a chip at a space or punctuation, one step to undo and never by itself again', () => {
+  for (const [typed, read] of [
+    ['修掉必修 #2 ', '修掉必修 [#2 資料表改版] |'], ['#2，', '[#2 資料表改版]，|'], ['#2,', '[#2 資料表改版],|'], ['#2\n', '[#2 資料表改版]\n|'],
+    ['#2、#6 ', '[#2 資料表改版]、[#6 文件整理] |'], ['看#7 ', '看[#7] |'],
+    ['#2.5 ', '#2.5 |'], ['C#2 ', 'C#2 |'], ['https://x.org/#2 ', 'https://x.org/#2 |'], ['#999 ', '#999 |'], ['#2說 ', '#2說 |'],
+  ]) {
+    const d = chipDraft();
+    d.type(typed);
+    assert.equal(d.read(), read, typed);
+  }
+  const d = chipDraft();
+  d.type('修掉必修 #2 ');
+  d.step(undo);
+  assert.equal(d.read(), '修掉必修 #2 |');
+  d.step(redo);
+  assert.equal(d.read(), '修掉必修 [#2 資料表改版] |');
+  d.step(undo);
+  d.type('和 #6 ');
+  assert.equal(d.read(), '修掉必修 #2 和 [#6 文件整理] |', '改回文字的那一個不再變');
+  const kept = chipDraft();
+  kept.type('#2');
+  kept.apply({ effects: keepTag.of(0) });
+  kept.type(' ');
+  assert.equal(kept.read(), '#2 |');
+  assert.equal(openTag(kept.state(), 2), undefined);
+  kept.apply({ changes: { from: 0, to: 3 } });
+  kept.type('#2 ');
+  assert.equal(kept.read(), '[#2 資料表改版] |', '刪掉重打就重新算');
+});
+
+test('P01S36 D2, D4: a finished number waits once for the list, and only as long as it is one', () => {
+  const wait = (edit?: (d: ReturnType<typeof chipDraft>) => void) => {
+    const d = chipDraft('#2 ');
+    d.apply({ effects: holdTag.of(0) });
+    edit?.(d);
+    return d;
+  };
+  const settle = (d: ReturnType<typeof chipDraft>, rows = d.rows, unreadable = false) => {
+    for (const start of d.state().field(chatTags).held) d.apply(settleTag(d.state(), d.kind, rows, start, unreadable));
+    return d.read();
+  };
+  const comma = wait((d) => d.apply({ changes: { from: 2, to: 3, insert: '，' }, selection: { anchor: 3 }, effects: holdTag.of(0) }));
+  assert.deepEqual(waitingTags(comma.state()), [{ start: 0, number: '2' }]);
+  assert.equal(settle(comma), '[#2 資料表改版]，|', '空格改成逗號，名稱只補一次');
+  comma.step(undo);
+  assert.equal(comma.state().doc.toString(), '#2，');
+  for (const [what, edit, left] of [
+    ['前面補了字', { from: 0, insert: 'C' }, 'C#2 '], ['少了空格', { from: 2, to: 3 }, '#2'], ['變成小數', { from: 2, to: 3, insert: '.5 ' }, '#2.5 '],
+  ] as const) {
+    const d = wait((d) => d.apply({ changes: edit }));
+    assert.deepEqual(waitingTags(d.state()), [], what);
+    settle(d);
+    assert.deepEqual([d.state().doc.toString(), chipsIn(d.state())], [left, []], what);
+  }
+  const escaped = wait((d) => d.apply({ effects: keepTag.of(0) }));
+  assert.deepEqual(waitingTags(escaped.state()), []);
+  const picked = wait((d) => d.apply(pickChat(d.state(), d.kind, d.rows[0], 0, 2)));
+  assert.deepEqual(waitingTags(picked.state()), [], '已經是小塊');
+
+  // An unreadable list may lack the chat: only one that was read settles that there is none.
+  const unsure = wait();
+  settle(unsure, [], true);
+  assert.equal(waitingTags(unsure.state()).length, 1);
+  settle(unsure, []);
+  assert.equal(waitingTags(unsure.state()).length, 0);
+  assert.equal(settle(wait(), undefined, true), '[#2 資料表改版] |', '舊名單裡有的照樣變');
+});
+
+test('P01S36 D2, D6: a chat picked from the menu brings one space, and what is sent has its name alone', () => {
+  const pick = (before: string, after: string, end = before.length) => {
+    const d = chipDraft(before + after);
+    const start = before.lastIndexOf('#');
+    d.apply(pickChat(d.state(), d.kind, d.rows[0], start, end));
+    return d;
+  };
+  assert.equal(pick('去跟#2', '').read(), '去跟[#2 資料表改版] |');
+  assert.equal(pick('去跟#資料', '的欄位').read(), '去跟[#2 資料表改版] |的欄位');
+  assert.equal(pick('去跟#2', ' 說').read(), '去跟[#2 資料表改版] |說');
+  assert.equal(pick('去跟#2', '\n說').read(), '去跟[#2 資料表改版]|\n說');
+  const undone = pick('去跟#2', '');
+  undone.step(undo);
+  assert.equal(undone.state().doc.toString(), '去跟#2');
+  assert.equal(openTag(undone.state(), 4), undefined, '復原後不重開選單');
+
+  const at = (key: string, label: string, from: number, to: number) => ({ kind: 'chat', key, label, from, to });
+  assert.equal(sentText('請看#2 甲的欄位', [at('2', '甲', 2, 6)]), '請看#2 甲 的欄位');
+  for (const name of ['#7 API', '#7']) {
+    const sent = sentText(name + '@claude 看一下', [at('7', 'API', 0, name.length)]);
+    assert.equal(sent, name + ' @claude 看一下');
+    assert.deepEqual(parseMentions(sent).agents, ['claude'], '緊接小塊的點名也叫得到人');
+  }
+  assert.equal(sentText('#2 甲，#6 乙#7。', [at('2', '甲', 0, 4), at('6', '乙', 5, 9), at('7', '請 @all', 9, 11)]), '#2 甲，#6 乙 #7。');
+  setLooks({ codex: { aliases: ['小明'] } });
+  try {
+    assert.equal(chatKind(new Map()).text({ kind: 'chat', key: '4', label: '問@小明' }), '#4');
+  } finally {
+    setLooks({});
+  }
+});
+
+test('P01S36 D2, D7: a draft keeps its chips, and only what comes in whole is searched for more', () => {
+  const text = '#2 資料表改版 和 #2 資料表改版';
+  const saved = [{ from: 0, to: 8, kind: 'chat', key: '2', label: '資料表改版' }];
+  const d = chipDraft(text, [...saved, { ...saved[0], from: 9, to: 17 }, { ...saved[0], from: 11, to: 19, kind: 'picture' }]);
+  assert.equal(d.read(), '[#2 資料表改版] 和 #2 資料表改版|', '位置或種類對不上的維持文字');
+  d.apply({ changes: { from: 0, insert: '@claude ' } });
+  assert.deepEqual(chipsIn(d.state()), [{ ...saved[0], from: 8, to: 16 }]);
+  d.put('\n\n#6 文件整理，#7 請 @all 看一下、#2 資料表改版本、#9 沒聽過', { annotations: broughtIn.of(true) });
+  assert.equal(d.read(), '@claude [#2 資料表改版] 和 #2 資料表改版\n\n[#6 文件整理]，#7 請 @all 看一下、#2 資料表改版本、#9 沒聽過|');
+  assert.equal(d.sent(), d.state().doc.toString(), '一個字都沒變');
+  d.apply({ changes: { from: 0, to: d.state().doc.length } });
+  d.put('#6 文件整理@claude', { userEvent: 'input.paste' });
+  assert.equal(d.read(), '#6 文件整理@claude|', '變成小塊會多一個空格，所以維持文字');
+
+  const cut = chipDraft(text, saved);
+  cut.apply({ changes: { from: 0, to: 8 }, userEvent: 'delete.cut' });
+  assert.deepEqual(chipsIn(cut.state()), []);
+  cut.put('#2 資料表改版', { userEvent: 'input.paste' });
+  assert.equal(cut.read(), ' 和 #2 資料表改版[#2 資料表改版]|');
+  cut.step(undo);
+  cut.step(undo);
+  assert.deepEqual(chipsIn(cut.state()), saved);
+  cut.apply({ changes: { from: 0, to: text.length, insert: '重寫' }, effects: withChips([]) });
+  assert.deepEqual(chipsIn(cut.state()), []);
+});
+
 const peer = { number: 2, name: 'Schema', speakers: ['codex', 'claude'] };
 const exampleChat = { ...peer, status: 'ok' as const, busy: ['codex'],
   record: { text: 'TRANSCRIPT_TOKEN', until: 100, from: 42, omitted: true } };
@@ -7825,6 +8002,11 @@ test('C02 roster: first, unchanged, renamed, undelivered, compacted, removed, ph
       const rules = standingRules({ ...input, across: true });
       assert.ok(rules.includes(prompts().chatsRule));
       assert.match(rules, /ListAgents/);
+      assert.match(rules, {
+        en: /number the user gives.*not on the list/i,
+        'zh-tw': /使用者給的編號可以直接問，不在名單上也一樣。/,
+        ru: /номер.*пользователь.*нет в списке/i,
+      }[locale]);
       assert.ok(!standingRules(input).includes(prompts().chatsRule));
       const list = chatNotice([peer, { ...peer, number: 4, name: 'Schema backup' }]).text!;
       const clarify = { en: /ask the user.*progress/i, 'zh-tw': /問使用者.*進度/, ru: /спроси.*ходе работы/i }[locale];

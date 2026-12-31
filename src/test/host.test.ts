@@ -3203,7 +3203,7 @@ numberTest('C02 saved record: one-to-one, absent and deleted are indistinguishab
     await shared.refresh();
     assert.deepEqual(await ask(), missing);
     assert.deepEqual(await store.otherChats('source'), []);
-    assert.equal((await store.chatMenu('source'))[0].speakers.length, 1);
+    assert.equal((await store.chatMenu('source', store.project)).rows[0].speakers.length, 1);
   }
   q.secret = false;
   q.prompt = 'public';
@@ -3251,7 +3251,7 @@ numberTest('C02 saved record: one-to-one, absent and deleted are indistinguishab
   assert.deepEqual(await store.readChat('source', broken), { status: 'unreadable' });
 });
 
-numberTest('C02 desktop: hidden tabs register, keep their marks and resolve links beyond the first page', async t => {
+async function desktopFixture(t: import('node:test').TestContext) {
   const { Controller } = await import('../host/controller');
   const { dir } = numberFixture(t);
   const before = { path: vscode.mock.workspaceDir, remote: vscode.env.remoteName, settings: vscode.mock.settings };
@@ -3278,6 +3278,89 @@ numberTest('C02 desktop: hidden tabs register, keep their marks and resolve link
     vscode.env.remoteName = before.remote;
   });
   await store.ready;
+  return { ctrl, store, shared, remote };
+}
+
+numberTest('S36 chat menu: recover after history initialization failed without reopening the window', async t => {
+  const { SharedHistory } = await import('../host/sharedHistory');
+  const history = new SharedHistory('project', 'profile', () => {}, numberFixture(t).dir);
+  t.after(() => history.dispose());
+  mkdirSync(history.dir, { recursive: true });
+  const identity = join(history.dir, 'project');
+  writeFileSync(identity, 'different-project');
+  await history.init();
+  assert.equal(await history.refreshForMenu(), false);
+  writeFileSync(identity, history.cwd);
+  assert.deepEqual(await Promise.all([history.refreshForMenu(), history.refreshForMenu()]), [true, true]);
+  assert.equal(history.problem, false);
+});
+
+numberTest('S36 chat menu: distinguish an empty project, partial history, stale rows and read errors', async t => {
+  const { ctrl, store, shared } = await desktopFixture(t);
+  const view = vscode.fakeView();
+  ctrl.attach(view as any);
+  const web = view.webview;
+  const chat = ctrl['sidebar'].orch.conversation.id;
+  const check = async (rows: unknown[], unreadable = false, project: string = store.project) => {
+    const start = web.posted.length;
+    const req = { project, chat, request: String(start) };
+    await web.send({ type: 'listChats', ...req });
+    assert.deepEqual(web.posted.slice(start).filter(m => m.type === 'chatMenu'), [
+      { type: 'chatMenu', ...req, rows, ...(unreadable && { unreadable: true }) },
+    ]);
+  };
+  await check([]);
+  await check([], true, 'wrong-project');
+  const marker = join(shared.dir, 'blocked.active');
+  mkdirSync(marker);
+  await check([], true);
+  rmSync(marker, { recursive: true });
+  await check([]);
+  const peer = newConversation();
+  peer.name = 'database';
+  peer.messages = ['claude', 'codex'].map((agent, i) => ({
+    id: agent, agent, role: 'agent', status: 'done', parts: [{ type: 'text', text: 'saved' }], createdAt: i,
+  }));
+  writeFileSync(join(shared.dir, peer.id + '.json'), JSON.stringify({ chat: peer }));
+  const number = await store.numbers!.assign(peer.id);
+  const rows = [{ number, name: peer.name, state: 'closed' }];
+  writeFileSync(join(shared.dir, 'broken.json'), '{');
+  await check(rows);
+  assert.ok(shared.problem);
+  await check([], true, 'wrong-project');
+
+  // An unreadable writer marker aborts the scan, unlike a single broken transcript.
+  mkdirSync(marker);
+  await check(rows, true);
+  rmSync(marker, { recursive: true });
+  await check(rows);
+
+  const dir = join(shared.dir, 'collab', 'v1');
+  const primary = join(dir, 'numbers.json'), backup = join(dir, 'numbers.bak.json');
+  const good = readFileSync(primary);
+  writeFileSync(primary, '{');
+  await check(rows);
+  writeFileSync(backup, '{');
+  await check(rows, true);
+  writeFileSync(primary, good);
+  writeFileSync(backup, good);
+  await check(rows);
+  rmSync(primary);
+  mkdirSync(primary);
+  await check(rows, true);
+  assert.equal(store.numbers!.broken, false);
+  rmSync(primary, { recursive: true });
+  writeFileSync(primary, good);
+  await check(rows);
+
+  const fail = t.mock.method(store, 'chatMenu', async () => { throw new Error('read failed'); });
+  await check([], true);
+  fail.mock.restore();
+  await check(rows);
+});
+
+numberTest('C02 desktop: hidden tabs register, keep their marks and resolve links beyond the first page', async t => {
+  const { ctrl, store, shared, remote } = await desktopFixture(t);
   const a = newConversation(), b = newConversation();
   a.name = 'sidebar';
   b.name = 'database';

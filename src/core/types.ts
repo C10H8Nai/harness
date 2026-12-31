@@ -895,9 +895,19 @@ export interface TelegramView {
   window?: string;
 }
 
+/** A stretch of a draft's text shown as one thing (P01S36). Kept beside the text, which reads the same without it. */
+export interface DraftChip {
+  from: number;
+  to: number;
+  kind: string;
+  key: string;
+  label: string;
+}
+
 export interface ComposerDraft {
   text: string;
   attachments: string[];
+  chips?: DraftChip[];
 }
 
 /** A message waiting for its chat to be free. Those sent ahead never wait here (P01S04 D6). */

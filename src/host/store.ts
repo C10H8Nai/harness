@@ -85,18 +85,22 @@ export class ConversationStore {
   }
 
   /** Only the desktop menu includes private chats. The model's roster below is built separately. */
-  async chatMenu(currentId: string) {
+  async chatMenu(currentId: string, project: string) {
     const { shared, numbers, windows } = this;
-    if (!shared || !numbers || !windows || !this.matches(this.project)) return [];
+    if (!this.matches(project)) return { rows: [], unreadable: true };
+    if (!shared || !numbers || !windows) return { rows: [], unreadable: false };
     await this.ready;
-    const [open] = await Promise.all([windows.read(), numbers.refresh()]);
-    return shared.entries().flatMap(entry => {
+    const [open, numbered, scanned] = await Promise.all([windows.read(), numbers.refresh(), shared.refreshForMenu()]);
+    // Cached rows are only safe to show inside the same project.
+    if (!this.matches(project)) return { rows: [], unreadable: true };
+    const rows = shared.entries().flatMap(entry => {
       const { id, blocked } = entry;
       const number = numbers.get(id);
       if (!number || id === currentId || blocked === 'conflict' || blocked === 'broken') return [];
       const running = shared.owns(id) || blocked === 'busy';
       return [{ number, name: chatName(entry), speakers: shared.speakers(id), running, open: running || !!open?.has(id) }];
     }).sort((a, b) => Number(b.open) - Number(a.open));
+    return { rows, unreadable: !numbered || !scanned };
   }
 
   /** Resolve links against the complete cache, never the currently loaded page of history. */

@@ -209,6 +209,8 @@ export const en = {
     mentionAll: 'All',
     mentionAllHint: 'brainstorm with the whole team',
     chatsLabel: 'Other chats',
+    chatsReading: 'Reading the list of chats…',
+    chatsUnreadable: "Can't read the list of chats. Press Esc to keep the text, then Enter to send.",
     chatStates: { running: 'running', open: 'open', closed: 'not open' },
     /** Whom the draft goes to, above the input (P01S25C02); `guide` and `aside` as in the send modes. */
     recipient: {

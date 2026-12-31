@@ -612,6 +612,9 @@
     "package": "npm run build -- --production && vsce package --no-dependencies -o harness.vsix"
   },
   "devDependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.5",
     "@types/markdown-it": "^14.1.2",
     "@types/node": "^20.19.0",
     "@types/react": "^18.3.12",

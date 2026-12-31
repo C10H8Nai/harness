@@ -51,8 +51,7 @@ button:disabled {
 }
 
 button:focus-visible,
-select:focus-visible,
-textarea:focus-visible {
+select:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: 1px;
 }
@@ -765,8 +764,18 @@ textarea:focus-visible {
 }
 
 /* The color of its tab's icon. Text this small needs more contrast than the icon's lines, so it leans to white or black. */
-.chat-number {
+.chat-number,
+.chip {
   --chat: var(--chat-dark);
+}
+
+/* VS Code also calls the light high-contrast theme `vscode-high-contrast`. */
+.vscode-light :is(.chat-number, .chip),
+.vscode-high-contrast-light :is(.chat-number, .chip) {
+  --chat: var(--chat-light);
+}
+
+.chat-number {
   flex: none;
   margin-right: 6px;
   padding: 0 4px;
@@ -777,15 +786,43 @@ textarea:focus-visible {
   font-weight: 600;
 }
 
-/* VS Code also calls the light high-contrast theme `vscode-high-contrast`. */
 .vscode-light .chat-number,
 .vscode-high-contrast-light .chat-number {
-  --chat: var(--chat-light);
   color: color-mix(in srgb, var(--chat) 80%, #000);
 }
 
-.vscode-high-contrast .chat-number {
+.vscode-high-contrast :is(.chat-number, .chip) {
   border-color: var(--chat);
+}
+
+/* A chat in the draft and in a sent message: one frame, no taller than the text beside it, and the name gives way. */
+.chip {
+  display: inline-flex;
+  align-items: baseline;
+  max-width: min(220px, 100%);
+  height: 17px;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--chat) 60%, transparent);
+  border-radius: 4px;
+  line-height: 15px;
+  white-space: pre;
+}
+
+.chip .chat-number {
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.markdown .chip {
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
 }
 
 .title-button .chat-number {
@@ -2372,25 +2409,49 @@ kbd {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
 }
 
-.input-wrap textarea {
-  flex: 1;
-  min-height: 22px;
+/* The text field is CodeMirror's: `.draft` outranks the look it brings along. */
+.draft .cm-editor {
+  height: 100%;
+  outline: none;
+}
+
+.draft .cm-scroller {
   max-height: 240px;
-  resize: none;
-  padding: 2px 0;
-  border: none;
-  outline: none !important;
-  background: transparent;
-  color: var(--vscode-input-foreground);
   font: inherit;
   line-height: 1.45;
 }
 
-.input-wrap textarea::placeholder {
+.draft .cm-content {
+  /* A long chip would otherwise hold the text wider than a narrow side bar. */
+  min-width: 0;
+  min-height: 22px;
+  padding: 2px 0;
+  color: var(--vscode-input-foreground);
+}
+
+.draft .cm-line {
+  padding: 0;
+}
+
+.draft .cm-placeholder {
   color: var(--vscode-input-placeholderForeground);
 }
 
-/* The suggestion and the textarea share one grid cell, so the field grows to fit up to two lines of the suggestion. */
+.draft .cm-cursor {
+  border-left-color: var(--vscode-input-foreground);
+}
+
+.draft .cm-editor .cm-selectionLayer .cm-selectionBackground {
+  background: var(--vscode-editor-selectionBackground) !important;
+}
+
+/* The selection colour of these themes is made for the editor's own background, and hides the text here. */
+:is(.vscode-high-contrast, .vscode-high-contrast-light) .draft .cm-editor .cm-selectionLayer .cm-selectionBackground {
+  background: color-mix(in srgb, var(--vscode-input-foreground) 24%, var(--vscode-input-background)) !important;
+  outline: 1px solid var(--vscode-contrastActiveBorder);
+}
+
+/* The suggestion and the text share one grid cell, so the field grows to fit up to two lines of the suggestion. */
 .input-field {
   flex: 1;
   min-width: 0;
@@ -2401,18 +2462,12 @@ kbd {
   grid-area: 1 / 1;
 }
 
-.input-field > textarea {
-  width: 100%;
+.draft {
   min-width: 0;
 }
 
-/* Fill the cell so a click on the suggestion's second line still lands in the textarea. */
-.input-field.offering > textarea {
-  min-height: 100%;
-}
-
 .suggestion-ghost {
-  /* Keep the clamped height: stretched to a taller textarea (a long placeholder sized it), it would show every line. */
+  /* Keep the clamped height: stretched to a taller field (a long placeholder sized it), it would show every line. */
   align-self: start;
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -2641,6 +2696,11 @@ kbd {
 
 .chat-menu .disabled .mention-hint {
   white-space: normal;
+}
+
+/* In the menu's place while there is no list to show. */
+.chat-note {
+  padding: 6px 8px;
 }
 
 /* High contrast keeps the reason as plain as the other rows' text. */

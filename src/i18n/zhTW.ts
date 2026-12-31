@@ -212,6 +212,8 @@ export const zhTW: Strings = {
     mentionAll: '全部',
     mentionAllHint: '和整個團隊腦力激盪',
     chatsLabel: '其他對話',
+    chatsReading: '正在讀對話名單',
+    chatsUnreadable: '對話名單讀不到，按 Esc 保留文字，再按 Enter 送出',
     chatStates: { running: '執行中', open: '開著', closed: '未開啟' },
     recipient: {
       to: '送給',

@@ -98,7 +98,7 @@ function UserMessage({ message }: { message: ChatMessage }) {
           <MessageTime ts={message.createdAt} />
         </div>
         <div className="bubble">
-          {text && <Markdown text={text} />}
+          {text && <Markdown text={text} chats="chips" />}
           {images.length > 0 && (
             <div className="message-images">
               {images.map((p) => (
