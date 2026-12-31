@@ -406,6 +406,25 @@ export function fakeWebview() {
   };
 }
 
+/** A fake side bar view around a fake webview, open until the test closes it. */
+export function fakeView(webview = fakeWebview()) {
+  const listeners = new Set<() => void>();
+  const view = {
+    webview,
+    visible: true,
+    setVisible(value: boolean) {
+      view.visible = value;
+      for (const fn of listeners) fn();
+    },
+    onDidChangeVisibility(fn: () => void) {
+      listeners.add(fn);
+      return new Disposable(() => listeners.delete(fn));
+    },
+    onDidDispose: (_fn: () => void) => new Disposable(() => {}),
+  };
+  return view;
+}
+
 /** A fake editor panel around a fake webview, as VS Code hands one to a panel serializer. */
 export function fakePanel(viewColumn = 1) {
   const focusListeners = new Set<() => void>();
@@ -415,6 +434,7 @@ export function fakePanel(viewColumn = 1) {
     title: undefined as string | undefined,
     iconPath: undefined as unknown,
     active: false,
+    visible: true,
     disposed: false,
     viewColumn,
     reveals: 0,
@@ -425,6 +445,13 @@ export function fakePanel(viewColumn = 1) {
         for (const other of mock.panels) if (other !== panel && other.active) other.setActive(false);
       }
       panel.active = value;
+      if (value) panel.visible = true;
+      for (const fn of focusListeners) fn();
+    },
+    /** Another tab of its group goes over it, or it comes back without the focus. */
+    setVisible(value: boolean) {
+      panel.visible = value;
+      if (!value) panel.active = false;
       for (const fn of focusListeners) fn();
     },
     onDidChangeViewState(fn: () => void) {

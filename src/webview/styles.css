@@ -133,18 +133,44 @@ textarea:focus-visible {
   opacity: 0.45;
 }
 
-.avatar.pulse {
+/* A ring around a member at work. Only its opacity changes, which takes no repainting: a shadow that grew took one for
+   every frame. */
+.avatar.pulse,
+.agent-card.busy .avatar {
+  position: relative;
+}
+
+.avatar.pulse::after,
+.agent-card.busy .avatar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0 3.5px var(--agent, var(--accent));
+  opacity: 0.45;
+  pointer-events: none;
   animation: pulse 1.6s ease-in-out infinite;
+}
+
+/* The card's edge is 3px away. */
+.agent-card.busy .avatar::after {
+  box-shadow: 0 0 0 2.5px var(--agent);
 }
 
 @keyframes pulse {
   0%,
   100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--agent, var(--accent)) 55%, transparent);
+    opacity: 0.14;
   }
   50% {
-    box-shadow: 0 0 0 5px color-mix(in srgb, var(--agent, var(--accent)) 0%, transparent);
+    opacity: 0.52;
   }
+}
+
+/* The icon font turns this one smoothly and says so with `!important`. */
+.codicon-loading.codicon-modifier-spin {
+  animation-duration: 1.5s !important;
+  animation-timing-function: steps(30) !important;
 }
 
 /* ---------- Header ---------- */
@@ -234,10 +260,6 @@ textarea:focus-visible {
 
 .agent-card.busy {
   border-color: color-mix(in srgb, var(--agent) 65%, transparent);
-}
-
-.agent-card.busy .avatar {
-  animation: pulse 1.6s ease-in-out infinite;
 }
 
 .agent-card.off {
@@ -3173,8 +3195,8 @@ kbd {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .avatar.pulse,
-  .agent-pill.busy .avatar,
+  .avatar.pulse::after,
+  .agent-card.busy .avatar::after,
   .dots::after {
     animation: none;
   }

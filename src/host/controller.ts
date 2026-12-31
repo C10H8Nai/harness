@@ -126,6 +126,8 @@ export class Controller implements vscode.Disposable {
   private readonly sessions = new Set<ChatSession>();
   private readonly releasing = new Set<ChatSession>();
   private readonly readyViews = new WeakSet<vscode.Webview>();
+  /** Pages the user can't see now. By page rather than chat, since the side bar's page moves from one chat to another. */
+  private readonly unseen = new WeakSet<vscode.Webview>();
   private readonly dirty = new Set<ChatSession>();
   private sidebar: ChatSession;
   private target: ChatSession;
@@ -481,9 +483,14 @@ export class Controller implements vscode.Disposable {
   }
 
   /** 側邊欄的 webview 會留在原位，對應的 session 則可能移進編輯器。 */
-  attach(webview: vscode.Webview): vscode.Disposable {
+  attach(view: vscode.WebviewView): vscode.Disposable {
+    const { webview } = view;
+    const watch = () => this.sight(webview, view.visible, this.sidebar);
     const detach = this.connect(webview, () => this.sidebar);
+    watch();
+    const seen = view.onDidChangeVisibility(watch);
     return new vscode.Disposable(() => {
+      seen.dispose();
       detach.dispose();
       if (this.sidebar.webview === webview) this.sidebar.webview = undefined;
       this.takeDraft?.({ text: '', attachments: [] });
@@ -579,8 +586,12 @@ export class Controller implements vscode.Disposable {
   private bindPanel(session: ChatSession, panel: vscode.WebviewPanel): void {
     session.kind = 'panel';
     session.panel = panel;
+    // Not `active`: a tab beside the one in use, or in another window, is in view too.
+    const watch = () => this.sight(panel.webview, panel.visible, session);
+    watch();
     panel.onDidChangeViewState(() => {
       if (panel.active) this.focused(session);
+      watch();
     });
     panel.onDidDispose(() => {
       this.panelsByFocus = this.panelsByFocus.filter((s) => s !== session);
@@ -1401,7 +1412,24 @@ export class Controller implements vscode.Disposable {
 
   private emit(session: ChatSession): void {
     this.label(session);
-    if (session.webview) this.postState(session.webview, { ...this.viewState(session, true), looks: this.lookViews(session.webview) });
+    const { webview, prefs } = session;
+    if (!webview) return;
+    // Out of view, even working out what changed is wasted CPU (P01S35 D4).
+    if (this.unseen.has(webview) && !this.channel(webview).owes({ conversation: session.orch.conversation, prefs, returned: this.returned(session) })) return;
+    this.postState(webview, { ...this.viewState(session, true), looks: this.lookViews(webview) });
+  }
+
+  /** Notes whether a page is in view. Once it is again, it gets everything it missed at once. */
+  private sight(webview: vscode.Webview, visible: boolean, session: ChatSession): void {
+    if (visible !== this.unseen.has(webview)) return;
+    if (!visible) return void this.unseen.add(webview);
+    this.unseen.delete(webview);
+    this.emit(session);
+  }
+
+  /** Messages on their way back to the input, unless another window has the chat. */
+  private returned(session: ChatSession): NonNullable<ViewState['returned']> {
+    return this.store.blocked(session.orch.conversation) ? [] : session.orch.returned;
   }
 
   /** What each tab's icon shows now, so that it is set only when it changes. */
@@ -1434,7 +1462,7 @@ export class Controller implements vscode.Disposable {
     const page = desktop ? this.store.page(session.historyPages) : { history: this.store.list().slice(0, 100) };
     const busy = session.orch.busyAgents();
     const background = session.orch.backgroundRunning();
-    const returned = this.store.blocked(session.orch.conversation) ? [] : session.orch.returned;
+    const returned = this.returned(session);
     const team = this.available();
     return {
       ...(session.chatMissing && { chatMissing: true }),

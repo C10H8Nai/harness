@@ -50,6 +50,17 @@ export class ViewChannel {
     this.prior = undefined;
   }
 
+  /**
+   * Whether a page out of view still needs this state: it holds nothing yet to catch up from, VS Code would reopen the
+   * tab on the wrong chat or settings (core/restore.ts), or a message is on its way back to the input.
+   */
+  owes({ conversation, prefs, returned }: Pick<ViewState, 'conversation' | 'prefs' | 'returned'>): boolean {
+    const prior = this.prior;
+    if (!prior || prior.conversation.id !== conversation.id) return true;
+    if (!prior.conversation.messages.length !== !conversation.messages.length) return true;
+    return !!returned?.some((r) => !prior.returned?.some((had) => had.id === r.id)) || !isDeepStrictEqual(prior.prefs, prefs);
+  }
+
   frame(next: ViewState): StateFrame | undefined {
     const prior = this.prior;
     const chat = next.conversation;

@@ -17,6 +17,7 @@ import { newConversation } from '../core/orchestrator';
 import { ConversationStore } from '../host/store';
 import { ChatNumbers } from '../host/chatNumbers';
 import { BRIDGE_BRANDS } from '../host/cliBridges';
+import { silentCli } from './session-host';
 import * as vscode from './vscode-mock';
 import { t as i18n } from '../i18n';
 
@@ -59,13 +60,14 @@ function startHost(settings: Record<string, unknown> = {}) {
 
   activate(context);
   const webview = vscode.fakeWebview();
-  vscode.mock.viewProviders.get('harness.chat').resolveWebviewView({ webview, onDidDispose: () => {} });
+  const view = vscode.fakeView(webview);
+  vscode.mock.viewProviders.get('harness.chat').resolveWebviewView(view);
   const states = () => webview.posted.filter((m) => m.type === 'state').map((m) => m.state as ViewState);
   const last = () => states().at(-1);
   const dispose = () => {
     for (const d of context.subscriptions) d.dispose?.();
   };
-  return { root, webview, last, dispose, context };
+  return { root, webview, view, last, dispose, context };
 }
 
 test('view sync: incremental updates match full snapshots without repeating history or earlier output', () => {
@@ -151,6 +153,135 @@ test('view sync: a missed frame, a switched chat and a second view cannot mix or
   assert.deepEqual(receiver.receive(final), state);
   assert.equal(receiver.receive(final), undefined);
   assert.equal(new ViewChannel().frame(state)?.type, 'state');
+});
+
+/** Counts what a page is sent, and reads the last of it and the host's own state. */
+function watched(webview: ReturnType<typeof vscode.fakeWebview>) {
+  const frames: any[] = [];
+  const post = webview.postMessage;
+  webview.postMessage = (m) => {
+    if (m.type === 'state' || m.type === 'stateDelta') frames.push(JSON.parse(JSON.stringify(m)));
+    return post(m);
+  };
+  const shown = () => webview.posted.filter((m) => m.type === 'state').at(-1)?.state as ViewState;
+  const host = async () => {
+    await webview.send({ type: 'syncState', revision: -1 });
+    return shown();
+  };
+  return { frames, shown, host };
+}
+/** Longer than the host waits to put changes together. */
+const settled = () => new Promise((r) => setTimeout(r, 150));
+
+test('P01S35C01: a tab out of view gets nothing while it works, then all of it at once', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-unseen-'));
+  const release = join(dir, 'release');
+  const { last, webview, dispose } = startHost({ 'harness.agents.claude.path': silentCli({ calls: join(dir, 'calls'), release, early: true }) });
+  t.after(dispose);
+  await webview.send({ type: 'ready' });
+  await until(() => last()?.agents.every((a) => a.installed), 'agents');
+  await vscode.mock.commands.get('harness.newTab')!();
+  const tab = vscode.mock.panels.at(-1)!;
+  await vscode.mock.commands.get('harness.newTab')!();
+  assert.deepEqual([tab.active, tab.visible], [false, true], 'beside the tab in use');
+  const { frames, shown, host } = watched(tab.webview);
+  await tab.webview.send({ type: 'ready' });
+  const run = tab.webview.send({ type: 'send', text: '@claude fix the login', prefs: shown().prefs });
+  const answer = () => shown().conversation.messages.find((m) => m.agent === 'claude');
+  await until(() => answer()?.parts.some((p) => p.type === 'text'), 'the words of a tab in view without the focus');
+  await settled();
+
+  tab.setVisible(false);
+  frames.length = 0;
+  const label = JSON.stringify([tab.title, tab.iconPath]);
+  writeFileSync(release, '');
+  await run;
+  await until(() => JSON.stringify([tab.title, tab.iconPath]) !== label, 'its label follows the work');
+  await settled();
+  assert.deepEqual([frames.length, answer()?.status], [0, 'streaming']);
+
+  tab.setVisible(true);
+  assert.deepEqual([frames.length, frames[0]?.type, answer()?.status, shown().running], [1, 'stateDelta', 'done', false]);
+  const caught = shown();
+  assert.deepEqual(caught, await host(), 'nothing missing');
+  frames.length = 0;
+  tab.setVisible(true);
+  assert.equal(frames.length, 0, 'moving the focus sends nothing by itself');
+});
+
+test('P01S35C01: a tab out of view still hears what a reload or its input needs, once', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-unseen-'));
+  const release = join(dir, 'release');
+  const { last, webview, dispose, context } = startHost({ 'harness.agents.claude.path': silentCli({ calls: join(dir, 'calls'), release, early: true }) });
+  t.after(dispose);
+  await webview.send({ type: 'ready' });
+  await until(() => last()?.agents.every((a) => a.installed), 'agents');
+  await vscode.mock.commands.get('harness.newTab')!();
+  const tab = vscode.mock.panels.at(-1)!;
+  const { frames, shown, host } = watched(tab.webview);
+  const sent = async () => (await settled(), frames.splice(0).map((f) => f.type));
+  tab.setVisible(false);
+
+  await tab.webview.send({ type: 'ready' });
+  assert.deepEqual(await sent(), ['state'], 'a page that loads');
+  await tab.webview.send({ type: 'syncState', revision: -1 });
+  assert.deepEqual(await sent(), ['state'], 'a page that missed an update');
+  await tab.webview.send({ type: 'prefs', prefs: { ...shown().prefs, profile: 'max' } });
+  assert.deepEqual([await sent(), shown().prefs.profile], [['stateDelta'], 'max']);
+
+  const run = tab.webview.send({ type: 'send', text: '@claude fix the login', prefs: shown().prefs });
+  await until(() => shown().conversation.messages.length, 'the chat is no longer empty');
+  assert.equal((await sent()).length, 1, 'its first message, and nothing for the answer that follows');
+
+  await tab.webview.send({ type: 'send', text: '@claude and the logout', prefs: shown().prefs });
+  assert.deepEqual(await sent(), [], 'a message waiting its turn');
+  const [{ id }] = (await host()).queue;
+  frames.length = 0;
+  await tab.webview.send({ type: 'unqueue', id });
+  assert.deepEqual([await sent(), shown().returned], [['stateDelta'], [{ id, text: '@claude and the logout' }]], 'text on its way back');
+  await tab.webview.send({ type: 'returnedReceived', ids: [id] });
+  writeFileSync(release, '');
+  await run;
+  assert.deepEqual(await sent(), [], 'only once');
+
+  const phone = context.subscriptions.find((d: any) => d.telegram?.host).telegram.host;
+  const before = shown().conversation.id;
+  await phone.post({ type: 'newChat' });
+  assert.deepEqual([await sent(), shown().conversation.id !== before], [['state'], true], 'another chat in its place');
+  tab.setVisible(true);
+  const caught = shown();
+  assert.deepEqual(caught, await host());
+});
+
+test('P01S35C01: the side bar waits while it is closed, whichever chat it shows', async (t) => {
+  const { view, webview, dispose } = startHost();
+  t.after(dispose);
+  const { frames, shown, host } = watched(webview);
+  await webview.send({ type: 'ready' });
+  await until(() => shown()?.agents.every((a) => a.installed), 'agents');
+  await webview.send({ type: 'send', text: '@claude hi', prefs: shown().prefs });
+  await settled();
+  const chat = shown().conversation.id;
+  view.setVisible(false);
+  frames.length = 0;
+  await webview.send({ type: 'send', text: '@claude again', prefs: shown().prefs });
+  await settled();
+  assert.equal(frames.length, 0);
+
+  await vscode.mock.commands.get('harness.sidebar.newChat')!();
+  await settled();
+  assert.deepEqual([frames.map((f) => f.type), shown().conversation.id !== chat], [['state'], true]);
+  await webview.send({ type: 'openChat', id: chat });
+  await settled();
+  assert.deepEqual([frames.length, shown().conversation.id, shown().conversation.messages.length], [2, chat, 4]);
+  await webview.send({ type: 'send', text: '@claude once more', prefs: shown().prefs });
+  await settled();
+  assert.equal(frames.length, 2, 'the other chat waits in the same page too');
+
+  view.setVisible(true);
+  assert.deepEqual([frames.length, shown().conversation.messages.length], [3, 6]);
+  const caught = shown();
+  assert.deepEqual(caught, await host());
 });
 
 test('view sync: send a small patch for preferences and a snapshot on reconnect or a missed update', async () => {
@@ -2454,7 +2585,7 @@ test('shared controller: a busy chat cannot be mutated or selected by phone, the
     controllers.push(ctrl);
     await ctrl.init();
     const web = vscode.fakeWebview();
-    ctrl.attach(web as any);
+    ctrl.attach(vscode.fakeView(web) as any);
     await web.send({ type: 'ready' });
     const state = () => web.posted.filter(m => m.type === 'state').at(-1)?.state as ViewState;
     await until(() => state()?.conversation.id === chat.id, 'idle last chat');
