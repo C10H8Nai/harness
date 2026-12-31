@@ -12,4 +12,5 @@
 !dist/webview.js
 !dist/webview.css
 !dist/codicon.ttf
+!dist/THIRD_PARTY_NOTICES.txt
 !docs/cli-bridges/**

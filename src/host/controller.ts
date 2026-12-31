@@ -46,7 +46,7 @@ import {
 } from '../core/types';
 import { autoPicks, extraMembers, isBuiltIn, memberKey, registerMembers, type MemberProblem } from '../core/roster';
 import { locale, resolveLocale, setLocale, t } from '../i18n';
-import type { ChatMenuRow, ToHost, ToWebview } from '../protocol';
+import type { ToHost, ToWebview } from '../protocol';
 import { ViewChannel } from './viewChannel';
 import { LookStore } from './looks';
 import { BACK, quickInputUi, runAddMember, saveAutoPick, saveCliAgent, savedPaths, saveMember, type WizardUi } from './addMember';
@@ -1045,18 +1045,28 @@ export class Controller implements vscode.Disposable {
     if (m.type === 'listChats' || m.type === 'lookupChats' || m.type === 'revealChat') {
       if (phone || !view) return;
       const { project, chat } = m;
-      const current = () => !this.closing && session.webview === view && session.orch.conversation.id === chat && this.store.matches(project);
-      if (!current()) return;
+      const attached = () => !this.closing && session.webview === view && session.orch.conversation.id === chat;
+      const current = () => attached() && this.store.matches(project);
+      if (!attached()) return;
       const words = t().host.chats;
       if (m.type === 'listChats') {
-        const menu = await this.store.chatMenu(chat);
-        if (!current()) return;
-        const rows: ChatMenuRow[] = menu.map(({ number, name, speakers, running, open }) => ({
-          number, name, state: running ? 'running' : open ? 'open' : 'closed',
-          ...(speakers.length < 2 && { disabled: speakers.length ? words.only(agentName(speakers[0]) || speakers[0]) : words.none }),
-        }));
-        void view.postMessage({ type: 'chatMenu', project, chat, request: m.request, rows } satisfies ToWebview);
-      } else if (m.type === 'lookupChats') {
+        const reply: Extract<ToWebview, { type: 'chatMenu' }> = { type: 'chatMenu', project, chat, request: m.request, rows: [] };
+        try {
+          const menu = await this.store.chatMenu(chat, project);
+          if (menu.unreadable) reply.unreadable = true;
+          reply.rows = menu.rows.map(({ number, name, speakers, running, open }) => ({
+            number, name, state: running ? 'running' : open ? 'open' : 'closed',
+            ...(speakers.length < 2 && { disabled: speakers.length ? words.only(agentName(speakers[0]) || speakers[0]) : words.none }),
+          }));
+        } catch {
+          // Treating a failed lookup as an empty menu would let Enter send the draft.
+          reply.unreadable = true;
+        }
+        if (attached()) void view.postMessage(reply);
+        return;
+      }
+      if (!current()) return;
+      if (m.type === 'lookupChats') {
         const names = this.store.chatNames(chat, m.numbers);
         void view.postMessage({ type: 'chatNames', project, chat, request: m.request, names } satisfies ToWebview);
       } else {

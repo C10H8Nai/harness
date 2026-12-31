@@ -1,12 +1,19 @@
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { undo } from '@codemirror/commands';
+import { Transaction, type Text, type TransactionSpec } from '@codemirror/state';
+import type { ViewUpdate } from '@codemirror/view';
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { agentName, lookOf, mentionLabel, mentionTarget } from '../../core/appearance';
 import { usable } from '../../core/members';
 import { acceptDraft, appendDraft, chatMissingNote, draftOf } from '../../core/restore';
 import { pickedFor, roleAccess, ROLE_OF_MODE } from '../../core/roles';
-import { AGENT_LABELS, COMMAND_QUERY, commandName, parseNativeCommand, shownAutonomy, type AgentId, type AgentSession, type AgentView, type Autonomy, type ComposerDraft, type Mode, type NativeCommand, type PreferencePick, type Prefs, type Profile, type Role, type SendMode } from '../../core/types';
+import { AGENT_LABELS, COMMAND_QUERY, commandName, parseNativeCommand, shownAutonomy, type AgentId, type AgentSession, type AgentView, type Autonomy, type ComposerDraft, type DraftChip, type Mode, type NativeCommand, type PreferencePick, type Prefs, type Profile, type Role, type SendMode } from '../../core/types';
 import { t } from '../../i18n';
 import { IMAGE_FILE, isMedia } from '../../core/paths';
 import type { ChatMenuRow, ToWebview } from '../../protocol';
+import { chatKind, chatTags, endsTag, holdTag, keepTag, openTag, pickChat, settleTag, waitingTags } from '../chatChip';
+import { broughtIn, chipBefore, chipsIn, sentText, withChips } from '../chips';
+import { composing, createDraftField, type DraftEvents, type DraftField, type Hint } from '../draftView';
 import { usePreview } from '../previews';
 import { acceptsSuggestion, offeredSuggestion } from '../suggestion';
 // Not core/restore's appendDraft: a bridge draft keeps the user's input exactly as typed (P01S11C03).
@@ -58,6 +65,8 @@ interface Props {
   chat: string;
   /** Whose chats # lists; none without a shared history. */
   project?: string;
+  /** This chat's own. */
+  number?: number;
   /** Stop (button or Esc): the view may ask first what to stop (P01S14C02). */
   onStop?: () => void;
   /** Everything was asked to stop and hasn't ended yet. */
@@ -70,6 +79,9 @@ interface Props {
 const MENU_SIZE = 40;
 /** Chats not open that # lists before anything is typed: those used last. */
 const CLOSED_CHATS = 20;
+/** How long the list of chats may take (ms) before the view says it is being read, and before it counts as unreadable. */
+const LIST_SLOW = 150;
+const LIST_LATE = 1200;
 
 /** The rows of # for what was typed after it: a chat's number from its start, or any part of its name. */
 function chatOptions(rows: ChatMenuRow[], query: string): ChatMenuRow[] {
@@ -151,19 +163,45 @@ function attach(data: DataTransfer): boolean {
   return true;
 }
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ blocked, prefs, onPrefs, agents, running, pending, discussionAutonomy, sendMode, chatMissing, incomingDraft, suggestion, returned, commands, sessions, chat, project, onStop, stopping, above }, ref) {
+/** Typed, pasted, deleted, undone: what the user did in the field, not what the page wrote there. */
+const byUser = (update: ViewUpdate): boolean => did(update, 'input', 'delete', 'move', 'undo', 'redo');
+const did = (update: ViewUpdate, ...kinds: string[]): boolean => update.transactions.some((tr) => kinds.some((kind) => tr.isUserEvent(kind)));
+/** Where one character was typed, a new line included. Not for a paste, nor for what a menu wrote. */
+function typedAt(update: ViewUpdate): number | undefined {
+  if (!update.transactions.some((tr) => ['input', 'input.type'].includes(tr.annotation(Transaction.userEvent) ?? ''))) return undefined;
+  let at: number | undefined;
+  update.changes.iterChanges((_from, _to, start, end) => { at = end - start === 1 ? start : undefined; });
+  return at;
+}
+
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ blocked, prefs, onPrefs, agents, running, pending, discussionAutonomy, sendMode, chatMissing, incomingDraft, suggestion, returned, commands, sessions, chat, project, number, onStop, stopping, above }, ref) {
   const stop = onStop ?? (() => post({ type: 'stop' }));
-  const [text, setText] = useState(() => (loadUiState<{ draft: string }>().draft as string) ?? '');
+  const [{ text, chips }, setDraft] = useState(() => {
+    const { draft = '', chips = [] } = loadUiState<{ draft: string; chips: DraftChip[] }>();
+    return { text: draft, chips };
+  });
+  /** What goes out, and what everything about sending goes by. */
+  const words = sentText(text, chips);
   // The missing-chat note travels with the draft in the view's state (read before the first render, like the draft).
   const [keptNote, setKeptNote] = useState(() => loadUiState<{ chatMissingNote: boolean }>().chatMissingNote === true);
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
   const [slash, setSlash] = useState<{ agent: AgentId; query: string; start: number } | null>(null);
-  /** `#` and what follows it, up to the caret (P01S34 D5). `rows` are what the host answered to `request`. */
-  const [chatTag, setChatTag] = useState<{ query: string; start: number; request: string } | null>(null);
-  const [chatMenu, setChatMenu] = useState<{ request: string; rows: ChatMenuRow[] }>();
-  /** The arrow keys chose a row: Enter then takes it instead of sending. */
-  const [steered, setSteered] = useState(false);
-  const chatList = useRef<HTMLDivElement>(null);
+  /** `#` and what follows it, up to the caret (P01S34 D5). */
+  const [chatTag, setChatTag] = useState<{ query: string; start: number } | null>(null);
+  /** The list of chats last asked for: no `rows` until the host answers, and `waited` ms gone by so far. */
+  const [chatList, showChatList] = useState<{ request: string; rows?: ChatMenuRow[]; unreadable?: true; waited: number }>();
+  /** The same, for what happens before the page is rendered again. */
+  const listed = useRef<typeof chatList>();
+  const setChatList = (next: typeof chatList) => showChatList((listed.current = next));
+  const chatMenu = useRef<HTMLDivElement>(null);
+  /** The chats this one can ask, by number, as last listed. Not those of chips that came with a draft. */
+  const [chatNames] = useState(() => new Map<string, string>());
+  const [kinds] = useState(() => ({ chat: chatKind(chatNames) }));
+  /** The mouse chose the row. It has a say only once it really moves: a menu opening under it is no choice. */
+  const pointed = useRef(false);
+  const mouse = useRef({ at: '', moved: false });
+  /** A chip that just made itself, as long as nothing else is done: Backspace then takes it back. */
+  const fresh = useRef<{ doc: Text; caret: number }>();
   /** Why the typed command wasn't sent; cleared on the next edit. */
   const [cmdNote, setCmdNote] = useState('');
   const [active, setActive] = useState(0);
@@ -180,7 +218,29 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   useEffect(() => setPicked(undefined), [sendMode]);
   const ahead = (picked ?? sendMode) === 'steer';
   const sendWrap = useRef<HTMLDivElement>(null);
-  const area = useRef<HTMLTextAreaElement>(null);
+  const area = useRef<HTMLDivElement>(null);
+  /** The text field. It holds the draft; `text` is what the page knows of it. */
+  const field = useRef<DraftField>();
+  /** What the page does for the field's events, as of the last render. */
+  const latest = useRef<DraftEvents>();
+  const written = () => field.current?.view.state.doc.toString() ?? text;
+  const caretAt = () => field.current?.view.state.selection.main.head ?? text.length;
+  const focusInput = () => field.current?.view.focus();
+  /** Writes into the draft and leaves the caret after it. */
+  const put = (from: number, to: number, added: string, more?: TransactionSpec) => {
+    const view = field.current?.view;
+    if (!view) return;
+    const insert = view.state.toText(added);
+    view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, scrollIntoView: true, ...more });
+  };
+  /** Text that comes back goes after what is there, each as a paragraph of its own. */
+  const addBack = (texts: string[]) => {
+    for (const back of texts) {
+      const before = written();
+      const kept = before.trimEnd().length;
+      put(kept, before.length, appendDraft(before, back).slice(kept), { annotations: broughtIn.of(true) });
+    }
+  };
   // Taken-back texts already in the input: the host's list lags until it hears back.
   const taken = useRef(new Set<string>());
 
@@ -197,7 +257,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     const restore = ({ data }: MessageEvent) => {
       if (data?.type !== 'historyRejected' || typeof data.text !== 'string') return;
       const back = draftOf(data.text);
-      setText((current) => appendDraft(current, back.text));
+      addBack([back.text]);
       setAttachments((current) => [...new Set([...current, ...back.attachments])]);
     };
     window.addEventListener('message', restore);
@@ -206,40 +266,51 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
 
   useEffect(() => {
     const receive = ({ data }: MessageEvent<ToWebview>) => {
-      if (data?.type === 'chatMenu') setChatMenu({ request: data.request, rows: data.rows });
+      const asked = listed.current;
+      if (data?.type !== 'chatMenu' || data.request !== asked?.request) return;
+      if (!data.unreadable) chatNames.clear();
+      for (const { number, name, disabled } of data.rows) disabled ? chatNames.delete(String(number)) : chatNames.set(String(number), name);
+      setChatList({ ...asked, rows: data.rows, unreadable: data.unreadable });
+      settleTags();
+    };
+    const track = (e: MouseEvent) => {
+      const at = `${e.screenX},${e.screenY}`;
+      mouse.current = { at, moved: !!mouse.current.at && mouse.current.at !== at };
     };
     window.addEventListener('message', receive);
-    return () => window.removeEventListener('message', receive);
+    window.addEventListener('mousemove', track, true);
+    return () => {
+      window.removeEventListener('message', receive);
+      window.removeEventListener('mousemove', track, true);
+    };
   }, []);
-  useEffect(() => setChatTag(null), [chat, project]);
+  useEffect(() => {
+    setChatTag(null);
+    setChatList(undefined);
+    // Another chat: its own number was in the list of the last one.
+    chatNames.clear();
+    if (chips.length) askChats();
+  }, [chat, project]);
 
   useImperativeHandle(ref, () => ({
     takeDraft() {
       setHandoffRequested(true);
     },
     fill(value, mode) {
-      setText(value);
+      put(0, written().length, value);
       if (mode && mode !== prefs.mode) onPrefs({ ...prefs, mode });
-      requestAnimationFrame(() => {
-        area.current?.focus();
-        area.current?.setSelectionRange(value.length, value.length);
-      });
+      requestAnimationFrame(focusInput);
     },
     mention(name) {
       const tag = `@${name} `;
-      if (!text.startsWith(tag)) setText(tag + text);
-      requestAnimationFrame(() => {
-        area.current?.focus();
-        area.current?.setSelectionRange(tag.length, tag.length);
-      });
+      if (written().startsWith(tag)) field.current?.view.dispatch({ selection: { anchor: tag.length }, scrollIntoView: true });
+      else put(0, 0, tag);
+      requestAnimationFrame(focusInput);
     },
     append(added) {
-      const value = appendAsTyped(text, added);
-      setText(value);
-      requestAnimationFrame(() => {
-        area.current?.focus();
-        area.current?.setSelectionRange(value.length, value.length);
-      });
+      const before = written();
+      put(before.length, before.length, appendAsTyped(before, added).slice(before.length));
+      requestAnimationFrame(focusInput);
     },
     attach(image) {
       setAttaching((n) => n + 1);
@@ -249,25 +320,30 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
 
   useEffect(() => {
     if (note !== keptNote) setKeptNote(note);
-    saveUiState({ draft: text, attachments, chatMissingNote: note });
-  }, [text, attachments, note]);
+    saveUiState({ draft: text, chips, attachments, chatMissingNote: note });
+  }, [text, chips, attachments, note]);
 
   useEffect(() => {
     if (!incomingDraft) return;
-    setText((current) => acceptDraft(current, incomingDraft.text));
+    const before = written();
+    if (!before) {
+      const { chips = [] } = incomingDraft;
+      if (chips.length) askChats();
+      put(0, 0, acceptDraft(before, incomingDraft.text), { effects: withChips(chips), annotations: Transaction.addToHistory.of(false) });
+    }
     setAttachments((current) => [...new Set([...current, ...incomingDraft.attachments])]);
     post({ type: 'draftReceived' });
   }, [incomingDraft]);
 
   useEffect(() => {
     if (!handoffRequested || attaching) return;
-    post({ type: 'sidebarDraft', draft: { text, attachments } });
-    saveUiState({ draft: '', attachments: [], chatMissingNote: false });
-    setText('');
+    post({ type: 'sidebarDraft', draft: { text, attachments, chips } });
+    saveUiState({ draft: '', chips: [], attachments: [], chatMissingNote: false });
+    field.current?.clear();
     setAttachments([]);
     setKeptNote(false);
     setHandoffRequested(false);
-  }, [handoffRequested, attaching, text, attachments]);
+  }, [handoffRequested, attaching, text, chips, attachments]);
 
   useEffect(() => {
     const fresh = (returned ?? []).filter((r) => !taken.current.has(r.id));
@@ -275,7 +351,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     for (const r of fresh) taken.current.add(r.id);
     // The files a message carried come back to the draft's attachments, its words after the draft.
     const back = fresh.map((r) => draftOf(r.text));
-    setText((current) => back.reduce((draft, d) => (d.text ? appendDraft(draft, d.text) : draft), current));
+    addBack(back.flatMap((d) => d.text || []));
     setAttachments((current) => [...new Set([...current, ...back.flatMap((d) => d.attachments)])]);
     post({ type: 'returnedReceived', ids: fresh.map((r) => r.id) });
   }, [returned]);
@@ -286,16 +362,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   }, [chatMissing]);
 
   useEffect(() => {
-    const el = area.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
-  }, [text]);
-
-  useEffect(() => {
     if (!sendMenu) return;
     const onDown = (e: MouseEvent) => !sendWrap.current?.contains(e.target as Node) && setSendMenu(false);
-    const onKey = (e: globalThis.KeyboardEvent) => e.key === 'Escape' && setSendMenu(false);
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setSendMenu(false);
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
     return () => {
@@ -309,7 +378,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
       // VS Code refocuses the webview before running Copy from its context menu.
       // Moving focus to the composer here would discard the transcript selection.
       if (document.activeElement === document.body && window.getSelection()?.isCollapsed !== false) {
-        area.current?.focus();
+        focusInput();
       }
     };
     window.addEventListener('focus', focus);
@@ -325,7 +394,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
       const { paths } = e.data;
       setAttaching((n) => Math.max(0, n - 1));
       setAttachments((cur) => [...cur, ...paths.filter((p) => !cur.includes(p))]);
-      area.current?.focus();
+      focusInput();
     };
     const onDragOver = (e: DragEvent) => {
       if (!e.dataTransfer || !carriesFiles(e.dataTransfer)) return;
@@ -372,7 +441,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   };
   const roleWarning = pickAgain(ROLE_OF_MODE[prefs.mode]);
   // Attachments go at the end of the message, one path in backticks per line: the chat shows the images among them as pictures.
-  const body = [text.trim(), attachments.map((p) => `\`${p}\``).join('\n')].filter(Boolean).join('\n\n');
+  const body = [words.trim(), attachments.map((p) => `\`${p}\``).join('\n')].filter(Boolean).join('\n\n');
   const options: MentionOption[] = [
     ...agents.map((a) => ({
       id: a.id,
@@ -385,8 +454,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     { id: 'all', label: c.mentionAll, hint: c.mentionAllHint, mention: 'all' } as MentionOption,
   ].filter((o) => !mention || [o.id, o.label, ...(o.aliases ?? [])].some((n) => n.toLowerCase().startsWith(mention.query.toLowerCase())));
 
-  const updateMention = (value: string, caret: number) => {
-    const m = /(?:^|[\s\p{Lo}])@([\p{L}\p{N}_-]*)$/u.exec(value.slice(0, caret));
+  const updateMention = (value: string, caret: number, last: number) => {
+    // A chip's name isn't typed: what follows it starts like a line.
+    const m = /(?:^|[\s\p{Lo}])@([\p{L}\p{N}_-]*)$/u.exec(value.slice(last, caret));
     if (m) {
       setMention({ query: m[1], start: caret - m[1].length - 1 });
       setActive(0);
@@ -394,37 +464,89 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
       setMention(null);
     }
     updateSlash(value, caret);
-    updateChatTag(value, caret);
   };
 
-  // As @, at the start of a line, after a space or after Chinese: `C#` and the # of an address stay text. The list is asked for each time it opens.
-  const updateChatTag = (value: string, caret: number) => {
-    const m = project ? /(?:^|[\s\p{Lo}])#([^\s#@]*)$/u.exec(value.slice(0, caret)) : null;
-    const start = caret - (m ? m[1].length + 1 : 0);
-    // An address can have Chinese in it too. It ends at a space or at full-width punctuation.
-    if (!m || !project || /:\/\/[^\s\u3000-\u303f\uff00-\uff65]*$/.test(value.slice(0, start))) return setChatTag(null);
-    const request = chatTag?.request ?? crypto.randomUUID();
-    if (!chatTag) post({ type: 'listChats', project, chat, request });
-    setChatTag({ query: m[1], start, request });
-    setSteered(false);
+  /** The list is asked for each time the menu opens, or a number was typed without it, and for a draft with chips: one cut from it is known when it is pasted. */
+  const askChats = () => {
+    if (!project) return;
+    const request = crypto.randomUUID();
+    post({ type: 'listChats', project, chat, request });
+    setChatList({ request, waited: 0 });
+    for (const waited of [LIST_SLOW, LIST_LATE]) {
+      setTimeout(() => {
+        const now = listed.current;
+        if (now?.request === request && !now.rows) setChatList({ ...now, waited });
+      }, waited);
+    }
+  };
+  const updateChatTag = () => {
+    const view = field.current?.view;
+    const tag = project && view && openTag(view.state, caretAt());
+    if (!tag) return setChatTag(null);
+    if (!chatTag) askChats();
+    setChatTag(tag);
+    pointed.current = false;
     setActive(-1);
   };
-  const chatRows = chatTag && chatMenu?.request === chatTag.request ? chatOptions(chatMenu.rows, chatTag.query) : [];
+  const chatRows = chatTag && chatList?.rows ? chatOptions(chatList.rows, chatTag.query) : [];
+  // This chat's own number asks nobody, so it is no row's and waits for no list.
+  const ownTag = !!number && chatTag?.query === String(number);
   // Until a row is chosen, the number typed out in full is the one meant, and no other when it can't be asked. Else the first that can.
   const typedChat = chatRows.findIndex((r) => String(r.number) === chatTag?.query);
-  const chatAt = active >= 0 ? active : typedChat < 0 ? chatRows.findIndex((r) => !r.disabled) : chatRows[typedChat].disabled ? -1 : typedChat;
+  const chatAt = active >= 0 ? active : ownTag ? -1 : typedChat < 0 ? chatRows.findIndex((r) => !r.disabled) : chatRows[typedChat].disabled ? -1 : typedChat;
   useEffect(() => {
-    if (steered) chatList.current?.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
-  }, [steered, chatAt]);
+    if (!pointed.current) chatMenu.current?.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
+  }, [chatTag, chatRows.length, chatAt]);
+
+  const canPick = chatRows.some((r) => !r.disabled);
+  const waiting = () => (field.current ? waitingTags(field.current.view.state).map((w) => w.start) : []);
+  /** Why Enter must not send yet: what `#2` means isn't known, whether it is still being typed or finished. Esc keeps it as text. */
+  const chatsUnknown = (): 'waiting' | 'unreadable' | undefined => {
+    const now = listed.current;
+    if (!now || !((chatTag && !ownTag && !canPick) || waiting().length)) return undefined;
+    if (now.rows ? now.unreadable : now.waited >= LIST_LATE) return 'unreadable';
+    return now.rows ? undefined : 'waiting';
+  };
+  // The rows to pick from come first.
+  const unknown = canPick ? undefined : chatsUnknown();
+  const chatNote = unknown === 'unreadable' ? c.chatsUnreadable : unknown && chatList!.waited >= LIST_SLOW ? c.chatsReading : '';
 
   const chatTagEnd = chatTag ? chatTag.start + 1 + chatTag.query.length : 0;
   const insertChat = (row: ChatMenuRow) => {
-    if (!chatTag || row.disabled) return;
-    const tag = `#${row.number} ${row.name && row.name + ' '}`;
-    setText(text.slice(0, chatTag.start) + tag + text.slice(chatTagEnd));
+    const view = field.current?.view;
+    if (!chatTag || row.disabled || !view || composing(view)) return;
+    view.dispatch(pickChat(view.state, kinds.chat, row, chatTag.start, chatTagEnd));
     setChatTag(null);
-    const pos = chatTag.start + tag.length;
-    requestAnimationFrame(() => area.current?.setSelectionRange(pos, pos));
+  };
+
+  /** Numbers ended by what was typed from `from` to `to` turn into chips, now or once the list is here. */
+  const endTags = (from: number, to: number) => {
+    const view = field.current?.view;
+    if (!view || !project) return;
+    for (let at = from; at < to; at++) {
+      const tag = endsTag(view.state.sliceDoc(at, at + 1)) && openTag(view.state, at);
+      if (!tag || !/^[1-9]\d*$/.test(tag.query) || tag.query === String(number)) continue;
+      if (chatTag?.start !== tag.start) askChats();
+      view.dispatch({ effects: holdTag.of(tag.start) });
+      noteChats();
+    }
+    settleTags();
+  };
+  /** Which numbers wait is known to the field alone: has the page look again. */
+  const noteChats = () => setChatList(listed.current && { ...listed.current });
+  const settleTags = () => {
+    const view = field.current?.view;
+    const { rows, unreadable } = listed.current ?? {};
+    if (!view || !rows || composing(view)) return;
+    const known = rows.filter((r) => !r.disabled);
+    // From the last one: a chip moves only what comes after it.
+    for (const start of [...view.state.field(chatTags).held].sort((a, b) => b - a)) {
+      const count = chipsIn(view.state).length;
+      view.dispatch(settleTag(view.state, kinds.chat, known, start, unreadable));
+      const caret = caretAt();
+      const made = chipsIn(view.state);
+      if (made.length > count && made.some((c) => c.to === caret - 1)) fresh.current = { doc: view.state.doc, caret };
+    }
   };
 
   /** The member a message is addressed to, by any name it answers to, when its CLI lists commands. */
@@ -432,7 +554,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     const id = mentionTarget(name);
     return agents.find((a) => a.commands && a.id === id);
   };
-  const cmd = parseNativeCommand(text);
+  const cmd = parseNativeCommand(words);
   const runner = cmd?.mention ? commandMember(cmd.mention) : undefined;
   // Read from the message as it will be sent: what is shown is what happens.
   const recipientsOf = (priority: boolean) => draftRecipients(body, prefs, agents, follow, running && priority, runner?.id, discussionAutonomy);
@@ -469,12 +591,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
 
   const insertCommand = (o: NativeCommand) => {
     if (!slash || blockedReason(o, slashLabel)) return;
-    const caret = area.current?.selectionStart ?? text.length;
-    const next = `${text.slice(0, slash.start)}/${o.name} ${text.slice(caret)}`;
-    setText(next);
+    put(slash.start, caretAt(), `/${o.name} `);
     setSlash(null);
-    const pos = slash.start + o.name.length + 2;
-    requestAnimationFrame(() => area.current?.setSelectionRange(pos, pos));
   };
 
   /** Why `@member /name` can't be sent now; undefined when it can. Nothing unlisted goes out as a prompt. */
@@ -499,12 +617,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
 
   const insertMention = (opt: MentionOption) => {
     if (!mention || opt.disabled) return;
-    const caret = area.current?.selectionStart ?? text.length;
-    const next = `${text.slice(0, mention.start)}@${opt.mention} ${text.slice(caret)}`;
-    setText(next);
+    put(mention.start, caretAt(), `@${opt.mention} `);
     setMention(null);
-    const pos = mention.start + opt.mention.length + 2;
-    requestAnimationFrame(() => area.current?.setSelectionRange(pos, pos));
   };
 
   /** `priority`: "Send ahead" for this message (P01S04); the mode Enter uses is `ahead`. */
@@ -521,8 +635,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
       const problem = commandProblem(runner, cmd.name, cmd.args);
       if (problem) return setCmdNote(problem);
       // A command runs at once and carries no files: the attachments stay on the draft for the next message.
-      post({ type: 'nativeCommand', text: text.trim(), agent: runner.id, name: cmd.name, args: cmd.args, prefs, chat });
-      setText('');
+      post({ type: 'nativeCommand', text: words.trim(), agent: runner.id, name: cmd.name, args: cmd.args, prefs, chat });
+      field.current?.clear();
       setMention(null);
       setSlash(null);
       setChatTag(null);
@@ -533,7 +647,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     const to = recipientsOf(priority)?.follow;
     post({ type: 'send', text: body, prefs, ...(to && { to }), ...(priority && { priority: true }) });
     if (prefs.mode === 'auto') setFollow(nextFollow(body, agents, follow));
-    setText('');
+    field.current?.clear();
     setAttachments([]);
     setMention(null);
     setSlash(null);
@@ -543,97 +657,157 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     setPicked(mode);
     post({ type: 'sendMode', mode });
     setSendMenu(false);
-    area.current?.focus();
+    focusInput();
   };
 
-  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+  /** Not called while an input method is composing. True when the key is taken. */
+  const onKey = (e: KeyboardEvent): boolean => {
+    const view = field.current!.view;
+    const plain = !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey;
+    const { empty, head } = view.state.selection.main;
+    if (e.key === 'Backspace' && plain && empty && fresh.current?.doc === view.state.doc && fresh.current.caret === head) return undo(view);
     if (slash && slashOptions.length) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
         setActive((i) => (i + (e.key === 'ArrowDown' ? 1 : slashOptions.length - 1)) % slashOptions.length);
-        return;
+        return true;
       }
       const picked = slashOptions[Math.min(active, slashOptions.length - 1)];
       // Enter on a name typed out in full sends it; otherwise Enter and Tab complete the highlighted one.
       const typed = e.key === 'Enter' && picked.name === slash.query;
-      if (((e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) || e.key === 'Tab') && !typed) {
-        e.preventDefault();
+      if (((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') && !typed) {
         insertCommand(picked);
-        return;
+        return true;
       }
     }
     if (slash && e.key === 'Escape') {
-      e.preventDefault();
       setSlash(null);
-      return;
+      return true;
     }
     // Give the open mention menu first use of Tab and Enter so completing a name keeps the draft.
     if (mention && options.length) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
         setActive((i) => (i + (e.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length);
-        return;
+        return true;
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
-        e.preventDefault();
         insertMention(options[active]);
-        return;
+        return true;
       }
       if (e.key === 'Escape') {
-        e.preventDefault();
         setMention(null);
-        return;
+        return true;
       }
     }
-    if (chatRows.length && !e.nativeEvent.isComposing) {
+    if (chatRows.length) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
         // Rows that can't be asked are passed over; with no other, there is nothing to choose.
-        if (chatRows.every((r) => r.disabled)) return;
+        if (chatRows.every((r) => r.disabled)) return true;
         const step = e.key === 'ArrowDown' ? 1 : chatRows.length - 1;
         let next = Math.max(chatAt, e.key === 'ArrowDown' ? -1 : 0);
         do next = (next + step) % chatRows.length;
         while (chatRows[next].disabled);
+        pointed.current = false;
         setActive(next);
-        setSteered(true);
-        return;
+        return true;
       }
-      if (e.key === 'Tab' && !e.shiftKey) {
-        e.preventDefault();
-        if (chatRows[chatAt]) insertChat(chatRows[chatAt]);
-        return;
-      }
-      // "Fix must-fix #2" ends in a number and is sent as it is: Enter takes a row only once one is chosen, or before any digit.
-      if (e.key === 'Enter' && !e.shiftKey && !e.altKey && chatRows[chatAt] && (steered || !/^\d/.test(chatTag!.query))) {
-        e.preventDefault();
+      // Enter takes what is highlighted, also after a number: "ask #2" must not go out half written. Esc keeps the text.
+      if ((e.key === 'Tab' || (e.key === 'Enter' && !e.altKey)) && !e.shiftKey && chatRows[chatAt]) {
         insertChat(chatRows[chatAt]);
-        return;
+        return true;
       }
-      if (e.key === 'Escape') {
-        e.preventDefault();
+    }
+    const unknown = chatsUnknown();
+    if (e.key === 'Escape' && (chatRows.length || unknown)) {
+      view.dispatch({ effects: [...(chatTag ? [chatTag.start] : []), ...(canPick ? [] : waiting())].map((at) => keepTag.of(at)) });
+      setChatTag(null);
+      noteChats();
+      return true;
+    }
+    if (e.key === 'Tab' && !e.shiftKey && chatTag && (chatRows.length || unknown)) return true;
+    // Not remembered either: once the list is here, the user looks at it and presses again.
+    if (e.key === 'Enter' && !e.shiftKey && !e.altKey && unknown) return true;
+    // Emptying a draft by holding the key down doesn't count: a press of its own does.
+    if (e.key === 'Backspace' && !text && !e.repeat && follow.length) {
+      setFollow([]);
+      return true;
+    }
+    if (offer && acceptsSuggestion(e)) {
+      // The caret ends up after it, so the CEO can edit before sending.
+      put(0, 0, offer);
+      return true;
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      // Alt+Enter: the other mode, for this message only.
+      send(e.altKey ? !ahead : ahead);
+      return true;
+    }
+    if (e.key === 'Escape' && running && !stopping) stop();
+    return false;
+  };
+
+  const hintText = offer ?? (prefs.mode === 'auto' ? c.autoPlaceholder(agents.filter(usable).map((a) => `@${mentionLabel(a.id)}`)) : c.placeholders[prefs.mode]);
+  const hint: Hint = { text: hintText, drawn: !!offer };
+  latest.current = {
+    change(update) {
+      const { state, view } = update;
+      const now = { text: state.doc.toString(), chips: chipsIn(state) };
+      if (!byUser(update)) {
+        setDraft(now);
+        // It moved the caret, and maybe the tag.
         setChatTag(null);
         return;
       }
-    }
-    // Emptying a draft by holding the key down doesn't count: a press of its own does.
-    if (e.key === 'Backspace' && !text && !e.repeat && !e.nativeEvent.isComposing && follow.length) {
-      setFollow([]);
-      return;
-    }
-    if (offer && acceptsSuggestion(e)) {
-      // Setting a controlled textarea's value puts the caret at the end, so the CEO can edit before sending.
-      e.preventDefault();
-      setText(offer);
-      return;
-    }
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-      e.preventDefault();
-      // Alt+Enter: the other mode, for this message only.
-      send(e.altKey ? !ahead : ahead);
-    } else if (e.key === 'Escape' && running && !stopping) {
-      stop();
-    }
+      const caret = state.selection.main.head;
+      // At once: the next key may come before React would have rendered this one.
+      flushSync(() => {
+        setDraft(now);
+        setCmdNote('');
+        updateMention(now.text, caret, chipBefore(now.chips, caret));
+        // An undone chip is back to the text it came from: that is no one typing it.
+        if (did(update, 'undo', 'redo')) setChatTag(null);
+        // The menu stays as it is until the input method is done.
+        else if (!composing(view)) updateChatTag();
+      });
+      const typed = typedAt(update);
+      if (typed !== undefined && !composing(view)) endTags(typed, typed + 1);
+    },
+    // The menu is for the tag being typed: a caret moved away from it closes the menu.
+    move(update) {
+      fresh.current = undefined;
+      if (chatTag && !composing(update.view) && update.state.selection.main.from !== chatTagEnd) setChatTag(null);
+    },
+    composed(from) {
+      const view = field.current!.view;
+      const to = caretAt();
+      if (!composing(view)) flushSync(updateChatTag);
+      endTags(from, to);
+    },
+    key: onKey,
+    paste(event) {
+      // A screenshot or a copied file. Text copied from an office app also carries a picture of itself: keep the text.
+      const data = event.clipboardData;
+      if (!data?.files.length || data.getData('text/plain') || !attach(data)) return false;
+      setAttaching((n) => n + 1);
+      return true;
+    },
+    takesDrop: carriesFiles,
+    blur: () =>
+      void setTimeout(() => {
+        // Back in the input already: a menu open now was opened since.
+        if (field.current?.view.hasFocus) return;
+        setMention(null);
+        setSlash(null);
+        setChatTag(null);
+      }, 100),
   };
+  useLayoutEffect(() => {
+    const made = createDraftField(area.current!, { text, chips }, hint, kinds, () => latest.current!, chatTags);
+    field.current = made;
+    // A saved chip that doesn't match the text is not one.
+    setDraft({ text: made.view.state.doc.toString(), chips: chipsIn(made.view.state) });
+    return () => made.view.destroy();
+  }, []);
+  useLayoutEffect(() => field.current?.hint(hint), [hint.text, hint.drawn]);
 
   return (
     <div className="composer">
@@ -724,8 +898,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
             ))}
           </div>
         )}
-        {chatRows.length > 0 && (
-          <div className="mention-menu command-menu chat-menu" role="listbox" aria-label={c.chatsLabel} ref={chatList} onMouseDown={(e) => e.preventDefault()}>
+        {chatRows.length > 0 && !chatNote && (
+          <div className="mention-menu command-menu chat-menu" role="listbox" aria-label={c.chatsLabel} ref={chatMenu} onMouseDown={(e) => e.preventDefault()}>
             {chatRows.map((r, i) => (
               <button
                 key={r.number}
@@ -735,13 +909,22 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
                 className={cx('mention-option', i === chatAt && 'active', r.disabled && 'disabled', i > 0 && r.state === 'closed' && chatRows[i - 1].state !== 'closed' && 'apart')}
                 title={r.name}
                 onMouseDown={() => insertChat(r)}
-                onMouseMove={() => !r.disabled && setActive(i)}
+                onMouseMove={() => {
+                  if (!mouse.current.moved || r.disabled) return;
+                  pointed.current = true;
+                  setActive(i);
+                }}
               >
                 <ChatNumber number={r.number} />
                 <span className="mention-label">{r.name}</span>
                 <span className="mention-hint">{r.disabled ?? c.chatStates[r.state]}</span>
               </button>
             ))}
+          </div>
+        )}
+        {chatNote && (
+          <div className="mention-menu chat-note" role="status" onMouseDown={(e) => e.preventDefault()}>
+            {chatNote}
           </div>
         )}
         {recipients && (
@@ -768,55 +951,20 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
               ))
             )}
             {recipients.held && (
-              <button className="icon-button subtle" title={c.recipient.back} onClick={() => { setFollow([]); area.current?.focus(); }}>
+              <button className="icon-button subtle" title={c.recipient.back} onClick={() => { setFollow([]); focusInput(); }}>
                 <i className="codicon codicon-close" />
               </button>
             )}
           </div>
         )}
         <div className={cx('input-field', offer && 'offering')}>
-          {/* A native placeholder can't be clamped to two lines, so the suggestion is drawn over the empty textarea. */}
+          {/* A placeholder can't be clamped to two lines, so the suggestion is drawn over the empty field. */}
           {offer && (
             <div className="suggestion-ghost" aria-hidden="true">
               {offer}
             </div>
           )}
-          <textarea
-            ref={area}
-            value={text}
-            rows={1}
-            placeholder={
-              offer
-                ? ''
-                : prefs.mode === 'auto'
-                  ? c.autoPlaceholder(agents.filter(usable).map((a) => `@${mentionLabel(a.id)}`))
-                  : c.placeholders[prefs.mode]
-            }
-            aria-placeholder={offer}
-            onChange={(e) => {
-              setText(e.target.value);
-              setCmdNote('');
-              updateMention(e.target.value, e.target.selectionStart);
-            }}
-            // The menu is for the tag being typed: a caret moved away from it closes the menu.
-            onSelect={(e) => { if (chatTag && e.currentTarget.selectionStart !== chatTagEnd) setChatTag(null); }}
-            onKeyDown={onKeyDown}
-            onPaste={(e) => {
-              // A screenshot or a copied file. Text copied from an office app also carries a picture of itself: keep the text.
-              if (!e.clipboardData.files.length || e.clipboardData.getData('text/plain') || !attach(e.clipboardData)) return;
-              e.preventDefault();
-              setAttaching((n) => n + 1);
-            }}
-            onBlur={() =>
-              setTimeout(() => {
-                // Back in the input already: a menu open now was opened since.
-                if (document.hasFocus() && document.activeElement === area.current) return;
-                setMention(null);
-                setSlash(null);
-                setChatTag(null);
-              }, 100)
-            }
-          />
+          <div className="draft" ref={area} />
         </div>
         <div className="input-actions">
           {offer && (
@@ -1034,7 +1182,7 @@ function Picker<T extends string>({
  * Arrow keys in a picker's menu: up and down move between the options, right and left between an option and the
  * control on its right (P01S08).
  */
-function onMenuKey(e: KeyboardEvent<HTMLDivElement>): void {
+function onMenuKey(e: ReactKeyboardEvent<HTMLDivElement>): void {
   const at = e.target as HTMLElement;
   const rows = [...e.currentTarget.children].filter((el): el is HTMLElement => el.matches('.picker-option, .picker-row'));
   const row = rows.find((r) => r === at || r.contains(at));

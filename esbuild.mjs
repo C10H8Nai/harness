@@ -1,5 +1,6 @@
 import * as esbuild from 'esbuild';
-import { readdirSync, rmSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const watch = process.argv.includes('--watch');
 const production = process.argv.includes('--production');
@@ -49,6 +50,34 @@ const testBuild = () => ({
   inject: ['src/test/temp.ts'],
 });
 
+function writeNotices(builds) {
+  const packages = new Set();
+  for (const { metafile } of builds) {
+    // Inspect every emitted output, including CSS and font files, after tree shaking.
+    for (const { inputs } of Object.values(metafile.outputs)) {
+      for (const file of Object.keys(inputs)) {
+        const root = file.match(/^(?:.*\/)?node_modules\/(?:@[^/]+\/)?[^/]+/);
+        if (root) packages.add(root[0]);
+      }
+    }
+  }
+
+  const notices = [];
+  for (const root of [...packages].sort()) {
+    const { name, version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    // Some packages license their artwork and code separately (LICENSE and LICENSE-CODE).
+    const files = readdirSync(root).filter(file => /^licen[cs]e(?:-[\w-]+)?(?:\.(?:md|txt))?$/i.test(file)).sort();
+    if (!files.length) throw new Error('Missing LICENSE for ' + name);
+    notices.push('=== ' + name + '@' + version + ' ===');
+    for (const file of files) {
+      const text = readFileSync(join(root, file), 'utf8');
+      if (!text.trim()) throw new Error('Empty ' + file + ' for ' + name);
+      notices.push('--- ' + file + ' ---\n' + text);
+    }
+  }
+  writeFileSync('dist/THIRD_PARTY_NOTICES.txt', notices.join('\n\n') + '\n');
+}
+
 const configs = tests ? [testBuild()] : [extension, webview];
 // `npm test` runs every file in dist-test: drop the ones another branch built.
 if (tests) rmSync('dist-test', { recursive: true, force: true });
@@ -56,5 +85,6 @@ if (tests) rmSync('dist-test', { recursive: true, force: true });
 if (watch) {
   for (const cfg of configs) await (await esbuild.context(cfg)).watch();
 } else {
-  await Promise.all(configs.map((cfg) => esbuild.build(cfg)));
+  const builds = await Promise.all(configs.map((cfg) => esbuild.build({ ...cfg, metafile: !tests })));
+  if (!tests) writeNotices(builds);
 }

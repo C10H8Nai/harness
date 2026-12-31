@@ -205,6 +205,8 @@ export const ru: Strings = {
     mentionAll: 'Все',
     mentionAllHint: 'брейншторм всей командой',
     chatsLabel: 'Другие чаты',
+    chatsReading: 'Читаю список чатов…',
+    chatsUnreadable: 'Не удалось прочитать список чатов. Нажмите Esc, чтобы оставить текст, затем Enter, чтобы отправить.',
     chatStates: { running: 'в работе', open: 'открыт', closed: 'не открыт' },
     recipient: {
       to: 'Кому:',

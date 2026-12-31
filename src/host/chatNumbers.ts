@@ -78,22 +78,27 @@ export class ChatNumbers {
     return task;
   }
 
-  refresh(): Promise<void> {
-    this.queue = this.queue.then(async () => {
+  /** Report this read's reliability separately from the persistent corruption warning. */
+  refresh(): Promise<boolean> {
+    const task = this.queue.then(async () => {
       const tags = await Promise.all([PRIMARY, BACKUP, RECEIPT].map(async name => {
         const f = await stat(join(this.dir, name), { bigint: true }).catch(missing);
         return f && [f.ino, f.size, f.mtimeNs, f.ctimeNs].join('/');
       }));
       const tag = tags.join('|');
-      if (tag === this.tag) return;
-      this.publish(await this.snapshot());
-      this.tag = tag;
+      if (tag !== this.tag) {
+        this.publish(await this.snapshot());
+        this.tag = tag;
+      }
+      return !this.damaged;
     }).catch(() => {
       // A busy file is not evidence of corruption. Retry even if the next stat looks unchanged.
       this.synced = false;
       this.tag = undefined;
+      return false;
     });
-    return this.queue;
+    this.queue = task.then(() => {});
+    return task;
   }
 
   private async snapshot(): Promise<Snapshot | undefined> {

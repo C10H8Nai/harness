@@ -5,7 +5,7 @@ import { exhaustedUntil, spentUntil } from '../core/quota';
 import { agentName, setLooks } from '../core/appearance';
 import { panelMemory } from '../core/restore';
 import { registerMembers } from '../core/roster';
-import { waitingForUser, sameStopWork, stopWork, type QuestionCard, type ChatMessage, type Mode, type PreferencePick, type Prefs, type ViewState } from '../core/types';
+import { waitingForUser, sameStopWork, stopWork, type QuestionCard, type ChatMessage, type DraftChip, type Mode, type PreferencePick, type Prefs, type ViewState } from '../core/types';
 import { setLocale, t } from '../i18n';
 import type { ToWebview } from '../protocol';
 import { ViewReceiver } from '../viewSync';
@@ -102,9 +102,9 @@ export function App() {
       if (e.data?.type === 'takeDraft') {
         if (composer.current) composer.current.takeDraft();
         else {
-          const saved = loadUiState<{ draft: string; attachments: string[] }>();
-          saveUiState({ draft: '', attachments: [], chatMissingNote: false });
-          post({ type: 'sidebarDraft', draft: { text: saved.draft ?? '', attachments: saved.attachments ?? [] } });
+          const saved = loadUiState<{ draft: string; chips: DraftChip[]; attachments: string[] }>();
+          saveUiState({ draft: '', chips: [], attachments: [], chatMissingNote: false });
+          post({ type: 'sidebarDraft', draft: { text: saved.draft ?? '', attachments: saved.attachments ?? [], chips: saved.chips ?? [] } });
         }
       }
       if (e.data?.type === 'mention') setMention(e.data.name);
@@ -312,6 +312,7 @@ export function App() {
           sessions={state.conversation.sessions}
           chat={state.conversation.id}
           project={state.historyProject}
+          number={state.number}
           onStop={() => {
             if (choosing && !only) setChoosing(null);
             else askStop(messages);

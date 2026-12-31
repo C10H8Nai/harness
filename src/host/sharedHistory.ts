@@ -62,6 +62,8 @@ export class SharedHistory {
   private disposed = false;
   private readonly issues = new Set<string>();
   private unavailable = false;
+  private legacy?: string;
+  private recovery?: Promise<void>;
 
   constructor(readonly cwd: string, profile: string, private readonly changed: () => void,
     base = join(homedir(), '.harness', 'history')) {
@@ -83,6 +85,7 @@ export class SharedHistory {
     try {
       await mkdir(this.dir, { recursive: true, mode: 0o700 });
       if (await this.bind(join(this.dir, 'project'), this.cwd) !== this.cwd) throw new Error('Project identity mismatch');
+      this.unavailable = false;
       if (legacy) await this.importFrom(legacy);
       await this.refresh();
       if (this.disposed) return;
@@ -93,7 +96,20 @@ export class SharedHistory {
         });
         this.watcher.on('error', () => { this.watcher?.close(); this.watcher = undefined; void this.refresh(); });
       } catch { this.poll = setTimeout(() => void this.refresh(), 1500).unref(); }
-    } catch { this.unavailable = true; }
+    } catch {
+      this.unavailable = true;
+      this.legacy = legacy;
+    }
+  }
+
+  // Retry a failed startup only on demand. Concurrent menus must not install duplicate watchers.
+  async refreshForMenu(): Promise<boolean> {
+    if (this.unavailable && !this.disposed) {
+      this.recovery ??= this.init(this.legacy).finally(() => { this.recovery = undefined; });
+    }
+    await (this.recovery ?? this.refresh());
+    // A broken transcript only removes that row. A failed scan leaves the whole cache stale.
+    return !this.disposed && !this.unavailable && !this.issues.has('scan');
   }
 
   // Create once, even when two new extension hosts start together.
@@ -224,7 +240,6 @@ export class SharedHistory {
     this.chain = this.chain.then(async () => {
       if (this.disposed || this.unavailable) return;
       const files = await readdir(this.dir);
-      this.issues.delete('scan');
       const deleted = new Set(files.filter((f) => f.endsWith('.deleted')).map((f) => f.slice(0, -8)));
       const cache = new Map<string, Cached>();
       const occupied = new Set<string>();
@@ -256,6 +271,7 @@ export class SharedHistory {
         }
       }
       dirty ||= cache.size !== this.cache.size || occupied.size !== this.occupied.size || [...occupied].some((id) => !this.occupied.has(id));
+      this.issues.delete('scan');
       this.cache = cache;
       this.occupied = occupied;
       clearTimeout(this.poll);

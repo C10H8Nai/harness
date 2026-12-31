@@ -1,4 +1,3 @@
-import type { KeyboardEvent } from 'react';
 import { hidePartialSuggestion } from '../core/suggestion';
 import type { Part, ViewState } from '../core/types';
 
@@ -27,8 +26,8 @@ export function offeredSuggestion(suggestion: string | undefined, draft: string)
  * Plain Tab accepts the suggestion. Shift+Tab, chords and keys pressed while an IME is composing keep
  * their usual meaning, so keyboard navigation and CJK input are not hijacked.
  */
-export function acceptsSuggestion(e: KeyboardEvent<HTMLTextAreaElement>): boolean {
-  return e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.nativeEvent.isComposing;
+export function acceptsSuggestion(e: KeyboardEvent): boolean {
+  return e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing;
 }
 
 /**

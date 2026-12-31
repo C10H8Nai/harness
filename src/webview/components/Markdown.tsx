@@ -1,9 +1,10 @@
-import { chatColor, chatLinks } from '../../core/chatLabel';
+import { chatLinks } from '../../core/chatLabel';
 import { fileLink, isFileRef } from '../../core/paths';
 import { markdown as md } from '../replyImages';
 import { memo, useContext, useEffect, useMemo, type KeyboardEvent, type MouseEvent } from 'react';
 import { t } from '../../i18n';
 import type { ChatNames } from '../../protocol';
+import { chatFace, chatStyle } from '../chatChip';
 import { ChatLinks, chatNumbersIn } from '../chatLinks';
 import { post } from '../vscode';
 
@@ -41,18 +42,41 @@ md.renderer.rules.fence = (tokens, idx) => {
 const inLink = (tokens: { type: string }[], idx: number) =>
   tokens.slice(0, idx).reduce((open, { type }) => (type === 'link_open' ? true : type === 'link_close' ? false : open), false);
 
+interface Env { chats?: { names: ChatNames; current?: number; chips: boolean } }
+const chatAnchor = (number: number, look: string) => `<a class="${look}" role="link" tabindex="0" data-chat="${number}"`;
+
+// In the user's own message such a chat is a chip, as in the input (P01S36 D5). Its name is taken before anything in it is
+// read as Markdown: it may hold code, bold text or an address.
+md.inline.ruler.before('text', 'chat', (state, silent) => {
+  const { chats } = state.env as Env;
+  // Counted by markdown-it's own rules, though its types leave it out.
+  if (!chats?.chips || (state as { linkLevel?: number }).linkLevel || state.src[state.pos] !== '#') return false;
+  const hit = chatLinks(state.src.slice(state.pos, state.posMax), chats.names, chats.current)[0];
+  if (hit?.start !== 0) return false;
+  if (!silent) {
+    const token = state.push('chat', '', 0);
+    token.content = state.src.slice(state.pos, state.pos + hit.end);
+    token.meta = hit.number;
+  }
+  state.pos += hit.end;
+  return true;
+});
+md.renderer.rules.chat = (tokens, idx) => {
+  const { content, meta: number } = tokens[idx];
+  return `${chatAnchor(number, 'chip')} style="${chatStyle(number)}" title="${escape(content)}">${chatFace(number, content.slice(`#${number} `.length))}</a>`;
+};
+
 // A chat named by its number and name goes to it (P01S34 D5). Only a member's reply comes with names to match.
-md.renderer.rules.text = (tokens, idx, _options, env: { chats?: { names: ChatNames; current?: number } } | undefined) => {
+md.renderer.rules.text = (tokens, idx, _options, env: Env | undefined) => {
   const { content } = tokens[idx];
-  if (!env?.chats || inLink(tokens, idx)) return escape(content);
+  if (!env?.chats || env.chats.chips || inLink(tokens, idx)) return escape(content);
   let html = '';
   let at = 0;
   for (const { start, end, number } of chatLinks(content, env.chats.names, env.chats.current)) {
     const tag = `#${number}`;
-    const { light, dark } = chatColor(number);
     html +=
-      `${escape(content.slice(at, start))}<a class="chat-link" role="link" tabindex="0" data-chat="${number}">` +
-      `<span class="chat-number" style="--chat-light:${light};--chat-dark:${dark}">${tag}</span> ` +
+      `${escape(content.slice(at, start))}${chatAnchor(number, 'chat-link')}>` +
+      `<span class="chat-number" style="${chatStyle(number)}">${tag}</span> ` +
       `<span class="chat-link-name">${escape(content.slice(start + tag.length + 1, end))}</span></a>`;
     at = end;
   }
@@ -67,15 +91,15 @@ md.renderer.rules.code_inline = (tokens, idx) => {
   return `<code>${escape(content)}</code>`;
 };
 
-/** Agent output rendered as markdown; file references and links route through the extension host. `chats`: other chats it names are links. */
-export const Markdown = memo(function Markdown({ text, part, chats }: { text: string; part?: number; chats?: boolean }) {
+/** Agent output rendered as markdown; file references and links route through the extension host. `chats`: other chats it names are links, or chips in the user's own message. */
+export const Markdown = memo(function Markdown({ text, part, chats }: { text: string; part?: number; chats?: boolean | 'chips' }) {
   const links = useContext(ChatLinks);
   const numbers = useMemo(() => (chats ? chatNumbersIn(text) : []), [text, chats]);
   useEffect(() => links?.look(numbers), [numbers, links?.look]);
   // As text, so that only a name this reply uses renders it again.
   const names = JSON.stringify(Object.fromEntries(numbers.flatMap((n) => (links?.names[n] ? [[n, links.names[n]]] : []))));
   const current = links?.current;
-  const html = useMemo(() => md.render(text, names === '{}' ? {} : { chats: { names: JSON.parse(names), current } }), [text, names, current]);
+  const html = useMemo(() => md.render(text, names === '{}' ? {} : { chats: { names: JSON.parse(names), current, chips: chats === 'chips' } }), [text, names, current, chats]);
   const open = (e: MouseEvent | KeyboardEvent) => {
     const chat = (e.target as HTMLElement).closest<HTMLElement>('[data-chat]');
     if (chat) links?.open(Number(chat.dataset.chat));
