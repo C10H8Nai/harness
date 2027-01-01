@@ -8,6 +8,7 @@ export interface ChatMenuRow {
   name: string;
   state: 'running' | 'open' | 'closed';
 }
+export type ChatStop = 'stopped' | 'newer' | 'pending' | 'unresponsive' | 'idle';
 type ChatRequest = { project: string; chat: string; request: string };
 export type ChatNames = Partial<Record<number, string[]>>;
 
@@ -16,6 +17,7 @@ export type ToHost =
   | { type: 'job'; chat: string; job: string; action: 'send' | 'decline' | 'withdraw' | 'stop' | 'unwatch' | 'open' }
   | ({ type: 'listChats' } & ChatRequest)
   | ({ type: 'lookupChats'; numbers: number[] } & ChatRequest)
+  | ({ type: 'stopChat'; number: number; at: number } & ChatRequest)
   | { type: 'revealChat'; project: string; chat: string; number: number }
   | { type: 'syncHistory' }
   | { type: 'searchHistory'; project: string; request: string; query: string }
@@ -31,7 +33,7 @@ export type ToHost =
    * `priority`: "Send ahead" (P01S04), only for a busy chat; without it (older views, Telegram) — a plain send.
    * `to`: the members the panel showed for a message naming nobody (P01S25C02, C04), instead of the owner or the router's pick.
    */
-  | { type: 'send'; text: string; prefs: Prefs; to?: AgentId[]; priority?: boolean; /** Sent from Telegram (P01S08). */ phone?: boolean }
+  | { type: 'send'; at?: number; text: string; prefs: Prefs; to?: AgentId[]; priority?: boolean; /** Sent from Telegram (P01S08). */ phone?: boolean }
   /** `@member /name args`: one of the member's own CLI commands (P01S16C01). */
   | { type: 'nativeCommand'; text: string; agent: AgentId; name: string; args: string; prefs: Prefs; chat: string }
   /** The slash menu opened for this member: list its commands for the workspace folder. */
@@ -103,6 +105,7 @@ export type ToHost =
 
 /** Extension host → webview. */
 export type ToWebview =
+  | ({ type: 'chatStopped'; result: ChatStop } & ChatRequest)
   | ({ type: 'chatMenu'; rows: ChatMenuRow[]; unreadable?: true } & ChatRequest)
   | ({ type: 'chatNames'; names: ChatNames } & ChatRequest)
   | { type: 'historyResults'; project: string; request: string; rows: import('./core/historySearch').SearchRow[];

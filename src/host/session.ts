@@ -15,7 +15,7 @@ export type SharedDeps = Omit<OrchestratorDeps, 'onChange' | 'onRunStart' | 'onS
 /** `addressees`: whom it goes to, settled when it was sent (P01S25C02), however long it waits. */
 type SendRequest = Extract<RunRequest, { type: 'send' }> & { addressees?: Addressees; during?: Job };
 /** A queued message, with an ID of its own for the view to act on. Those sent ahead never wait here (P01S04 D6). */
-type Queued = SendRequest & { id: string; recipients?: QueuedView['recipients']; handoff?: (current: Prefs) => Promise<void> };
+type Queued = SendRequest & { id: string; at: number; recipients?: QueuedView['recipients']; handoff?: (current: Prefs) => Promise<void> };
 
 export class ChatSession {
   readonly orch: Orchestrator;
@@ -32,6 +32,8 @@ export class ChatSession {
   private closing = false;
   /** The phone started the run in progress (P01S01C03): it goes on when the tab is closed. */
   private fromPhone = false;
+  // A new CLI, timer wake-up or team task is still part of the same request.
+  private workAt = 0;
 
   constructor(
     public kind: 'sidebar' | 'panel' | 'background',
@@ -66,7 +68,7 @@ export class ChatSession {
       currentPrefs: () => this.jobPrefs ?? this.prefs,
       hasQueued: () => this.queue.some((item) => !item.handoff),
       enqueueHandoff: (text, recipient, handoff) => {
-        this.queue.push({ type: 'send', id: randomUUID(), text, prefs: this.prefs, recipients: [recipient], handoff });
+        this.queue.push({ type: 'send', at: this.workAt, id: randomUUID(), text, prefs: this.prefs, recipients: [recipient], handoff });
         this.changed();
       },
       fromPhone: () => this.fromPhone,
@@ -104,7 +106,7 @@ export class ChatSession {
   }
 
   /** `phone`: the request came from Telegram, whose runs go on when the tab is closed (P01S01C03). */
-  async run(m: RunRequest, phone = false): Promise<void> {
+  async run(m: RunRequest, phone = false, at = Date.now()): Promise<void> {
     switch (m.type) {
       case 'send': {
         this.usePrefs(m.prefs);
@@ -117,7 +119,7 @@ export class ChatSession {
         const job = desk?.current(this);
         if (desk && job) {
           if (this.job === job.id && desk.join(this, job, sent.text)) return;
-          if (!this.job && !this.orch.running && await desk.intervene(this, job, sent.text, sent.addressees?.agents[0])) return;
+          if (!this.job && !this.orch.running && await desk.intervene(this, job, sent.text, sent.addressees?.agents[0], at)) return;
           if (job.to.chat === this.orch.conversation.id) sent.during = job;
         }
         if (sent.priority && this.orch.running && (!this.job || this.orch.integratingJob)) return this.sendAhead(sent);
@@ -128,11 +130,11 @@ export class ChatSession {
           const owner = sent.prefs.mode === 'auto' ? pickedFor(sent.prefs, 'owner') : undefined;
           const recipients = all ? 'all' : agents.length ? agents : owner ? [owner] : undefined;
           const id = randomUUID();
-          this.queue.splice(first < 0 ? this.queue.length : first, 0, { ...sent, id, recipients, ...(phone && { phone }) });
+          this.queue.splice(first < 0 ? this.queue.length : first, 0, { ...sent, id, at, recipients, ...(phone && { phone }) });
           if (job && job.id === this.job) desk?.offer(this, job, id, sent.text);
           return this.changed();
         }
-        this.begin(phone);
+        this.begin(phone, at);
         return this.start(sent);
       }
       case 'stop': {
@@ -168,7 +170,7 @@ export class ChatSession {
         if (!item || item.handoff) return;
         this.queue.splice(this.queue.indexOf(item), 1);
         if (!this.orch.running) {
-          this.begin(!!item.phone);
+          this.begin(!!item.phone, item.at);
           return this.start(item);
         }
         return this.sendAhead(item);
@@ -178,11 +180,11 @@ export class ChatSession {
         if (!this.orch.retract(m.id)) return;
         this.next();
         return this.changed();
-      case 'review': this.begin(phone); return this.orch.review(m.id, this.prefs, m.reviewer);
-      case 'fix': this.begin(phone); return this.orch.fix(m.id, this.prefs);
-      case 'rerun': this.begin(phone); return this.orch.rerun(m.id, this.prefsFor(m), m.stronger);
-      case 'debate': this.begin(phone); return this.orch.debate(m.round, this.prefsFor(m));
-      case 'continueTeam': this.begin(phone); return this.orch.continueTeam(m.id, this.prefsFor(m));
+      case 'review': this.begin(phone, at); return this.orch.review(m.id, this.prefs, m.reviewer);
+      case 'fix': this.begin(phone, at); return this.orch.fix(m.id, this.prefs);
+      case 'rerun': this.begin(phone, at); return this.orch.rerun(m.id, this.prefsFor(m), m.stronger);
+      case 'debate': this.begin(phone, at); return this.orch.debate(m.round, this.prefsFor(m));
+      case 'continueTeam': this.begin(phone, at); return this.orch.continueTeam(m.id, this.prefsFor(m));
     }
   }
 
@@ -194,10 +196,10 @@ export class ChatSession {
   job?: string;
   private jobPrefs?: Prefs;
 
-  async withJob(id: string, background: Prefs | undefined, work: () => Promise<void>): Promise<void> {
+  async withJob(id: string, at: number, background: Prefs | undefined, work: () => Promise<void>): Promise<void> {
     if (this.job || this.queue.length || this.orch.running || this.orch.holding || this.closing) return;
     this.job = id;
-    this.begin(false);
+    this.begin(false, at);
     this.jobPrefs = background;
     if (!background) this.orch.conversation.prefs = this.prefs;
     try { await work(); }
@@ -213,8 +215,25 @@ export class ChatSession {
     return this.orch.send(m.text, m.prefs, undefined, m.addressees, undefined, m.during && this.deps.desk?.notice(m.during));
   }
 
-  private begin(phone: boolean): void {
-    if (!this.orch.running) this.fromPhone = phone;
+  begin(phone: boolean, at: number): void {
+    if (!this.orch.running) {
+      this.fromPhone = phone;
+      this.workAt = at;
+    }
+  }
+
+  /** Old handoffs can still be queued behind a newer user message. */
+  clearThrough(at: number): boolean {
+    const keep = this.queue.filter(item => item.at > at);
+    if (keep.length === this.queue.length) return false;
+    this.queue.splice(0, this.queue.length, ...keep);
+    this.changed();
+    return true;
+  }
+
+  workThrough(at: number) {
+    if (!this.job && !this.orch.running && !this.orch.holding) return 'idle';
+    return this.workAt > at ? 'newer' : 'active';
   }
 
   /**
@@ -300,7 +319,7 @@ export class ChatSession {
     const next = this.queue[0];
     if (this.job || this.orch.running || this.orch.holding || !next) return;
     this.queue.shift();
-    this.begin(!!next.phone);
+    this.begin(!!next.phone, next.at);
     if (next.handoff) void next.handoff(this.prefs);
     else void this.start(next);
   }

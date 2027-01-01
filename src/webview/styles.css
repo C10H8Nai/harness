@@ -2664,7 +2664,25 @@ kbd {
 }
 
 /* The # menu shows each chat's number, name and status. */
+.chat-menu-row {
+  display: flex;
+  align-items: center;
+}
+
+.chat-menu .chat-stop {
+  flex: none;
+  width: 26px;
+  align-self: stretch;
+  color: var(--vscode-debugIcon-stopForeground, var(--vscode-errorForeground));
+  border-radius: 4px;
+}
+
+.chat-menu .chat-stop:hover {
+  background: var(--vscode-toolbar-hoverBackground);
+}
+
 .chat-menu .mention-option {
+  min-width: 0;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) fit-content(60%);
 }

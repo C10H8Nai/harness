@@ -12,6 +12,7 @@ import { exhaustedUntil, spentUntil } from '../core/quota';
 import { messageText, shownAutonomy, type ChatMessage, type Conversation, type Job, type JobView, type Prefs, type QueuedView } from '../core/types';
 import { JobFiles, jobId } from './jobFiles';
 import type { ChatSession } from './session';
+import type { ChatStop } from '../protocol';
 import type { ConversationStore } from './store';
 import { summary } from './sharedHistory';
 
@@ -384,10 +385,10 @@ export class JobDesk {
     return p.jobNow(peer(j.from), j.task, now);
   }
 
-  async intervene(s: ChatSession, candidate: Job, text: string, target?: string) {
+  async intervene(s: ChatSession, candidate: Job, text: string, target?: string, at = Date.now()) {
     let used = false;
     // Reserve the local session before the first await so the queue cannot overtake the user's message.
-    await s.withJob(candidate.id, undefined, async () => {
+    await s.withJob(candidate.id, at, undefined, async () => {
       // The retry can win the lease just before the user speaks. Re-read before falling
       // through to a normal send, which would otherwise run "continue" a second time.
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -888,7 +889,7 @@ export class JobDesk {
       if (latest !== c || s.orch.snapshot) s.orch.load(latest);
       // Do not install a background roster or the legacy read-only fallback on a user's session.
       const background = this.visible(s) ? undefined : withValidPrefs(latest.prefs ?? { ...s.prefs, autonomy: 'readonly' });
-      await s.withJob(j.id, background, () => this.execute(j, role, s, background));
+      await s.withJob(j.id, j.at, background, () => this.execute(j, role, s, background));
       // A desktop message queued during this job inherits this chat's writer.
       while (!this.dead && (s.orch.running || s.orch.holding)) await delay(50);
       await s.flush();
@@ -1293,6 +1294,58 @@ export class JobDesk {
       this.changed();
     }) && !this.store.saveStatus(id);
   }
+
+  /** Cancel inbound work before releasing the writer: an idle chat immediately picks up its next job. */
+  async stopAcross(chat: string, at: number): Promise<ChatStop> {
+    if (this.dead || !this.trusted() || !this.store.matches(this.store.project)) return 'unresponsive';
+    const waiting = (j: Job) => j.to.chat === chat && j.at <= at && !j.stop && !j.end && !j.turns.to &&
+      (j.state === 'sent' || j.state === 'queued' || j.hold === 'quota' && (j.alarm?.side === 'to' || j.alarm?.both));
+    let cancelled = false, failed = false;
+    const jobs = await this.files.list().catch(() => { failed = true; return []; });
+    for (const job of jobs.filter(waiting)) {
+      try {
+        const next = await this.files.change(job.id, j => waiting(j)
+          ? step(j, { type: 'withdraw' }) ?? step(j, { type: 'stop', by: 'there' }) : undefined);
+        if (next) cancelled = true;
+        if (next?.stop && !next.end) await this.repeatStop(next);
+      } catch { failed = true; }
+    }
+    const here = this.receiveStop(chat);
+    const result = await (here ? here(at) : this.windows.stop(chat, at));
+    if (failed) return 'pending';
+    if (result === 'unresponsive' && !await this.shared.writing(chat)) return cancelled ? 'stopped' : 'idle';
+    return result;
+  }
+
+  /** An observer may show the same chat, even in this window. Only its bound writer can claim the file. */
+  readonly receiveStop = (chat: string) => {
+    if (this.dead || !this.trusted() || !this.store.matches(this.store.project)) return;
+    const s = this.open().find(x => x.orch.conversation.id === chat && this.shared.holds(x.orch.conversation));
+    if (!s || (!s.queue.length && s.workThrough(Infinity) === 'idle')) return;
+    return async (at: number): Promise<ChatStop> => {
+      const end = Date.now() + 10000;
+      if (this.dead || s.orch.conversation.id !== chat || !this.shared.holds(s.orch.conversation)) return 'newer';
+      s.clearThrough(at);
+      if (s.workThrough(at) === 'newer') return 'newer';
+      const id = s.job;
+      if (id) {
+        try {
+          const j = await this.files.read(id);
+          if (j && s.job === id && s.workThrough(at) === 'active')
+            await this.stop(chat, id, j.to.chat === chat ? 'there' : 'here');
+        } catch {
+          if (s.job === id && s.workThrough(at) === 'active') s.orch.halt();
+          return 'pending';
+        }
+      } else if (s.workThrough(at) === 'active') s.orch.halt();
+      // The next message may inherit the same writer without an idle interval.
+      while (s.orch.conversation.id === chat && s.workThrough(at) === 'active') {
+        if (Date.now() >= end) return 'pending';
+        await delay(25);
+      }
+      return 'stopped';
+    };
+  };
 
   async action(chat: string, id: string, action: string): Promise<void> {
     if (this.dead || !this.trusted() || !/^[a-f0-9]{64}$/.test(id)) return;

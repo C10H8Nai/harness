@@ -210,7 +210,7 @@ export class Controller implements vscode.Disposable {
           background: chat => this.backgroundSession(chat),
           visible: s => !!s.panel || s === this.sidebar && this.sidebarOpened,
         });
-      void this.store.windows?.listen((chat) => this.showHere(chat)).catch(() => this.log.warn('Other windows cannot switch to this one'));
+      void this.store.windows?.listen((chat) => this.showHere(chat), this.desk.receiveStop).catch(() => this.log.warn('Other windows cannot switch to this one'));
       const groups = vscode.window.tabGroups;
       if (groups?.onDidChangeTabs) this.disposables.push(groups.onDidChangeTabs(e => {
         if (this.closing) return;
@@ -1152,6 +1152,7 @@ export class Controller implements vscode.Disposable {
   private async handle(session: ChatSession, m: ToHost, phone = false): Promise<void> {
     const view = session.webview;
     const chatId = session.orch.conversation.id;
+    const at = m.type === 'send' && m.at && Number.isSafeInteger(m.at) && m.at <= Date.now() ? m.at : Date.now();
     if (m.type === 'job') {
       if (!phone && view && m.chat === chatId && !this.closing && this.desk) {
         if (m.action === 'open') {
@@ -1176,7 +1177,7 @@ export class Controller implements vscode.Disposable {
           return this.desk.stop(chatId, run.jobRun.id, ['do','nudge','talk','on','his'].includes(run.jobRun.role) ? 'there' : 'here');
       }
     }
-    if (m.type === 'listChats' || m.type === 'lookupChats' || m.type === 'revealChat') {
+    if (m.type === 'listChats' || m.type === 'lookupChats' || m.type === 'revealChat' || m.type === 'stopChat') {
       if (phone || !view) return;
       const { project, chat } = m;
       const attached = () => !this.closing && session.webview === view && session.orch.conversation.id === chat;
@@ -1198,6 +1199,14 @@ export class Controller implements vscode.Disposable {
         return;
       }
       if (!current()) return;
+      if (m.type === 'stopChat') {
+        const id = this.store.numbers?.id(m.number);
+        const result = id && id !== chat && this.desk && Number.isSafeInteger(m.at) && m.at > 0
+          ? await this.desk.stopAcross(id, Math.min(m.at, Date.now())).catch(() => 'pending' as const)
+          : 'idle';
+        if (current()) void view.postMessage({ type: 'chatStopped', project, chat, request: m.request, result } satisfies ToWebview);
+        return;
+      }
       if (m.type === 'lookupChats') {
         const names = this.store.chatNames(chat, m.numbers);
         void view.postMessage({ type: 'chatNames', project, chat, request: m.request, names } satisfies ToWebview);
@@ -1231,7 +1240,7 @@ export class Controller implements vscode.Disposable {
       return this.scheduleEmit();
     }
     const shared = this.store.shared;
-    if (!shared) return this.dispatch(session, m, phone);
+    if (!shared) return this.dispatch(session, m, phone, at);
     await this.store.ready;
     if (phone && m.type === 'openChat') {
       await shared.refresh();
@@ -1239,7 +1248,7 @@ export class Controller implements vscode.Disposable {
     }
     const writing = RUNS_AGENTS.has(m.type) || m.type === 'retrySave' || m.type === 'stop' || m.type === 'unqueue' || m.type === 'answerQuestion' || m.type === 'returnedReceived'
       || m.type === 'sendQueued' || m.type === 'retract';
-    if (!writing) return this.dispatch(session, m, phone);
+    if (!writing) return this.dispatch(session, m, phone, at);
     const id = session.orch.conversation.id;
     return this.store.command(id, async started => {
       const chat = session.orch.conversation;
@@ -1252,7 +1261,7 @@ export class Controller implements vscode.Disposable {
       if (this.closing || chat.id !== id) return deny();
       const dispatch = async (current = chat) => {
         const running = session.orch.running;
-        const result = this.dispatch(session, m, phone);
+        const result = this.dispatch(session, m, phone, at);
         started();
         try { await result; }
         finally {
@@ -1283,7 +1292,7 @@ export class Controller implements vscode.Disposable {
     }, phone && RUNS_AGENTS.has(m.type) ? e => this.log.error(`telegram: ${String(e)}`) : undefined);
   }
 
-  private async dispatch(session: ChatSession, m: ToHost, phone: boolean): Promise<void> {
+  private async dispatch(session: ChatSession, m: ToHost, phone: boolean, at: number): Promise<void> {
     if (!vscode.workspace.isTrusted && RUNS_AGENTS.has(m.type)) return this.emit(session);
     if (m.type === 'answerQuestion') {
       if (!phone && vscode.workspace.isTrusted && !session.orch.members.answer(m.cardId, m.reply)) {
@@ -1311,7 +1320,7 @@ export class Controller implements vscode.Disposable {
         session.chatMissing = false;
         return this.scheduleEmit(session);
       case 'send': case 'stop': case 'review': case 'fix': case 'rerun': case 'debate': case 'continueTeam': case 'unqueue': case 'sendQueued': case 'retract':
-        return session.run(m, phone);
+        return session.run(m, phone, at);
       case 'listCommands':
         return this.postCommands(session, m.agent, (['readonly', 'auto', 'full'] as const).find((a) => a === m.autonomy) ?? 'readonly');
       case 'nativeCommand': {
@@ -1325,6 +1334,7 @@ export class Controller implements vscode.Disposable {
             (list) => ({ command: list.find((c) => c.name === m.name) }),
             (e) => ({ error: e instanceof Error ? e.message : String(e) }),
           );
+        session.begin(phone, at);
         return session.orch.nativeCommand(m.text, m.agent, m.name, m.args, lookup, m.prefs);
       }
       case 'prefs': return session.setPrefs(m.prefs, m.picked);
