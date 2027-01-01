@@ -30,13 +30,13 @@ export const memberTools = [{
 
 const jobs = [{
   name: 'hand_over',
-  description: 'Only for an explicit desktop user request to have another chat work. Omit chat to inspect open candidates. When judging a failed job, use task to retry that job or take to handle it here. Never delegate a fact lookup, an unfinished sentence or a bare request to stop: this tool cannot stop work. Use result for the outcome of work already underway. Never include confidential answers.',
+  description: 'Only for an explicit desktop user request to have another chat work or stop. Omit chat to inspect open candidates. When judging a failed job, use task to retry that job or take to handle it here. Never delegate a fact lookup or an unfinished sentence. To stop another chat, use mode: stop with only the chat number given by the user. If missing, ask first. Use their selected chat or numeric reply to stop it without asking again. A change of task is a normal handover. Use result for the outcome of work already underway. Never include confidential answers.',
   inputSchema: { type: 'object', additionalProperties: false, properties: {
     chat: { type: 'integer', minimum: 1 },
     task: { type: 'string', maxLength: 4000, description: 'What that chat should do. It reports back and asks you questions through its own report_back, so never tell it to use ask_member for that.' },
     member: { type: 'string', description: 'Only when the user named a member.' },
     why: { type: 'string', description: 'Required if the user did not give this number.' },
-    mode: { type: 'string', enum: ['do', 'result', 'draft', 'settle'], description: 'do (default) is work to be done. result only collects what that chat was already doing. draft waits for the user. settle is a read-only proposal. To finalize use do.' },
+    mode: { type: 'string', enum: ['do', 'result', 'draft', 'settle', 'stop'], description: 'stop cancels earlier work and queued messages (chat only). do (default) is work to be done. result only collects what that chat was already doing. draft waits for the user. settle is a read-only proposal. To finalize use do.' },
     theirs: { type: 'boolean', description: 'Required only when finalizing after a counter-proposal. Use true to accept their order, false to keep yours.' },
     mine: { type: 'string', maxLength: 4000, description: 'Only when finalizing. Your separate share. Assign each file to exactly one chat.' },
     after: { type: 'string', enum: ['go', 'tell'], description: 'go only if the user said what this chat does next. Being told when it is done is tell.' },

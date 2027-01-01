@@ -8079,6 +8079,8 @@ test('hand-over: the rules, marks and notices follow who can send it, and a phon
   assert.ok(alone.memberTools?.includes('hand_over'));
   assert.ok(alone.turn!.chats!.startsWith(p.chatsList(true)));
   assert.ok(alone.systemPrompt!.includes(p.handRule));
+  assert.match(p.handRule, /mode: stop/);
+  assert.match(p.relayRule, /mode: stop/);
   assert.match(alone.systemPrompt!, /\[Harness\] FIND_FIRST OWN_RULE/);
   const first = await run('claude');
   assert.ok(first.systemPrompt!.includes(p.handRule) && first.turn!.chats!.startsWith(p.chatsList(true)));
@@ -8800,6 +8802,9 @@ test('hand-over: every role has a budget and every stop is terminal', async () =
   const judge = { ...turn, window: 'a', role: 'judge' as const };
   const fail = { side: 'to' as const, who: 'codex', why: 'exit' as const, at: 1, files: [] };
   assert.equal(failedBy(running, 'his').idle, true);
+  assert.ok(handRequest({ chat: 2, mode: 'stop' }));
+  for (const invalid of [{}, { chat: 0 }, { chat: 2, task: 'switch' }, { chat: 2, take: true }])
+    assert.ok(!handRequest({ ...invalid, mode: 'stop' }));
   assert.ok(handRequest({ task: 'final order', theirs: false }));
   assert.ok(!handRequest({ task: 'final order', theirs: 'false' }));
   const proposal = step({ ...queued, kind: 'settle', count: { ...queued.count, proposals: 1 } },

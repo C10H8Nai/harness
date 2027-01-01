@@ -58,13 +58,21 @@ interface Pending {
 export class Questions {
   private readonly pending = new Map<string, Pending>();
 
+  // A relay must see only the user's selections for its own request, never earlier forms or member replies.
+  private readonly selections = new WeakMap<ChatMessage, string[]>();
+  answersFor(source: ChatMessage): readonly string[] {
+    return this.selections.get(source) ?? [];
+  }
+
   readonly secrets = new Set<string>();
   constructor(private readonly changed: () => void, private readonly cut = questionCuts(() => undefined)) {}
 
-  forRun(owner: ChatMessage, signal: AbortSignal): AskUser {
+  forRun(owner: ChatMessage, signal: AbortSignal, source?: () => ChatMessage | undefined): AskUser {
     signal.addEventListener('abort', () => this.close(owner), { once: true });
     return (questions, send) => {
       if (signal.aborted || !questions.length) return () => {};
+      // A message sent ahead may change the active source before this form is answered.
+      const request = source?.();
       const card: QuestionCard = { id: randomUUID(), questions, status: 'waiting' };
       (owner.questions ??= []).push(card);
       this.cut(owner, card.id);
@@ -78,6 +86,16 @@ export class Questions {
         else {
           card.status = 'answered';
           card.answers = display;
+          if (request) {
+            const selections = this.selections.get(request) ?? [];
+            for (const q of questions) {
+              const a = display[q.id];
+              if (q.secret || !a) continue;
+              if (a.text) selections.push(a.text);
+              for (const option of q.options) if (a.options.includes(option.id)) selections.push(option.label);
+            }
+            this.selections.set(request, selections);
+          }
         }
         display = undefined;
         this.changed();

@@ -74,7 +74,7 @@ export interface JobTurn {
   report?: (args: unknown, message: string) => Promise<object>;
 }
 export interface OrchestratorDeps {
-  jobs?: (owner: ChatMessage, source: ChatMessage, args: unknown, readonly: boolean) => Promise<object>;
+  jobs?: (owner: ChatMessage, source: ChatMessage, args: unknown, readonly: boolean, sentAt?: number) => Promise<object>;
   adapters: Record<AgentId, AgentAdapter>;
   router: Router;
   log: Logger;
@@ -397,6 +397,8 @@ export class Orchestrator {
   private readonly cut = questionCuts(() => this.conversation.messages.at(-1)?.id);
   readonly questions = new Questions(() => { this.deps.onChange(); this.checkpoint(); if (this.job) this.deps.onJobQuestion?.(); }, this.cut);
 
+  // The stop cutoff predates routing, queueing and relays. Never persist it with the transcript.
+  private readonly sentAt = new WeakMap<ChatMessage | Followup, number>();
   private readonly sources = new WeakMap<ChatMessage, ChatMessage>();
   private readonly transfer = new WeakMap<ChatMessage, ChatMessage>();
   private job?: JobTurn & { stopped?: boolean; unsent?: true; noTools?: boolean };
@@ -780,13 +782,14 @@ export class Orchestrator {
    * `to`: a message sent ahead (P01S04) goes to these agents, those of them still in the chat, and to no one else.
    * `sent`: the same for the members it went to when it was sent (P01S25C02), however it runs.
    */
-  async send(text: string, prefs: Prefs, to?: AgentId[], sent?: Addressees, mark?: JobMark, notice?: string): Promise<void> {
+  async send(text: string, prefs: Prefs, to?: AgentId[], sent?: Addressees, mark?: JobMark, notice?: string, sentAt?: number): Promise<void> {
     const conv = this.conversation;
     // A proven transport non-delivery re-enters begin() with the same attempt.
     const previous = mark && this.job?.retrySend
       ? [...conv.messages].reverse().find(m => m.job?.id === mark.id && m.job.view?.run === mark.view?.run)
       : undefined;
     const user = previous ?? this.add({ role: 'user', ...(mark && { job: mark }), parts: [{ type: 'text', text }], status: 'done' });
+    if (sentAt !== undefined && !mark && !this.deps.fromPhone?.()) this.sentAt.set(user, sentAt);
     if (conv.messages.filter((m) => m.role === 'user' && !m.job).length === 1 && !user.job) conv.title = truncate(text.replace(/\s+/g, ' ').trim(), 60);
     const userIdx = conv.messages.indexOf(user);
 
@@ -1138,7 +1141,7 @@ export class Orchestrator {
    * run, with its session and permissions. False when the agent isn't running anything in this chat. `together`
    * and `gone`: whom it went to and who missed it (`recipients`).
    */
-  hang(id: string, text: string, agent: AgentId, createdAt: number, together: AgentId[] = [], gone: AgentId[] = []): boolean {
+  hang(id: string, text: string, agent: AgentId, createdAt: number, together: AgentId[] = [], gone: AgentId[] = [], sentAt?: number): boolean {
     const work = this.currentWork(agent);
     if (!work) return false;
     // Sent after Stop: read once that run is gone, as after stopping this member alone (P01S25).
@@ -1150,7 +1153,9 @@ export class Orchestrator {
     // In the order sent, also after the router took its time placing an earlier one.
     const at = list.findIndex((f) => f.createdAt > createdAt);
     const notes = this.outside(gone).notes;
-    list.splice(at < 0 ? list.length : at, 0, { id, text, agent, work: work.id, createdAt, ...(together.length > 1 && { to: together }), ...(notes.length && { notes }) });
+    const copy = { id, text, agent, work: work.id, createdAt, ...(together.length > 1 && { to: together }), ...(notes.length && { notes }) };
+    if (sentAt !== undefined && !this.deps.fromPhone?.()) this.sentAt.set(copy, sentAt);
+    list.splice(at < 0 ? list.length : at, 0, copy);
     this.deps.onChange();
     return true;
   }
@@ -2035,7 +2040,7 @@ export class Orchestrator {
           if (name === 'hand_over' && job && job.who === route.agent && ['do','on'].includes(job.role))
             return { error: 'This work is already here. Do it in this chat and report the outcome with report_back.' };
           if (name === 'hand_over' && !job && source && this.deps.jobs)
-            return this.deps.jobs(msg, source, args, readonly);
+            return this.deps.jobs(msg, source, args, readonly, this.sentAt.get(source));
         }
         return { error: 'Unavailable for this turn' };
       }, () => this.sources.get(msg)?.id) : undefined;
@@ -2093,7 +2098,7 @@ export class Orchestrator {
           systemPrompt: o.ephemeral ? (standing.ruleInTurn ? undefined : prompts().predictRule) : standingRules(standing),
           ephemeral: o.ephemeral,
           inbox,
-          askUser: asks === 'interactive' || local ? this.questions.forRun(msg, ac.signal) : undefined,
+          askUser: asks === 'interactive' || local ? this.questions.forRun(msg, ac.signal, () => this.sources.get(msg)) : undefined,
           memberTool: member?.tool, memberTools: tools, once: !!job,
           answering: o.answering,
           native: o.native,
@@ -2283,8 +2288,10 @@ export class Orchestrator {
   /** The CEO message a copy sent ahead stands for, in the chat once: added for the first copy read (by `reader`). */
   private post(f: Followup, reader: AgentId): ChatMessage {
     const shown = f.posted ? this.find(f.posted) : undefined;
+    const user = shown ?? this.add({ role: 'user', parts: [{ type: 'text', text: f.text }], status: 'done' });
+    const at = this.sentAt.get(f);
+    if (at !== undefined) this.sentAt.set(user, at);
     if (shown) return shown;
-    const user = this.add({ role: 'user', parts: [{ type: 'text', text: f.text }], status: 'done' });
     // Copies for other busy members now reply to this message too.
     for (const g of this.conversation.followups ?? []) if (g.id === f.id) g.posted = user.id;
     const { notes } = this.outside(parseMentions(f.text).agents.filter((a) => a !== reader));
