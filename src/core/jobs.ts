@@ -21,9 +21,9 @@ const files = list(str);
 const status = one('done','blocked','question','agree','counter','answer','same','swap');
 const reason = one('exit','timeout','quota','blocked','silent','unsaved','gone','mute','his','other');
 const valid = fields({
-  v: x => x === 1, id, rev: num, at: num, kind: one('work','result','settle'),
+  v: x => x === 1, id, rev: num, at: num, kind: one('work','result','settle','ask'),
   from: fields({ ...chat, member: id, message: id, reply: id, window: id, readonly: opt(flag) }),
-  to: fields({ ...chat, member: opt(id), named: opt(flag), team: opt(flag) }),
+  to: fields({ ...chat, member: opt(id), named: opt(flag), team: opt(flag), session: opt(id) }),
   quote: str, task: x => typeof x === 'string' && x.length <= 4000, why: opt(str),
   of: opt(fields({ message: id, who: id, at: num, text: str })), readonly: opt(flag), once: opt(flag),
   later: opt(flag), wake: one('go','tell','none'), state: one('draft','sent','queued','running','returned','judging','taking','ready','closed'),
@@ -50,14 +50,15 @@ const valid = fields({
 export function isJob(x: unknown): x is Job {
   if (!valid(x)) return false;
   const j = x as Job;
-  return j.from.chat !== j.to.chat && (!j.to.named || !!j.to.member) &&
+  return (j.kind !== 'ask' || !!j.readonly && !!j.to.named && !!j.to.session && !j.to.team) &&
+    j.from.chat !== j.to.chat && (!j.to.named || !!j.to.member) &&
     (j.state === 'closed' ? !!j.end && j.ended !== undefined : !j.end && j.ended === undefined) &&
     (j.state !== 'running' || !!j.turns.to) && (j.state !== 'queued' || !!j.host);
 }
 
 export interface HandRequest {
   fresh?: boolean; name?: string; when?: 'later'; start?: boolean;
-  chat?: number; task?: string; why?: string; member?: AgentId; mode?: 'do' | 'result' | 'draft' | 'settle' | 'stop'; mine?: string;
+  chat?: number; task?: string; why?: string; member?: AgentId; mode?: 'do' | 'result' | 'draft' | 'settle' | 'ask' | 'stop'; mine?: string;
   after?: 'go' | 'tell'; take?: boolean; once?: boolean; theirs?: boolean;
 }
 export function handRequest(x: unknown): x is HandRequest {
@@ -66,6 +67,7 @@ export function handRequest(x: unknown): x is HandRequest {
     Object.keys(x).every(k => ['chat','start','task'].includes(k)) &&
     (x.task === undefined || x.start && typeof x.task === 'string' && !!x.task.trim() && x.task.length <= 4000);
   if (x.when !== undefined && (x.when !== 'later' || !x.task || x.fresh || x.take || x.mode && x.mode !== 'do')) return false;
+  if (x.mode === 'ask' && (x.take || !x.task || !chat.number(x.chat))) return false;
   if (x.mode === 'stop') return chat.number(x.chat) && Object.keys(x).every(k => k === 'mode' || k === 'chat');
   if (x.fresh !== undefined && typeof x.fresh !== 'boolean') return false;
   if (x.fresh) {
@@ -73,7 +75,7 @@ export function handRequest(x: unknown): x is HandRequest {
         x.theirs !== undefined || x.mine !== undefined || typeof x.name !== 'string' || !x.name.trim()) return false;
   } else if (x.name !== undefined) return false;
   return Object.keys(x).every(k => ['chat','task','why','member','mine','mode','after','take','once','theirs','fresh','name','when'].includes(k)) &&
-    opt(chat.number)(x.chat) && opt(id)(x.member) && opt(id)(x.why) && opt(one('do','result','draft','settle'))(x.mode) &&
+    opt(chat.number)(x.chat) && opt(id)(x.member) && opt(id)(x.why) && opt(one('do','result','draft','settle','ask'))(x.mode) &&
     (x.mine === undefined || typeof x.mine === 'string' && !!x.mine.trim() && x.mine.length <= 4000) &&
     (x.mode !== 'draft' && x.mode !== 'settle' || !!x.task && !x.take) &&
     opt(one('go','tell'))(x.after) && [x.once, x.take, x.theirs].every(b => b === undefined || typeof b === 'boolean') &&
@@ -101,10 +103,10 @@ export type JobEvent =
   | { type: 'seen' | 'exit'; side: 'from' | 'to' }
   | { type: 'last'; ok: boolean; stopped?: boolean };
 
-export const limit = (j: Job) => j.once ? 1 : 3;
+export const limit = (j: Job) => j.once || j.kind === 'ask' ? 1 : 3;
 export function succeeded(j: Job): boolean { return j.report?.status === 'done'; }
 export function judgeable(j: Job): boolean {
-  return (j.kind !== 'settle' || !!j.settled) && j.state === 'returned' && j.wake !== 'none' && !succeeded(j) && !j.nudge && !(j.once && j.fails.length) &&
+  return j.kind !== 'ask' && (j.kind !== 'settle' || !!j.settled) && j.state === 'returned' && j.wake !== 'none' && !succeeded(j) && !j.nudge && !(j.once && j.fails.length) &&
     j.count.runs < limit(j) && j.count.judges < 2;
 }
 
@@ -113,6 +115,9 @@ export function quotaHold(j: Job, side: JobSide, reset: number, target?: number,
   const other = target === undefined ? Infinity : target || next;
   const receiver = other <= (reset || next);
   const at = receiver ? target : reset;
+  if (!at && j.count.probes >= 3 && j.kind === 'ask' && side === 'to')
+    return { ...j, state: 'returned', since: now, nudge: undefined, hold: undefined, probing: undefined,
+      alarm: undefined, until: undefined, fails: [...j.fails, failedBy(j, 'quota')] };
   if (!at && j.count.probes >= 3) return { ...j, state: 'closed', since: now, end: 'failed', ended: now,
     hold: undefined, probing: undefined, alarm: undefined, until: undefined };
   return { ...j, hold: 'quota', probing: undefined, until: at || undefined,
@@ -268,7 +273,7 @@ export function step(j: Job, e: JobEvent, now = Date.now()): Job | undefined {
         return move('judging', { turns: { from: t }, handler: t.who, count: { ...j.count, judges: j.count.judges + 1 } });
       if (t.role === 'judge' && judgeable(j)) return move('judging', { turns: { from: t },
         handler: t.who, count: { ...j.count, judges: j.count.judges + 1 } });
-      if (t.role === 'take' && !j.from.readonly && (j.kind !== 'settle' || j.settled) && count.runs <= limit(j) &&
+      if (t.role === 'take' && j.kind !== 'ask' && !j.from.readonly && (j.kind !== 'settle' || j.settled) && count.runs <= limit(j) &&
           (j.state === 'judging' || j.state === 'sent' && j.fallback)) {
         return move('taking', { turns: { from: t }, handler: t.who, count, report: undefined });
       }
@@ -363,7 +368,7 @@ export function step(j: Job, e: JobEvent, now = Date.now()): Job | undefined {
       const fallback = j.fallback ?? (j.hold === 'user' ? 'busyyou' : 'mute');
       const extra: Partial<Job> = { hold: undefined, host: undefined, fallback };
       if (j.wake === 'none' || j.kind === 'settle' && !j.settled) return close('failed', extra);
-      return move(j.from.readonly ? 'ready' : 'sent', extra);
+      return move(j.kind === 'ask' || j.from.readonly ? 'ready' : 'sent', extra);
     }
     case 'last': {
       if (j.state !== 'ready' || j.last?.state !== 'running') return;
@@ -477,6 +482,7 @@ function sight(j: Job, side: JobSide, local: Presentation): JobSight {
   if (succeeded(j) && j.by === 'from') return 'tookdone';
   // Once delivered, only the sender's own share is still under way.
   if (succeeded(j) ? j.settled && side === 'from' : first) return 'settled';
+  if (j.kind === 'ask' && j.nudge) return j.quiet ? 'quiet' : 'started';
   if (j.state === 'running') {
     if (j.ask?.delivered && j.resumed) return 'resumed';
     if (local.before || j.before && j.before !== j.to.member) return 'switched';

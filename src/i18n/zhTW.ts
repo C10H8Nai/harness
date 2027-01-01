@@ -362,12 +362,23 @@ export const zhTW: Strings = {
 
   job: {
     title: {
+      ask: (who) => [`${zhPad(who, 'r')}問 `, ''],
       fresh: (who) => [`${zhPad(who, 'r')}交給新開的 `, ''],
       work: (who) => [`${zhPad(who, 'r')}交給 `, ''],
       draft: (who) => [`${zhPad(who, 'r')}想交給 `, ''],
       settle: (who) => [`${zhPad(who, 'r')}和 `, ' 談順序'],
     },
-    arrived: { job: ['', ' 交辦'], proposal: ['', ' 提議'], final: ['', ' 定案'], answer: ['', ' 回答'] },
+    direct: {
+      queue: (n) => `#${n} 提問`,
+      waiting: (j) => `#${j.n} 收到了，輪到時由${zhPad(j.who, 'lr')}回答`,
+      quota: (j) => `#${j.n} 的${zhPad(j.who, 'lr')}額度用完了，${j.time ? j.time + ' ' : '恢復後'}自動回答`,
+      answering: (j) => `#${j.n} 的${zhPad(j.who, 'lr')}正在回答`,
+      background: (j) => `#${j.n} 沒開著，${zhPad(j.who, 'r')}在背景回答`,
+      answered: (j) => `#${j.n} 的${zhPad(j.who, 'lr')}回答了`,
+      missing: (j) => `沒問到 #${j.n}${j.who ? ' 的' + zhPad(j.who, 'l') : ''}`,
+      arriving: '正在回答', replied: (n) => `已回答 #${n}`, unanswered: '沒有交回答案',
+    },
+    arrived: { ask: ['', ' 問'], job: ['', ' 交辦'], proposal: ['', ' 提議'], final: ['', ' 定案'], answer: ['', ' 回答'] },
     because: (why) => `依據：${why}`,
     final: (text) => `定案：${text}`,
     reply: (n, text) => `#${n}：${text}`,

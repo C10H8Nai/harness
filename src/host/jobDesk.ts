@@ -5,7 +5,7 @@ import { t } from '../i18n';
 import { invalid } from '../core/questions';
 import { agentName } from '../core/appearance';
 import { chatName } from '../core/chatLabel';
-import { clean, delivery, failedBy, handRequest, jobView, judgeable, limit, quotaHold, wakeQuota, type HandRequest, type JobRoleHere, step, succeeded, tabJobs, type JobSide } from '../core/jobs';
+import { assignee, clean, delivery, failedBy, handRequest, jobView, judgeable, limit, quotaHold, wakeQuota, type HandRequest, type JobRoleHere, step, succeeded, tabJobs, type JobSide } from '../core/jobs';
 import { newConversation } from '../core/orchestrator';
 import { chatMembers } from '../core/members';
 import { withValidPrefs } from '../core/restore';
@@ -13,6 +13,7 @@ import { prompts } from '../core/prompts';
 import { exhaustedUntil, spentUntil } from '../core/quota';
 import { messageText, shownAutonomy, type ChatMessage, type Conversation, type Job, type JobView, type Prefs, type QueuedView } from '../core/types';
 import { JobFiles, jobId } from './jobFiles';
+import { digest } from './historyLock';
 import type { ChatSession } from './session';
 import type { ChatStop } from '../protocol';
 import type { ConversationStore } from './store';
@@ -47,6 +48,12 @@ function batch(j: Job, siblings: Job[]): Job[] {
   if (claim) return siblings.filter(x => claim.jobs.includes(x.id));
   const claimed = new Set(siblings.flatMap(x => x.last?.jobs ?? []));
   return siblings.filter(x => x.state !== 'draft' && !claimed.has(x.id));
+}
+// A transcript, another member or a replacement session cannot answer from the original context.
+function respondent(s: ChatSession, c: Conversation, who: string) {
+  const adapter = s.deps.adapters[who];
+  const id = c.sessions[who]?.id;
+  return id && adapter?.memberQuestions && !adapter.forgets?.() ? digest(id) : undefined;
 }
 const discussing = (j: Job) => j.kind === 'settle' && !j.settled;
 const sideOf = (j: Job, chat: string): JobSide | undefined => j.from.chat === chat ? 'from' : j.to.chat === chat ? 'to' : undefined;
@@ -152,6 +159,7 @@ function brief(j: Job, role: JobRoleHere, readonly: boolean, later = '', parts =
         j.report?.text ?? j.proposalReply ?? p.jobReasons.silent, quote, p.jobWeigh(j.count.proposals < 2, counter, readonly));
     }
     case 'do': {
+      if (j.kind === 'ask') return p.directQuestion(from, j.task);
       if (j.settled && j.count.runs === 1) return join(p.jobSettled(from, j.task, j.own?.task, readonly, j.own?.first), p.jobDeliver(user, '#' + j.from.number));
       const sender = agentName(j.handler ?? j.from.member);
       const by = j.of && p.jobBy(time(j.of.at), agentName(j.of.who));
@@ -164,7 +172,7 @@ function brief(j: Job, role: JobRoleHere, readonly: boolean, later = '', parts =
     case 'on': return answerText(j);
     case 'read': return p.jobRead(user, 1, parts);
     case 'answer': return join(p.jobQuestion(to, agentName(j.to.member!)), j.ask!.text, quote, p.jobReply);
-    case 'nudge': return discussing(j) ? p.jobRemind(from) : p.jobNudge(from);
+    case 'nudge': return j.kind === 'ask' ? p.directRemind : discussing(j) ? p.jobRemind(from) : p.jobNudge(from);
     case 'judge': return join(p.jobFailed(peer(j[j.by ?? 'to']), j.count.runs,
       last && p.jobBy(agentName(last.who), time(last.at)), last && p.jobReasons[last.why]),
       ...j.fails.map(context), quote, p.jobJudge('#' + j.to.number, limit(j) - j.count.runs, user, readonly));
@@ -173,10 +181,18 @@ function brief(j: Job, role: JobRoleHere, readonly: boolean, later = '', parts =
     case 'mine': return join(resume(j.own!.runs) + p.jobMine(j.own!.task, '#' + j.to.number, j.later), quote);
     case 'last': {
       const prefix = resume(j.last!.runs);
+      const direct = (x: Job) => {
+        const who = p.jobWho(peer(x.to), agentName(x.to.member!));
+        const failed = x.fails.at(-1);
+        return succeeded(x) ? p.directAnswer(who, x.report!.text) :
+          p.directMiss(who, x.fallback === 'old' ? p.directOld : x.fallback ? p.jobReasons.mute :
+            failed?.text || p.jobReasons[failed?.why ?? 'other']);
+      };
       if (group.length > 1 || j.settled) {
         const include = group.filter(x => x.wake !== 'none');
         const missing = include.some(x => !succeeded(x) || x.own?.state === 'failed');
         const summaries = include.flatMap(x => {
+          if (x.kind === 'ask') return [direct(x)];
           const owner = x.by === 'from' ? x.handler ?? x.from.member : x.to.member;
           const target = peer(x[x.by ?? 'to']);
           const result = succeeded(x) ? [p.jobDone(target, owner && p.jobBy(agentName(owner), time(x.report!.at))),
@@ -190,6 +206,7 @@ function brief(j: Job, role: JobRoleHere, readonly: boolean, later = '', parts =
         return join(prefix, ...summaries, quote, plan ? p.jobBoth(user, '#' + plan.to.number) :
           include.some(succeeded) ? p.jobFollow : p.jobNoMore(user), group.length > 1 && missing ? p.jobMissing : '');
       }
+      if (j.kind === 'ask') return join(direct(j), quote);
       if (j.fallback && !j.count.runs) return join(prefix + p.jobUnavailable(to, j.fallback, user, true), quote);
       let attempt = 0;
       if (!succeeded(j)) return join(prefix + p.jobGaveUp(peer(j[j.by ?? 'to']), j.count.runs),
@@ -305,9 +322,10 @@ export class JobDesk {
   // The watcher may still be displaying "queued" in the first few milliseconds of a run.
   current(s: ChatSession) {
     const active = this.activeJobs.get(s);
-    if (active) return active;
+    // An ordinary message during a personal answer stays in the queue. It cannot take over the answer.
+    if (active) return active.kind === 'ask' ? undefined : active;
     const chat = s.orch.conversation.id;
-    return this.jobs.find(j => !j.stop && !j.end && j.to.chat === chat && j.count.runs &&
+    return this.jobs.find(j => j.kind !== 'ask' && !j.stop && !j.end && j.to.chat === chat && j.count.runs &&
       !succeeded(j) && !j.last && !j.settled && (!j.ask || j.ask.delivered) && j.hold !== 'restart' &&
       (j.state === 'taking' || j.state === 'running' || j.count.runs < limit(j) &&
         ['sent','queued','returned','judging'].includes(j.state)));
@@ -494,7 +512,7 @@ export class JobDesk {
       jobs[job.id] = jobView(job, side, { asking });
       if (side === 'to' && job.state === 'queued' && job.hold !== 'restart') {
         const { number, name } = job.from;
-        queue.push({ id: job.id, text: job.task || job.quote, job: { id: job.id, number, name } });
+        queue.push({ id: job.id, text: job.task || job.quote, job: { id: job.id, number, name, direct: job.kind === 'ask' ? true : undefined } });
       }
     }
     return { jobs, queue };
@@ -519,7 +537,20 @@ export class JobDesk {
   async scheduled(c: Conversation) {
     // No file scan for the common case. Read through the watcher on a new handoff or after reload.
     if (!c.messages.some(m => m.jobs?.some(x => x.view?.later && x.view.state === 'draft'))) return [];
-    return (await this.files.list()).filter(j => j.from.chat === c.id && j.state === 'draft' && j.later && !j.own);
+    const pending = (await this.files.list()).filter(j => j.from.chat === c.id && j.state === 'draft' && j.later && !j.own);
+    // Don't advertise the manual override as work the model should start on its next turn.
+    const ready: Job[] = [];
+    for (const j of pending) if (await this.answered(c, j)) ready.push(j);
+    return ready;
+  }
+
+  private async answered(c: Conversation, j: Job) {
+    const question = jobId(c.id, j.from.message, j.to.chat, true);
+    const card = c.messages.flatMap(m => m.jobs ?? []).find(x => x.id === question);
+    if (!card) return true;
+    // A question can already be archived, or have only a local failure card (no session).
+    const asked = await this.files.read(question);
+    return asked ? !asked.stop && succeeded(asked) && (asked.state === 'ready' || asked.end === 'done') : card.view.state === 'done';
   }
 
   async releaseScheduled(s: ChatSession, owner: ChatMessage, id: string, args: unknown) {
@@ -530,6 +561,8 @@ export class JobDesk {
     const result = await this.files.change(id, async j => {
       if (!j.later || j.own || j.state !== 'draft' || j.from.chat !== c.id || j.to.number !== args.chat ||
           !await this.confirmed(j) || owner.status !== 'streaming' || s.orch.conversation !== c) return;
+      // A failed question leaves the manual button available, but a model cannot start the dependent work.
+      if (args.start && !await this.answered(c, j)) return;
       return step(j, args.start ? { type: 'send', window: this.windows.id, task: args.task } : { type: 'decline' });
     });
     return result ? sent(result) : unavailable;
@@ -539,7 +572,7 @@ export class JobDesk {
     const c = s.orch.conversation;
     if (this.dead || !owner.agent || source.role !== 'user' || source.job || !c.messages.includes(source) ||
         !this.trusted() || !this.store.matches(this.store.project) || !this.shared.holds(c)) return unavailable;
-    if (!handRequest(args) || args.start !== undefined || args.mine !== undefined || args.theirs !== undefined) return { error: 'To start a new chat, set fresh: true with name and task, without chat. Otherwise use hand_over with chat, task, and optional mode (do, result, draft or settle), after (go or tell), member, why, once. To stop work, use only mode: stop and the chat number explicitly given by the user. To see the chats first, leave out both chat and task.' };
+    if (!handRequest(args) || args.start !== undefined || args.mine !== undefined || args.theirs !== undefined) return { error: 'To start a new chat, set fresh: true with name and task, without chat. Otherwise use hand_over with chat, task, and optional mode (do, ask, result, draft or settle), after (go or tell), member, why, once. To stop work, use only mode: stop and the chat number explicitly given by the user. To see the chats first, leave out both chat and task.' };
     if (args.fresh) {
       if (continued(messageText(source)) || owner.status !== 'streaming') return unavailable;
       const name = args.name!.trim();
@@ -579,9 +612,10 @@ export class JobDesk {
       return { chat: n, state, note: t().composer.chatStop[state](n) };
     }
     if (!id || !target) {
-      const key = jobId(c.id, source.id, '#' + n);
+      const key = jobId(c.id, source.id, '#' + n, args.mode === 'ask');
       if (owner.status === 'streaming' && !c.messages.some(m => m.jobs?.some(card => card.id === key))) {
-        (owner.jobs ??= []).push({ id: key, number: n, name: '', task: '', kind: 'work', view: { state: 'absent', actions: [] } });
+        (owner.jobs ??= []).push({ id: key, number: n, name: '', task: '', kind: args.mode === 'ask' ? 'ask' : 'work',
+          view: { state: 'absent', actions: [] } });
         s.orch.jobCut(owner, key);
       }
       return absent;
@@ -593,13 +627,16 @@ export class JobDesk {
     readonly: boolean, numbered: boolean, target: Conversation): Promise<object> {
     const numbers = this.store.numbers!;
     const id = target.id;
-    const key = jobId(c.id, source.id, id);
+    const asking = args.mode === 'ask';
+    const key = jobId(c.id, source.id, id, asking);
     const issue = async (n: number) => {
       const existing = await this.files.read(key);
       if (args.take) {
         const taken = existing && await this.files.change(key, j => step(j, { type: 'take' }));
         return taken?.end === 'taken' ? { taken: true } : { error: 'Already started or unavailable' };
       }
+      if (asking && (existing || c.messages.some(m => m.jobs?.some(card => card.id === key))))
+        return { error: 'Already asked this chat about this message. No new question was sent.' };
       if (existing) return sent(existing);
       const other = this.local(id);
       const prefs = other && this.visible(other) ? other.prefs : target.prefs;
@@ -616,13 +653,23 @@ export class JobDesk {
       if (!number || owner.status !== 'streaming' || s.orch.conversation !== c) return unavailable;
       const at = Date.now();
       const settle = args.mode === 'settle';
+      const member = asking ? assignee(target, prefs ?? s.prefs, pool.filter(a => respondent(s, target, a)),
+        a => !!s.deps.adapters[a]?.memberQuestions, args.member) : args.member;
+      if (asking && !member) {
+        const text = prompts().directGone;
+        (owner.jobs ??= []).push({ id: key, number: n, name: targetName, task: args.task!, kind: 'ask',
+          view: { state: 'gaveup', actions: [], who: args.member, text } });
+        s.orch.jobCut(owner, key);
+        return { error: text };
+      }
       const j: Job = { v: 1, rev: 1, id: key, at, since: at, state: args.mode === 'draft' || args.when ? 'draft' : 'sent',
         later: args.when ? true : undefined,
-        kind: settle ? 'settle' : args.mode === 'result' ? 'result' : 'work',
+        kind: asking ? 'ask' : settle ? 'settle' : args.mode === 'result' ? 'result' : 'work',
         from: { chat: c.id, name, number, member: owner.agent!, message: source.id, reply: owner.id, window: this.windows.id, readonly: readonly || undefined },
-        to: { chat: id, number: n, name: targetName, member: args.member, named: args.member ? true : undefined },
-        quote, task: args.task ?? '', why: args.why, wake: settle ? 'go' : args.after ?? 'tell', once: args.once || undefined,
-        readonly: (readonly && !numbered) || undefined, fallback: old ? 'old' : undefined, turns: {}, fails: [],
+        to: { chat: id, number: n, name: targetName, member, named: member ? true : undefined,
+          session: asking && member ? respondent(s, target, member) : undefined },
+        quote, task: args.task ?? '', why: args.why, wake: asking || settle ? 'go' : args.after ?? 'tell', once: !asking && args.once || undefined,
+        readonly: asking || (readonly && !numbered) || undefined, fallback: old ? 'old' : undefined, turns: {}, fails: [],
         count: { runs: 0, proposals: settle ? 1 : 0, replies: 0, questions: 0, nudges: 0, judges: 0, probes: 0 } };
       const card = { id: key, fresh: args.fresh ? source.id : undefined, number: n, name: targetName, kind: j.kind, task: j.task, why: j.why, view: jobView(j, 'from') };
       (owner.jobs ??= []).push(card);
@@ -634,8 +681,8 @@ export class JobDesk {
           try { created = await this.files.create(j); } catch { break; }
           // The source chat writer serializes new requests. Do not retire its previous
           // draft until the replacement exists, or on an unrelated destination.
-          await this.retireDrafts(created).catch(() => this.warn('Could not retire previous draft'));
-          return old ? { ...sent(created), local: true } : sent(created);
+          if (!asking) await this.retireDrafts(created).catch(() => this.warn('Could not retire previous draft'));
+          return old && !asking ? { ...sent(created), local: true } : sent(created);
         }
       }
       card.view = { state: 'notsaved', actions: [] };
@@ -908,7 +955,7 @@ export class JobDesk {
     if (j.state === 'sent') {
       const age = Date.now() - j.since;
       if (j.fallback) {
-        if (mine && (discussing(j) || j.from.readonly || j.wake === 'none')) await this.update(j, x => step(x, { type: 'mute' }));
+        if (mine && (j.kind === 'ask' || discussing(j) || j.from.readonly || j.wake === 'none')) await this.update(j, x => step(x, { type: 'mute' }));
         else if (readySource) this.launch(j, 'take', readySource);
       } else if (mine && age >= 20000) await this.update(j, x => step(x, { type: 'mute' }));
       else if (await this.chosen(j.to.chat, mine) && await this.confirmed(j)) {
@@ -929,7 +976,7 @@ export class JobDesk {
         if (!j.lostAt) await this.update(j, x => ({ ...x, lostAt: Date.now() }));
         else if (Date.now() - j.lostAt >= 20000) await this.update(j, x => step(x, { type: 'reselect' }));
       } else if (mine && receiver && j.lostAt) await this.update(j, x => ({ ...x, lostAt: undefined }));
-      else if (mine && j.hold === 'user' && !j.from.readonly && j.wake !== 'none')
+      else if (mine && j.kind !== 'ask' && j.hold === 'user' && !j.from.readonly && j.wake !== 'none')
         await this.update(j, x => step(x, { type: 'mute' }));
       else if (j.host === me && to) {
         const reason = hold(to);
@@ -1006,7 +1053,7 @@ export class JobDesk {
   private async waitForQuota(j: Job, s: ChatSession, role: JobRoleHere, pool: string[]) {
     const reset = await this.reset(s, pool);
     await this.update(j, x => {
-      if (role === 'on' || role === 'talk' || role === 'nudge') return quotaHold(x, 'to', reset);
+      if (role === 'on' || role === 'talk' || role === 'nudge' || role === 'do' && x.kind === 'ask') return quotaHold(x, 'to', reset);
       if (role === 'do') {
         // The sender may decide to take over. A retry ordered by that judge waits for #2 instead.
         if (x.targetReset !== undefined || x.wake === 'none') return quotaHold(x, 'to', reset);
@@ -1081,6 +1128,12 @@ export class JobDesk {
         last && !group.some(x => x.wake !== 'none' && (succeeded(x) || x.own?.state === 'done')) || readonly) prefs.autonomy = 'readonly';
     const named = user ? user.target : side === 'to' && (j.to.named || role === 'nudge' || role === 'on') ? j.to.member : undefined;
     const pool = s.orch.jobPool(prefs).filter(a => !named || a === named);
+    if (side === 'to' && j.kind === 'ask' &&
+        (!named || !pool.length || respondent(s, c, named) !== j.to.session)) {
+      await this.update(j, x => ({ ...x, state: 'returned', hold: undefined, since: Date.now(), nudge: undefined,
+        fails: [...x.fails, { ...failedBy(x, 'gone', prompts().directGone), idle: true }] }));
+      return;
+    }
     const ready = pool.filter(a => {
       const limit = s.deps.limits()[a];
       return !exhaustedUntil(limit) || j.probing === side && limit?.exhausted?.unknown;
@@ -1143,7 +1196,8 @@ export class JobDesk {
       let reportedBy: string | undefined;
       const secrets = s.orch.questions.secrets;
       const result = await s.orch.runJob({ job: j.id, message, who, role, text, userText: user?.text, prefs, once: j.once,
-        ordered: role === 'mine' && j.later, reportedBy: () => reportedBy, retrySend: !!current.unsent,
+        ordered: role === 'mine' && j.later, afterQuestion: last && group.some(x => x.kind === 'ask'),
+        reportedBy: () => reportedBy, retrySend: !!current.unsent,
         to: team ? undefined : who, replyTo: side === 'from' ? j.from.message : undefined,
         mark: role !== 'talk' && role !== 'do' && role !== 'on' ? undefined : { id: j.id, kind: j.kind, number: j.from.number, name: j.from.name,
           what: role === 'talk' ? 'proposal' : role === 'on' ? 'answer' : current.count.runs > 1 ? 'again' : j.settled ? 'final' : 'job',
@@ -1187,10 +1241,10 @@ export class JobDesk {
           const statuses = role === 'talk' || role === 'nudge' && discussing(j) ? ['agree','counter'] :
             role === 'answer' ? ['answer'] : aside && !began ? ['same','swap'] : ['done','blocked'];
           const options = [...statuses];
-          if (role === 'do' || role === 'on') options.push('question');
-          if (['do','on','take','mine'].includes(role)) options.push('same');
+          if (j.kind !== 'ask' && (role === 'do' || role === 'on')) options.push('question');
+          if (j.kind !== 'ask' && ['do','on','take','mine'].includes(role)) options.push('same');
           const invalid = { error: `Use report_back with status (${options.join(' or ')}), text (1–4000 characters) and optional files (array of paths).` };
-          if (!delivery(args)) return invalid;
+          if (!delivery(args) || j.kind === 'ask' && !statuses.includes(args.status)) return invalid;
           if (!clean(secrets, args.text, ...args.files ?? [])) return confidential;
           // Only a new final report can correct an earlier one. Do not reopen questions or transfers.
           if (report && !statuses.includes(args.status)) return invalid;
@@ -1258,7 +1312,7 @@ export class JobDesk {
       const paths = safe ? result.files : [];
       const delivered = ok && report && clean(secrets, report.text, ...report.files)
         ? { ...report, files: [...new Set([...report.files, ...paths])] } : undefined;
-      const exhausted = why === 'quota' && (role !== 'nudge' || discussing(current));
+      const exhausted = why === 'quota' && (role !== 'nudge' || discussing(current) || current.kind === 'ask');
       const replacement = exhausted && role === 'do' && !named &&
         pool.some(a => a !== result.who && !exhaustedUntil(s.deps.limits()[a]));
       const reset = exhausted && !replacement ? await this.reset(s, pool) : 0;
@@ -1279,9 +1333,19 @@ export class JobDesk {
         if (role === 'his' || role === 'on') return step(x, { type: 'return', report: delivered,
           fail: delivered?.status === 'done' ? undefined : failedBy(x, why, delivered?.text ?? (safe ? result.text.slice(0, 300) : undefined),
             delivered?.files ?? paths, result.who) });
-        if (result.unsent && !report && !decision) {
+        if (x.kind !== 'ask' && result.unsent && !report && !decision) {
           const refund = step(x, { type: 'unsent', side });
           if (refund) return refund;
+        }
+        // A partial read-only reply is not an answer. Resume the same session on reset,
+        // without offering a handoff or spending the one reminder on a quota error.
+        if (exhausted && x.kind === 'ask' && side === 'to' && !report) {
+          const count = { ...x.count };
+          if (role === 'nudge') count.nudges--;
+          else count.runs--;
+          const waiting: Job = { ...x, state: 'returned', turns: {}, count, waiting: undefined, answer: undefined,
+            nudge: role === 'nudge' || undefined, since: Date.now() };
+          return quotaHold(waiting, 'to', reset);
         }
         const reminder = role === 'nudge' && discussing(x);
         if (exhausted && !result.worked && !decision && !report && (role === 'talk' || role === 'weigh' || reminder)) {
@@ -1331,7 +1395,8 @@ export class JobDesk {
         if (last) return step(x, { type: 'last', ok: !!ok, stopped: result.status === 'stopped' });
         if (role === 'judge') return step(x, { type: 'decision', ok: !!ok, multi: group.length > 1, ...decision });
         if (role === 'mine') return step(x, { type: 'mine', report: delivered });
-        const detail = delivered?.text ?? (safe ? result.text.slice(0, 300) : undefined);
+        const lost = x.kind === 'ask' && side === 'to' && !c.sessions[who];
+        const detail = lost ? prompts().directGone : delivered?.text ?? (safe ? result.text.slice(0, 300) : undefined);
         const fail = delivered?.status === 'done' ? undefined : failedBy(x, why, detail || undefined, delivered?.files ?? paths, result.who);
         return step(x, { type: 'return', report: delivered, multi: group.length > 1, fail, nudge: role === 'do' && result.canReport });
       });

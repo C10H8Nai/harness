@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Ask a member directly.** A question about another chat checks the record first. If the answer is missing or you ask someone directly, that member answers read-only from the original session. Follow-up work waits for the answer. If the member cannot answer, the card explains why.
+
 - **Continue in a new chat.** Ask for a fresh chat to take over or combine two handoffs. It starts in the background with the current settings. Click its number on the card to open it.
 - **Line up work for another chat.** Hand it over after review or when a previous chat returns its result. The card survives a reload. When chats agree to work in sequence, the second starts only after the first finishes and saves its result.
 

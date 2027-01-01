@@ -4437,6 +4437,10 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
 }
 
 for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', 'error', 'queued loss', 'running loss', 'two windows',
+  'direct answer','direct named','direct team','direct missing','direct replaced','direct lost','direct blocked',
+  'direct error','direct silent','direct quota','direct exhausted','direct old','direct mute','direct waiting',
+  'direct next','direct failed next','direct background','direct duplicate','direct no memory',
+  'direct busy','direct silent twice','direct interrupted quota','direct missing next','direct nudge quota',
   'later immediate','later card','later cancel','later words','later queue','later relay','later wake','later timer',
   'later talk','later talk deferred','later talk interrupted','later talk failure','later talk stop','later talk cancel','later talk review','later talk unsaved',
   'fresh direct','fresh both','fresh draft','fresh secret','fresh archive','fresh immediate','fresh readonly','fresh save','fresh create',
@@ -4481,6 +4485,11 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
     const sessions: InstanceType<typeof ChatSession>[] = [];
     const warnings: string[] = [];
     let lookups = 0;
+    const direct = scenario.startsWith('direct ');
+    const reminderQuota = scenario === 'direct nudge quota';
+    const directOut = scenario === 'direct exhausted' || scenario === 'direct interrupted quota';
+    const noSession = scenario === 'direct missing' || scenario === 'direct missing next';
+    const nextAfterAnswer = scenario.endsWith(' next');
     const fresh = scenario.startsWith('fresh ');
     if (fresh) {
       prefs.roles = { owner: 'codex' };
@@ -4488,7 +4497,7 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
     }
     const desk = new JobDesk(store, () => sessions, () => {}, m => warnings.push(m), () => true, {
       refresh: async () => { lookups++; },
-      background: scenario === 'offline' ? () => { sessions.push(b); b.kind = 'background'; return b; } : fresh ? chat => {
+      background: scenario === 'offline' || scenario === 'direct background' ? () => { sessions.push(b); b.kind = 'background'; return b; } : fresh ? chat => {
         const known = sessions.find(s => s.orch.conversation.id === chat.id);
         if (known) return known;
         const bg = session();
@@ -4528,7 +4537,7 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
     const session = () => new ChatSession('panel', prefs, deps, store, no, no, no);
     const sourceWrites = scenario === 'two windows' && t.mock.method(store, 'save');
     const restore = scenario === 'restore sender' || scenario === 'restore judge';
-    const otherWindow = /^(ask |join (?:swap|stop|missed|forward|taking))/.test(scenario) || restore || scenario === 'source observer' || scenario === 'observer closed' || scenario === 'owner closed' || scenario.startsWith('quota ') || ['queued loss','running loss','two windows','retry reload'].includes(scenario);
+    const otherWindow = scenario === 'direct named' || /^(ask |join (?:swap|stop|missed|forward|taking))/.test(scenario) || restore || scenario === 'source observer' || scenario === 'observer closed' || scenario === 'owner closed' || scenario.startsWith('quota ') || ['queued loss','running loss','two windows','retry reload'].includes(scenario);
     const other = otherWindow ? new ConversationStore(context, undefined, undefined, join(dir, 'shared')) : store;
     await other.ready;
     const targetWrites = scenario === 'two windows' && t.mock.method(other, 'save');
@@ -4559,6 +4568,12 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
         c.messages.push({ id: agent, agent, role: 'agent', status: 'done', replyTo: 'user',
           createdAt: agent === 'claude' ? 2 : 3, parts: [{ type: 'text', text: agent + ' replied' }] });
       }
+      if (direct && c === dst) {
+        c.prefs = scenario === 'direct team' ? { ...prefs, mode: 'team', roles: { lead: 'claude' } } : prefs;
+        b.usePrefs(c.prefs);
+        c.sessions.claude = { id: 'native-claude', seen: 1 };
+        if (!noSession) c.sessions.codex = { id: 'native-codex', seen: 2 };
+      }
       if (fresh && c === dst) {
         // A team without a chosen lead falls back to the most recent speaker.
         c.prefs = scenario === 'fresh direct' ? { ...prefs, mode: 'team', roles: {} } : prefs;
@@ -4580,7 +4595,7 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
       await other.windows!.update([dst.id]);
     }
     const number = store.numbers!.get(dst.id)!;
-    if (scenario.startsWith('old')) {
+    if (scenario.startsWith('old') || scenario === 'direct old') {
       const path = join(store.shared!.dir, 'collab', 'v1', 'windows', store.windows!.id + '.json');
       writeFileSync(path, JSON.stringify({ v: 1, chats: [src.id, dst.id] }));
     }
@@ -4588,8 +4603,9 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
       const bad = scenario === 'unsaved' ? dst : src;
       t.mock.method(store, 'saveStatus', (id: string) => id === bad.id ? 'failed' : undefined);
     }
-    if (scenario.startsWith('no receipt')) sessions.pop();
-    if (scenario === 'waiting user') dst.messages.at(-1)!.questions = [{
+    if (scenario.startsWith('no receipt') || scenario === 'direct background' || scenario === 'direct mute') sessions.pop();
+    if (scenario === 'direct replaced' || scenario === 'direct busy') b.queue.push({ type: 'send', at: Date.now(), id: 'busy', text: 'WAIT', prefs });
+    if (scenario === 'waiting user' || scenario === 'direct waiting') dst.messages.at(-1)!.questions = [{
       id: 'pending', status: 'waiting', questions: [{ id: 'q', prompt: 'Continue?', options: [], multiple: false, allowOther: true }],
     }];
     if (scenario === 'withdraw') b.queue.push({ type: 'send', at: Date.now(), id: 'ahead', prefs, text: 'AHEAD' });
@@ -4607,11 +4623,11 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
     const holdQuota = scenario.startsWith('quota ');
     let tick = 0;
     const now = Date.now;
-    if (holdQuota || scenario === 'quota') t.mock.method(Date, 'now', () => now() + tick);
+    if (holdQuota || scenario === 'quota' || scenario === 'direct quota' || directOut || reminderQuota) t.mock.method(Date, 'now', () => now() + tick);
     const start = Date.now();
     const blocked = (seconds: number) => ({ updatedAt: start, exhausted: { until: start / 1000 + (scenario === 'quota unknown' ? 3600 : seconds),
       message: 'limit', unknown: scenario === 'quota unknown' || undefined } });
-    if (scenario === 'quota' || scenario === 'no quota start') b.deps.limits = () => ({ codex: blocked(60) });
+    if (scenario === 'quota' || scenario === 'no quota start' || scenario === 'direct quota') b.deps.limits = () => ({ codex: blocked(60) });
     if (fresh) {
       const peer = (await store.otherChats(src.id))!.find(x => x.number === number);
       assert.deepEqual(peer?.near, ['codex']);
@@ -4652,7 +4668,7 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
       id: agent, memberQuestions: !(agent === 'claude' && scenario === 'pass text'), standing: {}, detect: async () => ({ id: agent, installed: true }),
       handsOver: (agent === 'claude' && scenario === 'pass disabled' || scenario === 'pass twice') ? false : undefined,
       userQuestions: () => scenario === 'ask human' ? 'interactive' : undefined,
-      forgets: () => scenario === 'parts forget',
+      forgets: () => scenario === 'parts forget' || scenario === 'direct no memory',
       async run(req, emit, signal) {
         const role = [...sessions, b].flatMap(s => s.orch.conversation.messages).reverse()
           .find(m => m.status === 'streaming' && m.agent === agent)?.jobRun?.role;
@@ -4672,6 +4688,40 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
           req.memberTool!(name, args, value => { resolve(value); return true; });
         });
         let text = 'ok';
+        if (direct) {
+          const hand = (args: object) => tool('hand_over', { chat: number, ...args });
+          if (!role) {
+            if (nextAfterAnswer) replies.push(await hand({ task: 'WRITE_TEST', when: 'later', member: 'codex' }));
+            const ask = { mode: 'ask', task: 'WHY_INTEGER', member: scenario === 'direct team' ? undefined : 'codex' };
+            replies.push(await hand(ask));
+            if (scenario === 'direct duplicate') replies.push(await hand({ ...ask, task: 'SECOND' }));
+            if (nextAfterAnswer) early = await hand({ start: true });
+          } else if (role === 'last') {
+            events.push('last');
+            if (nextAfterAnswer) final = await hand({ start: true });
+          } else if (role === 'do' && req.autonomy === 'full' && received.task.includes('WRITE_TEST')) {
+            events.push('work');
+            await tool('report_back', { status: 'done', text: 'TEST_ADDED' });
+          } else {
+            events.push(role);
+            if (req.autonomy !== 'readonly' || req.sessionId !== 'native-' + agent) errors.push('wrong access or session');
+            if (directOut && events.length === 1 || reminderQuota && events.length === 2) {
+              if (scenario === 'direct interrupted quota') emit({ kind: 'text', delta: 'Looking it up…' });
+              b.deps.limits = () => ({ codex: blocked(60) });
+              return { ok: false, text: '', error: 'Individual quota reached. Resets in 1m.' };
+            }
+            if (scenario === 'direct lost') return { ok: false, text: '', sessionLost: true, error: 'session not found' };
+            if (scenario === 'direct error') return { ok: false, text: '', error: 'connection interrupted', unsent: true };
+            if (scenario !== 'direct silent twice' && (scenario !== 'direct silent' && !reminderQuota || role === 'nudge')) {
+              const failed = scenario === 'direct blocked' || scenario === 'direct failed next';
+              if (nextAfterAnswer) await wait;
+              await tool('report_back', { status: failed ? 'blocked' : 'done', text: failed ? 'UNKNOWN' : 'INTEGER_REASON' });
+              events.push('answered');
+            }
+          }
+          emit({ kind: 'text', delta: text });
+          return { ok: true, text, sessionId: req.sessionId ?? 'native-' + agent };
+        }
         if (later) {
           const r = role ?? 'source', next = store.numbers!.get(third!.orch.conversation.id)!;
           receivedRoles.push(r);
@@ -5214,6 +5264,86 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
       await a.flush();
     });
     const cards = src.messages.flatMap(m => m.jobs ?? []);
+    if (direct) {
+      if (noSession || scenario === 'direct no memory') {
+        assert.match(replies.at(-1)!.error, /session|紀錄/i);
+        assert.equal(calls.length, 1);
+        assert.equal(cards.at(-1)!.view.state, 'gaveup');
+        assert.equal(await desk.files.read(cards.at(-1)!.id), undefined);
+        if (nextAfterAnswer) {
+          assert.ok((early as any).error);
+          assert.equal((await desk.files.read(cards[0].id))?.state, 'draft');
+        }
+        return;
+      }
+      assert.ok(replies[Number(nextAfterAnswer)]?.sent, JSON.stringify(replies));
+      const question = cards.at(-1)!;
+      const id = question.id;
+      assert.equal(question.kind, 'ask');
+      if (scenario === 'direct duplicate') {
+        assert.ok(replies[1].error && !replies[1].sent);
+        assert.equal(cards.length, 1);
+      }
+      if (nextAfterAnswer) {
+        assert.notEqual(cards[0].id, id);
+        assert.ok((early as any).error);
+        await until(() => events.includes('do'), 'the original session is answering');
+        assert.deepEqual(events, ['do']);
+        assert.equal((await desk.files.read(cards[0].id))?.state, 'draft');
+        release();
+      }
+      if (scenario === 'direct mute') await desk.files.change(id, j => ({ ...j, since: Date.now() - 21000 }));
+      if (['direct waiting','direct replaced','direct busy'].includes(scenario)) {
+        await until(() => desk['jobs'].find(j => j.id === id && j.state === 'queued'), 'pending');
+        assert.deepEqual(events, []);
+        if (scenario === 'direct waiting') dst.messages.at(-1)!.questions = [];
+        else {
+          assert.ok(desk.view(dst.id).queue.some(row => row.job?.direct));
+          b.queue.length = 0;
+          if (scenario === 'direct replaced') dst.sessions.codex = { id: 'different', seen: 2 };
+        }
+        await store.use(dst, () => store.save(dst, false));
+        desk.notify();
+      }
+      if (scenario === 'direct quota' || directOut || reminderQuota) {
+        const held = await until(() => desk['jobs'].find(j => j.id === id && j.hold === 'quota'), 'wait for the same member');
+        assert.ok(held.until && held.until > start);
+        assert.equal(held.to.member, 'codex');
+        assert.equal(held.count.runs, reminderQuota ? 1 : 0);
+        tick = 65000;
+        b.deps.limits = () => ({});
+        desk.notify();
+      }
+      await until(() => events.includes('last') && !a.job && !b.job &&
+        (scenario !== 'direct next' || events.includes('work')), 'answer delivered');
+      const j = (await desk.files.read(id))!;
+      const expected = scenario === 'direct team' ? 'claude' : 'codex';
+      const missed = ['direct mute','direct old','direct replaced'].includes(scenario);
+      const failed = missed || ['direct blocked','direct failed next','direct lost','direct error','direct silent twice'].includes(scenario);
+      assert.equal(j.end, failed ? 'failed' : 'done');
+      assert.ok(j.readonly && j.to.named && !j.to.team);
+      assert.equal(j.to.member, expected);
+      assert.equal(j.wake, 'go');
+      assert.deepEqual(errors, []);
+      assert.equal(j.count.judges, 0);
+      assert.deepEqual(events, [...(missed ? [] : ['do']), ...reminderQuota ? ['nudge', 'nudge'] : scenario.startsWith('direct silent') ? ['nudge'] : [],
+        ...directOut ? ['do'] : [], ...missed || ['direct lost','direct error','direct silent twice'].includes(scenario) ? [] : ['answered'],
+        'last', ...scenario === 'direct next' ? ['work'] : []]);
+      if (!missed) {
+        assert.equal(calls[1].agent, expected);
+        assert.match(calls[1].task, /WHY_INTEGER/);
+        assert.equal((await other.readSaved(dst.id))?.messages.find(m => m.job)?.job?.kind, 'ask');
+      }
+      if (!failed) assert.match(calls.find((_, i) => i > 0 && calls[i].agent === 'claude' && calls[i].task.includes('INTEGER_REASON'))?.task ?? '', /INTEGER_REASON/);
+      if (scenario === 'direct failed next') {
+        assert.ok((final as any).error);
+        assert.deepEqual(await desk.scheduled(src), []);
+        assert.equal((await desk.files.read(cards[0].id))?.state, 'draft');
+        assert.ok(desk.view(src.id).jobs[cards[0].id].actions.includes('send'));
+      }
+      assert.equal(b.prefs.autonomy, 'full');
+      return;
+    }
     if (later) {
       const count = (role: string) => receivedRoles.filter(v => v === role).length;
       const again = (text: string) => store.use(src, async () => {

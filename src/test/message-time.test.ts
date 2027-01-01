@@ -25,6 +25,26 @@ const clock = (h: number, m: number) => new Date().setHours(h, m, 0, 0);
 const failed = (who = 'codex', text?: string) => ({ who, why: 'exit' as const, text });
 const dry = { who: 'codex', why: 'quota' as const, idle: true as const };
 
+test('direct question: distinguish a live answer from an assignment and give the reason only once', () => {
+  const v = { who: 'claude' };
+  for (const [locale, answering, answered, missing] of [
+    ['en', 'Claude in #2 is answering', 'Claude in #2 answered', 'No answer from Claude in #2'],
+    ['ru', 'Claude в #2 отвечает', 'Claude в #2: ответ получен', 'Ответа нет от Claude в #2'],
+    ['zh-tw', '#2 的 Claude 正在回答', '#2 的 Claude 回答了', '沒問到 #2 的 Claude'],
+  ] as const) {
+    setLocale(locale);
+    assert.equal(jobState(2, view('started', v), 'ask'), answering);
+    assert.equal(jobState(2, view('done', v), 'ask'), answered);
+    assert.equal(jobState(2, view('gaveup', v), 'ask'), missing);
+    for (const state of ['quiet', 'quota', 'queued'] as const)
+      assert.match(jobState(2, view(state, v), 'ask'), /Claude/);
+    assert.match(markState(mark({ kind: 'ask' }), view('done', v), 'last'), /#1/);
+  }
+  assert.equal(t().job.title.ask('Claude').join('#2 資料表改版'), 'Claude 問 #2 資料表改版');
+  assert.equal(t().job.arrived.ask.join('#1 登入驗證'), '#1 登入驗證 問');
+  assert.deepEqual(jobLines(2, view('gaveup', { fails: [failed('claude', 'unknown')], text: 'unknown' }), 'ask'), ['unknown']);
+});
+
 test('hand over: what the sender’s card says, word for word', () => {
   setLocale('zh-tw');
   const both = { who: 'codex', here: 'claude', run: 1, limit: 3 }, team = { who: 'claude', team: true as const, run: 1 };

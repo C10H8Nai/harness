@@ -8106,6 +8106,25 @@ test('hand-over: reminders are short and a late lookup cannot release another tu
   assert.equal(held.task.length, 211);
 });
 
+test('direct question: the wake cannot release a different message’s older assignment to the same chat', async () => {
+  const { session, calls } = memberSession('full', false, { logs: [], otherChats: async () => [peer], readChat: async () => exampleChat });
+  const released: string[] = [];
+  Object.assign((session.orch as any).deps, { jobs: async () => ({}), scheduled: {
+    list: async () => ['UNRELATED', 'FOLLOW_UP'].map(id => ({ id, task: id, from: { message: id }, to: { number: 2 } })),
+    release: async (_: unknown, id: string) => { released.push(id); return { sent: true }; },
+  } });
+  const run = session.orch.runJob({ job: 'question', role: 'last', afterQuestion: true, replyTo: 'FOLLOW_UP',
+    who: 'claude', text: 'answered', message: 'wake', prefs: session.prefs });
+  await eventually(() => calls.length === 1, 'answer returned');
+  const { req, finish } = calls[0];
+  assert.doesNotMatch(req.prompt, /UNRELATED/);
+  assert.match(req.prompt, /FOLLOW_UP/);
+  await new Promise<void>(resolve => req.memberTool!('hand_over', { chat: 2, start: true }, () => { resolve(); return true; }));
+  finish();
+  await run;
+  assert.deepEqual(released, ['FOLLOW_UP']);
+});
+
 test('hand-over: a pending job is invisible on phone and cannot be released by a recipient, reader, answer, negotiation or retry', async () => {
   const { session, calls } = memberSession('full', false, { logs: [], otherChats: async () => [peer], readChat: async () => exampleChat });
   const attempts: string[] = [];
@@ -8280,10 +8299,11 @@ test('hand-over: only an accepted steering message replaces the source, never a 
 
 test('C09 lookup: the first turn uses a busy reader, then an eligible local reader if needed', async () => {
   let busy = ['codex'];
-  const { calls, send, adapters } = memberSession('full', false, {
+  const { calls, send, adapters, session } = memberSession('full', false, {
     logs: [], otherChats: async () => [{ ...peer, speakers: [] }],
     readChat: async () => ({ ...exampleChat, speakers: [], busy }),
   });
+  Object.assign((session.orch as any).deps, { jobs: async () => ({}) });
   for (const id of ['claude', 'codex']) Object.assign(adapters[id], { recordAnswers: '2.1.354' });
   const work = send('@claude ask');
   await eventually(() => !!calls.length, 'asker');
@@ -8302,6 +8322,7 @@ test('C09 lookup: the first turn uses a busy reader, then an eligible local read
     ack(true);
     assert.deepEqual(results[0].answer, ['verified']);
     assert.equal(results[0].source.by, expected);
+    assert.match(results[0].source.note, /mode: ask/);
     assert.equal(results[0].source.state, index === 0 ? 'busy' : undefined);
   }
   calls[0].finish();
@@ -8364,6 +8385,7 @@ test('C02 lookup: select speakers, isolate the asker, ignore progress, cap turns
   assert.equal(result.source.state, 'busy');
   assert.equal(result.source.until, exampleChat.record.until);
   assert.ok(result.source.omitted && result.source.note);
+  assert.doesNotMatch(result.source.note, /mode: ask/, 'no handover tool available');
   assert.equal(conv.messages.length, 2);
   assert.ok(!conv.sessions.codex);
   const self = ask({ member: 'claude' });
@@ -8902,6 +8924,10 @@ test('hand-over: every role has a budget and every stop is terminal', async () =
   const fail = { side: 'to' as const, who: 'codex', why: 'exit' as const, at: 1, files: [] };
   assert.equal(failedBy(running, 'his').idle, true);
   assert.ok(handRequest({ chat: 2, mode: 'stop' }));
+  const direct = { chat: 2, mode: 'ask', task: 'Why?', member: 'codex' };
+  assert.ok(handRequest(direct));
+  for (const bad of [{ chat: undefined }, { task: ' ' }, { when: 'later' }, { take: true }, { start: true }, { fresh: true }])
+    assert.ok(!handRequest({ ...direct, ...bad }));
   for (const invalid of [{}, { chat: 0 }, { chat: 2, task: 'switch' }, { chat: 2, take: true }])
     assert.ok(!handRequest({ ...invalid, mode: 'stop' }));
   assert.ok(handRequest({ task: 'final order', theirs: false }));
