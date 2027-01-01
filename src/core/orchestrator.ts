@@ -69,6 +69,7 @@ export interface JobTurn {
   once?: boolean;
   userText?: string;
   ordered?: boolean;
+  afterQuestion?: boolean;
   retrySend?: boolean;
   decide?: (args: unknown) => Promise<object>;
   reportedBy?: () => string | undefined;
@@ -76,7 +77,7 @@ export interface JobTurn {
 }
 export interface OrchestratorDeps {
   scheduled?: {
-    list(c: Conversation): Promise<{ id: string; from: { reply: string }; to: { number: number }; task: string }[]>;
+    list(c: Conversation): Promise<{ id: string; from: { reply: string; message: string }; to: { number: number }; task: string }[]>;
     release(owner: ChatMessage, id: string, args: unknown): Promise<object>;
   };
   jobs?: (owner: ChatMessage, source: ChatMessage, args: unknown, readonly: boolean, sentAt?: number) => Promise<object>;
@@ -865,7 +866,7 @@ export class Orchestrator {
             }),
           ),
         );
-        await this.relay(answers, prefs);
+        if (mark?.kind !== 'ask') await this.relay(answers, prefs);
       } else {
         const placeholder = this.add({ role: 'agent', parts: [], status: 'routing', replyTo: user.id });
         const ac = this.track(placeholder.id);
@@ -2045,7 +2046,9 @@ export class Orchestrator {
     const schedule = this.deps.scheduled;
     const canRelease = () => !o.side && !o.answering && (job ? job.role === 'last' :
       !!this.sources.get(msg) || o.relayed || o.kind === 'report' || msg.parts.some(p => p.type === 'wake'));
-    const pending = schedule && eligible && hand && canRelease() ? await schedule.list(conv).catch(() => []) : [];
+    // An answer can release only its own follow-up, even if an older job for the same chat is waiting.
+    const pending = schedule && eligible && hand && canRelease() ?
+      (await schedule.list(conv).catch(() => [])).filter(j => !job?.afterQuestion || j.from.message === job.replyTo) : [];
     const member = eligible && this.canAskMembers(route.agent) && o.kind !== 'review' ?
       this.members.open(route.agent, msg, eligible, ac.signal, async (name, args) => {
         const source = this.sources.get(msg);
@@ -2080,7 +2083,7 @@ export class Orchestrator {
             return this.deps.jobs(msg, source, args, readonly, this.sentAt.get(source));
         }
         return { error: 'Unavailable for this turn' };
-      }, () => this.sources.get(msg)?.id) : undefined;
+      }, () => this.sources.get(msg)?.id, () => !job && !!this.sources.get(msg) && tools.includes('hand_over')) : undefined;
     try {
       const peers = member && this.deps.chats ? await this.deps.chats.list(conv.id).catch(() => undefined) : undefined;
       // A CLI that can't go on with a session starts one each time and is shown the chat from the start (P01S32C02 D10).

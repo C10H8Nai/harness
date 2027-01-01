@@ -28,8 +28,21 @@ function words(n: number, v: JobView, kind?: JobMark['kind']) {
 const withTime = (text: string, at?: number) => (text && at ? `${text}${text.endsWith('）') ? '· ' : ' · '}${recordTime(at)}` : text);
 
 /** What the sender's card says is going on. Empty while there is nothing to say yet, or for a code a newer version wrote. */
-export function jobState(n: number, v: JobView): string {
+export function jobState(n: number, v: JobView, kind?: JobMark['kind']): string {
   const s = t().job;
+  if (kind === 'ask') {
+    const d = s.direct;
+    const w = words(n, v);
+    switch (v.state) {
+      case 'started': case 'opened': case 'resumed': return withTime(d.answering(w), v.at);
+      case 'quiet': return withTime(d.background(w), v.at);
+      case 'done': return withTime(d.answered(w), v.at);
+      case 'failed': case 'silent': case 'blocked': case 'unsaved': case 'gaveup':
+        return withTime(d.missing(w), v.at);
+      case 'quota': return d.quota(w);
+      case 'team': case 'behind': case 'queued': return d.waiting(w);
+    }
+  }
   if (v.later) {
     if (v.state === 'draft') return s.later.ready(n);
     if (v.state === 'declined') return s.later.cancelled(n);
@@ -70,6 +83,11 @@ export function markState(mark: JobMark, v: JobView | undefined, place: JobPlace
   let state = v.unwatched && v.state === 'done' ? 'started' : (THERE[v.state] ?? (v.state as keyof typeof s.to));
   if (state === 'started' && mark.what === 'answer' && !v.unwatched) state = 'resumed';
   const w = words(mark.number, v, mark.kind);
+  if (mark.kind === 'ask') {
+    if (state === 'started') return s.direct.arriving;
+    if (state === 'done') return withTime(s.direct.replied(w.n), v.at);
+    if (state === 'gaveup' || state === 'failed') return s.direct.unanswered;
+  }
   if (state === 'started' && w.tries > 1 && v.limit) w.run = w.tries;
   return withTime(s.to[state]?.(w) ?? '', TIMED_THERE.has(v.state) && state !== 'started' ? v.at : undefined);
 }
@@ -78,6 +96,12 @@ export function markState(mark: JobMark, v: JobView | undefined, place: JobPlace
 export function jobLines(n: number, v: JobView, kind: JobMark['kind']): string[] {
   const s = t().job;
   const last = v.fails?.at(-1)?.text;
+  if (kind === 'ask' && ['started', 'opened', 'quiet', 'quota', 'resumed'].includes(v.state)) return [];
+  if (kind === 'ask' && ['failed', 'silent', 'blocked', 'unsaved', 'gaveup'].includes(v.state)) {
+    const failure = v.fails?.at(-1);
+    const reason = v.text || last || (failure && s.why[failure.why]);
+    return reason ? [reason] : [];
+  }
   let tried = 0;
   // While it is being stopped, `side` tells which run is, not whose words these are.
   const fromPeer = kind === 'settle' && v.state !== 'tookdone' && (v.side !== 'here' || v.state === 'stopping' || v.state === 'nostop');

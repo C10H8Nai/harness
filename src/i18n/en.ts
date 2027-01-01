@@ -382,12 +382,23 @@ export const en = {
   job: {
     /** What stands before the other chat's link, and after it. */
     title: {
+      ask: (who: string) => [`${who} asked `, ''],
       fresh: (who: string) => [`${who} handed this to the new `, ''],
       work: (who: string) => [`${who} handed this to `, ''],
       draft: (who: string) => [`${who} wants to hand this to `, ''],
       settle: (who: string) => [`${who} is settling the order with `, ''],
     },
-    arrived: { job: ['Job from ', ''], proposal: ['Proposal from ', ''], final: ['Decision from ', ''], answer: ['Answer from ', ''] },
+    direct: {
+      queue: (n: number) => `Question from #${n}`,
+      waiting: (j: JobWords) => `Question queued in #${j.n}. ${j.who} will answer when free`,
+      quota: (j: JobWords) => `${j.who} in #${j.n} is out of quota. Will answer ${j.time ? 'at ' + j.time : 'when it resets'}`,
+      answering: (j: JobWords) => `${j.who} in #${j.n} is answering`,
+      background: (j: JobWords) => `#${j.n} isn’t open. ${j.who} is answering in the background`,
+      answered: (j: JobWords) => `${j.who} in #${j.n} answered`,
+      missing: (j: JobWords) => `No answer from ${j.who ? j.who + ' in ' : ''}#${j.n}`,
+      arriving: 'Answering', replied: (n: number) => `Answered #${n}`, unanswered: 'No answer sent',
+    },
+    arrived: { ask: ['Asked by ', ''], job: ['Job from ', ''], proposal: ['Proposal from ', ''], final: ['Decision from ', ''], answer: ['Answer from ', ''] },
     because: (why: string) => `Why: ${why}`,
     final: (text: string) => `Decided: ${text}`,
     reply: (n: number, text: string) => `#${n}: ${text}`,

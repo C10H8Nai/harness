@@ -46,7 +46,7 @@ export function JobCard({ card, view, from }: { card: Card; view?: JobView; from
     status.current?.focus({ preventScroll: true });
   };
 
-  const kind = UNSENT.includes(v.state) ? 'draft' : card.kind === 'settle' ? 'settle' : card.fresh ? 'fresh' : 'work';
+  const kind = card.kind === 'ask' ? 'ask' : UNSENT.includes(v.state) ? 'draft' : card.kind === 'settle' ? 'settle' : card.fresh ? 'fresh' : 'work';
   const decided = card.kind === 'settle' && (!!v.settled || v.state === 'bothdone' || v.state === 'halfdone');
   const task = card.task || v.of;
   const lines = jobLines(card.number, v, card.kind);
@@ -55,7 +55,7 @@ export function JobCard({ card, view, from }: { card: Card; view?: JobView; from
       <Title around={s.title[kind](from ? agentName(from) : '')} number={card.number} name={card.name} />
       {task && <div className="job-task">{decided ? s.final(task) : task}</div>}
       {card.why && <div className="job-why">{s.because(card.why)}</div>}
-      <div className={cx('job-state', (v.state === 'failed' || v.state === 'quota') && 'warn')} ref={status} role="status" tabIndex={-1}>{jobState(card.number, v)}</div>
+      <div className={cx('job-state', (v.state === 'failed' || v.state === 'quota') && 'warn')} ref={status} role="status" tabIndex={-1}>{jobState(card.number, v, card.kind)}</div>
       {!!lines.length && <div className="job-lines">{lines.join('\n')}</div>}
       {!!v.actions.length && (
         <div className="question-actions">
@@ -76,7 +76,7 @@ export function JobArrived({ mark, view, place }: { mark: JobMark; view?: JobVie
   const task = mark.task || view?.of;
   return (
     <section className="member-incoming job-mark" data-job={mark.id}>
-      <Title around={t().job.arrived[mark.what === 'again' ? 'job' : mark.what]} number={mark.number} name={mark.name} />
+      <Title around={t().job.arrived[mark.kind === 'ask' ? 'ask' : mark.what === 'again' ? 'job' : mark.what]} number={mark.number} name={mark.name} />
       {task && <div className="job-task">{task}</div>}
       <div className="job-state" role="status">{markState(mark, view, place)}</div>
     </section>

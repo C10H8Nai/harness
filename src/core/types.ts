@@ -656,12 +656,12 @@ export type MessageStatus = 'routing' | 'streaming' | 'done' | 'error' | 'stoppe
 export interface Job {
   later?: true;               // held for this chat to finish, not for user approval
   v: 1;
-  id: string;                 // hash of #1's chat, his message and #2's chat: one sentence can't make two
+  id: string;                 // one job and one direct question per source message and destination
   rev: number;                // +1 on every write
   at: number;
-  kind: 'work' | 'result' | 'settle';
+  kind: 'work' | 'result' | 'settle' | 'ask';
   from: { chat: string; number: number; name: string; member: AgentId; message: string; reply: string; window: string; readonly?: true };
-  to: { chat: string; number: number; name: string; member?: AgentId; named?: true; team?: true };   // team: `member` leads it
+  to: { chat: string; number: number; name: string; member?: AgentId; named?: true; team?: true; session?: string };   // team: `member` leads it
   quote: string;              // his own words, whole
   task: string;               // the latest brief, up to 4,000 characters
   why?: string;               // how the member told which chat, when he gave no number
@@ -1059,7 +1059,7 @@ export interface ComposerDraft {
 
 /** A message waiting for its chat to be free. Those sent ahead never wait here (P01S04 D6). */
 export interface QueuedView {
-  job?: { id: string; number: number; name: string };
+  job?: { id: string; number: number; name: string; direct?: true };
   /** Display only. Ordinary messages are still routed when the queue drains. */
   recipients?: AgentId[] | 'all';
   handoff?: boolean;

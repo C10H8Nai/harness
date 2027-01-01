@@ -6,7 +6,8 @@ import { isJob, step } from '../core/jobs';
 import type { Job, JobTurnNote } from '../core/types';
 import { acquire, atomic, digest, replaceFile } from './historyLock';
 
-export const jobId = (from: string, message: string, to: string) => digest(JSON.stringify([from, message, to]));
+export const jobId = (from: string, message: string, to: string, ask = false) =>
+  digest(JSON.stringify(ask ? [from, message, to, 'ask'] : [from, message, to]));
 const file = /^[a-f0-9]{64}\.json$/;
 const missing = (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT';
 
@@ -56,7 +57,7 @@ export class JobFiles {
     try {
       const j: unknown = JSON.parse(raw);
       incompatible = !!j && typeof j === 'object' && 'v' in j && j.v !== 1;
-      if (isJob(j) && j.id + '.json' === name && jobId(j.from.chat, j.from.message, j.to.chat) === j.id) return j;
+      if (isJob(j) && j.id + '.json' === name && jobId(j.from.chat, j.from.message, j.to.chat, j.kind === 'ask') === j.id) return j;
     } catch { /* Never log untrusted file contents. */ }
     if (!incompatible) this.warn('Ignoring invalid job file');
     // Never replace another version or destroy evidence of a failed write.
@@ -103,7 +104,7 @@ export class JobFiles {
       const name = j.id + '.json';
       const prev = await this.load(this.live, name, true) ?? await this.load(this.closed, name, true);
       if (prev) return prev;
-      if (!isJob(j) || jobId(j.from.chat, j.from.message, j.to.chat) !== j.id || j.state !== 'sent' && j.state !== 'draft') throw new Error('Invalid job');
+      if (!isJob(j) || jobId(j.from.chat, j.from.message, j.to.chat, j.kind === 'ask') !== j.id || j.state !== 'sent' && j.state !== 'draft') throw new Error('Invalid job');
       await atomic(this.live, j.id + '.json', JSON.stringify(j));
       this.changed();
       return j;
