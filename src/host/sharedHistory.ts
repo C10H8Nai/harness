@@ -24,6 +24,8 @@ export interface HistoryEntry {
 type RecordFile = { chat: Conversation; conflict?: boolean; imported?: string[] };
 type Cached = { tag: string; version?: string; entry: HistoryEntry; speakers?: AgentId[] };
 const valid = (id: string) => /^[a-zA-Z0-9_-]{1,160}$/.test(id);
+/** Polls 1.5 seconds apart check the chats in use elsewhere. Every so many, all chats: at least each half minute. */
+const FULL_POLL = 19;
 const code = (e: unknown) => (e as NodeJS.ErrnoException).code;
 
 function checkChat(c: Conversation, id: string): void {
@@ -51,13 +53,18 @@ export class SharedHistory {
   private readonly root: string;
   private readonly project: string;
   private cache = new Map<string, Cached>();
+  /** What this window saved last, by chat: a scan that finds that very file need not read it back. */
+  private readonly written = new Map<string, Cached>();
   private occupied = new Set<string>();
   private readonly owners = new Map<string, Writer>();
   private readonly bound = new WeakMap<Conversation, Writer>();
   private readonly versions = new WeakMap<Conversation, string>();
   private watcher?: FSWatcher;
   private timer?: NodeJS.Timeout;
+  /** Chats with a file event since the last scan. An empty ID stands for an event that names no file. */
+  private touched = new Set<string>();
   private poll?: NodeJS.Timeout;
+  private polls = 0;
   private chain = Promise.resolve();
   private disposed = false;
   private readonly issues = new Set<string>();
@@ -87,15 +94,13 @@ export class SharedHistory {
       if (await this.bind(join(this.dir, 'project'), this.cwd) !== this.cwd) throw new Error('Project identity mismatch');
       this.unavailable = false;
       if (legacy) await this.importFrom(legacy);
-      await this.refresh();
       if (this.disposed) return;
+      // Watch first: a scan of single chats would never make up for a change between the full one and the watcher.
       try {
-        this.watcher = watch(this.dir, { persistent: false }, (_, name) => {
-          if (name?.endsWith('.tmp') || this.timer) return;
-          this.timer = setTimeout(() => { this.timer = undefined; void this.refresh(); }, 75);
-        });
+        this.watcher = watch(this.dir, { persistent: false }, (_, name) => this.touch(name));
         this.watcher.on('error', () => { this.watcher?.close(); this.watcher = undefined; void this.refresh(); });
-      } catch { this.poll = setTimeout(() => void this.refresh(), 1500).unref(); }
+      } catch { /* Without a watcher every scan plans the next one. */ }
+      await this.refresh();
     } catch {
       this.unavailable = true;
       this.legacy = legacy;
@@ -235,50 +240,77 @@ export class SharedHistory {
     return latest && this.versions.get(chat) !== this.versions.get(latest) ? latest : undefined;
   }
 
+  private touch(name: string | null): void {
+    const id = name ? /^(.+)\.(?:json|active|deleted)$/.exec(name)?.[1] : '';
+    if (id === undefined || id && !valid(id)) return;
+    this.touched.add(id);
+    this.timer ??= setTimeout(() => {
+      const ids = this.touched;
+      this.timer = undefined;
+      this.touched = new Set();
+      void this.scan(ids.has('') ? undefined : ids);
+    }, 75);
+  }
+
   // A watcher is a hint. Reconcile again on focus and whenever the history menu opens.
-  refresh(): Promise<void> {
+  refresh(): Promise<void> { return this.scan(); }
+
+  /** Compares the list with the files: of these chats, or of all of them. */
+  private scan(ids?: ReadonlySet<string>): Promise<void> {
     this.chain = this.chain.then(async () => {
       if (this.disposed || this.unavailable) return;
-      const files = await readdir(this.dir);
-      const deleted = new Set(files.filter((f) => f.endsWith('.deleted')).map((f) => f.slice(0, -8)));
-      const cache = new Map<string, Cached>();
-      const occupied = new Set<string>();
+      // After a failed scan anything may be out of date.
+      if (this.issues.has('scan')) ids = undefined;
+      const files = ids ? undefined : new Set(await readdir(this.dir));
+      const cache = new Map(this.cache);
+      const occupied = new Set(this.occupied);
       let dirty = false;
-      for (const name of files) {
-        if (name.endsWith('.active')) {
-          const id = name.slice(0, -7);
-          if (valid(id) && !this.owns(id) && await this.active(id)) occupied.add(id);
-          continue;
-        }
-        if (!name.endsWith('.json')) continue;
-        const id = name.slice(0, -5);
-        if (!valid(id) || deleted.has(id)) continue;
-        try {
-          const info = await stat(join(this.dir, name), { bigint: true });
-          const tag = [info.ino, info.mtimeNs, info.size].join('/');
-          const prev = this.cache.get(id);
-          if (prev?.tag === tag) { cache.set(id, prev); continue; }
-          const r = await this.record(id);
-          if (!r) continue;
-          cache.set(id, {
-            tag, version: this.versions.get(r.chat), speakers: chatSpeakers(r.chat),
-            entry: { ...summary(r.chat), ...(r.conflict && { blocked: 'conflict' }) },
-          });
-          dirty = true;
-        } catch {
-          cache.set(id, { tag: '', entry: { id, title: id, updatedAt: 0, blocked: 'broken' } });
-          dirty = true;
-        }
+      for (const id of ids ?? new Set([...cache.keys(), ...occupied, ...Array.from(files!, (f) => f.replace(/\.[^.]*$/, ''))])) {
+        if (!valid(id)) continue;
+        const busy = files?.has(id + '.active') !== false && !this.owns(id) && await this.active(id);
+        const gone = files ? files.has(id + '.deleted') || !files.has(id + '.json') : await this.deleted(id);
+        const known = gone ? undefined : await this.look(id);
+        dirty ||= busy !== occupied.has(id) || known !== cache.get(id);
+        if (busy) occupied.add(id); else occupied.delete(id);
+        if (known) cache.set(id, known); else cache.delete(id);
       }
-      dirty ||= cache.size !== this.cache.size || occupied.size !== this.occupied.size || [...occupied].some((id) => !this.occupied.has(id));
       this.issues.delete('scan');
       this.cache = cache;
       this.occupied = occupied;
-      clearTimeout(this.poll);
-      if ((occupied.size || !this.watcher) && !this.disposed) this.poll = setTimeout(() => void this.refresh(), 1500).unref();
+      if (!occupied.size && this.watcher || this.disposed) {
+        clearTimeout(this.poll);
+        this.poll = undefined;
+      } else {
+        // A window that crashed leaves no event. Saves in between must not put this off.
+        this.poll ??= setTimeout(() => {
+          this.poll = undefined;
+          void this.scan(this.watcher && ++this.polls % FULL_POLL ? this.occupied : undefined);
+        }, 1500).unref();
+      }
       if (dirty && !this.disposed) this.changed();
     }).catch(() => { this.issues.add('scan'); if (!this.disposed) this.changed(); });
     return this.chain;
+  }
+
+  private async tag(id: string): Promise<string> {
+    const info = await stat(join(this.dir, id + '.json'), { bigint: true });
+    return [info.ino, info.mtimeNs, info.size].join('/');
+  }
+
+  /** The row of one chat, read again only when its file is neither the one listed nor the one saved here. */
+  private async look(id: string): Promise<Cached | undefined> {
+    try {
+      const tag = await this.tag(id);
+      const same = [this.cache.get(id), this.written.get(id)].find((x) => x?.tag === tag);
+      if (same) return same;
+      const r = await this.record(id);
+      return r && {
+        tag, version: this.versions.get(r.chat), speakers: chatSpeakers(r.chat),
+        entry: { ...summary(r.chat), ...(r.conflict && { blocked: 'conflict' }) },
+      };
+    } catch (e) {
+      return code(e) === 'ENOENT' ? undefined : { tag: '', entry: { id, title: id, updatedAt: 0, blocked: 'broken' } };
+    }
   }
 
   private async lock(id: string, action: () => Promise<void>): Promise<boolean> {
@@ -322,14 +354,20 @@ export class SharedHistory {
   prepare(chat: Conversation): (() => Promise<void>) | undefined {
     const owner = this.owners.get(chat.id);
     if (!owner || !this.holds(chat)) return;
-    const frozen = JSON.stringify(chatToSave(chat));
+    const saved = chatToSave(chat);
+    const frozen = JSON.stringify(saved);
+    const row = { entry: summary(saved), speakers: chatSpeakers(saved) };
     return async () => {
       const old = await this.record(chat.id);
       if (owner !== this.owners.get(chat.id) || old?.conflict || await this.deleted(chat.id)) throw new Error('History ownership changed');
       const meta = old?.imported ? ',"imported":' + JSON.stringify(old.imported) : '';
       const value = '{"chat":' + frozen + meta + '}';
       await atomic(this.dir, chat.id + '.json', value);
-      this.versions.set(chat, digest(value));
+      const version = digest(value);
+      this.versions.set(chat, version);
+      // Nobody else writes this chat before the lease is given up, so the file there now is the one just saved.
+      const tag = await this.tag(chat.id).catch(() => undefined);
+      if (tag) this.written.set(chat.id, { ...row, tag, version });
     };
   }
 

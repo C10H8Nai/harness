@@ -2534,6 +2534,128 @@ test('shared ownership: live snapshots, old callbacks, orphan process and full r
   assert.equal(b.entries().filter(e => e.id.startsWith('chat'))[0].id, 'chat100');
 });
 
+test('shared history: a save is listed without reading it back, also when it lands during a scan', async (t) => {
+  if (process.platform !== 'win32' && process.platform !== 'linux') return t.skip();
+  const { rm } = await import('node:fs/promises');
+  const { SharedHistory } = await import('../host/sharedHistory');
+  const { newConversation } = await import('../core/orchestrator');
+  const root = mkdtempSync(join(tmpdir(), 'harness-own-save-'));
+  const a = new SharedHistory('cwd', 'user', () => {}, root);
+  const b = new SharedHistory('cwd', 'user', () => {}, root);
+  t.after(async () => { a.dispose(); b.dispose(); await rm(root, { recursive: true, force: true }); });
+  await Promise.all([a.init(), b.init()]);
+  const chat = newConversation(), other = newConversation();
+  const save = (h: typeof a, c: typeof chat, title: string) => h.use(c, async (c) => { c.title = title; await h.prepare(c)!(); });
+  const reads = t.mock.method(a as any, 'record');
+  await a.use(chat, async (c) => {
+    c.title = 'mine';
+    c.pinned = true;
+    await a.prepare(c)!();
+    c.title = 'not saved yet';
+    const before = reads.mock.callCount();
+    await until(() => a.entry(c.id)?.title === 'mine' && a.entry(c.id)?.pinned, 'the save in the list');
+    assert.equal(reads.mock.callCount(), before);
+    assert.equal(a.version(c.id), b.version(c.id) ?? (await b.refresh(), b.version(c.id)));
+
+    // The scan is held at another window's chat while this one is saved again.
+    let open!: () => void, held = false;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const real = (a as any).look.bind(a);
+    const look = t.mock.method(a as any, 'look', async (id: string) => {
+      const row = await real(id);
+      if (id === c.id && !held) { held = true; await gate; }
+      return row;
+    });
+    const scan = a.refresh();
+    await until(() => held, 'the scan');
+    c.title = 'during the scan';
+    await a.prepare(c)!();
+    open();
+    await scan;
+    await until(() => a.entry(c.id)?.title === 'during the scan', 'the newer save');
+    look.mock.restore();
+  });
+  assert.equal(a.entry(chat.id)?.title, 'during the scan');
+  await save(b, other, 'other');
+  await save(b, (await b.load(chat.id))!, 'theirs');
+  await until(() => a.entry(chat.id)?.title === 'theirs' && a.entry(other.id)?.title === 'other', 'what the other window saved');
+  assert.equal((await a.newer(chat))?.title, 'theirs');
+});
+
+test('shared history: an event checks only the chats it names, and what no event tells is still found', async (t) => {
+  if (process.platform !== 'win32' && process.platform !== 'linux') return t.skip();
+  const { rm, writeFile } = await import('node:fs/promises');
+  const { spawn } = await import('node:child_process');
+  const { SharedHistory } = await import('../host/sharedHistory');
+  const { newConversation } = await import('../core/orchestrator');
+  const root = mkdtempSync(join(tmpdir(), 'harness-touched-'));
+  const a = new SharedHistory('cwd', 'user', () => {}, root);
+  const b = new SharedHistory('cwd', 'user', () => {}, root);
+  const cli = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  let saving: NodeJS.Timeout | undefined;
+  t.after(async () => {
+    clearInterval(saving);
+    cli.kill();
+    a.dispose(); b.dispose();
+    await rm(root, { recursive: true, force: true });
+  });
+  await Promise.all([a.init(), b.init()]);
+  const base = newConversation();
+  const write = (id: string, title: string) => writeFile(join(a.dir, id + '.json'), JSON.stringify({ chat: { ...base, id, title } }));
+  const shown = (id: string, title: string) => until(() => b.entry(id)?.title === title, id + ' ' + title);
+  for (const id of ['one', 'two', 'three', 'four']) await write(id, 'old');
+  await b.refresh();
+  assert.equal(b.entries().length, 4);
+  // The events of those four come late and are collected for 75 ms.
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await b.refresh();
+  const look = t.mock.method(b as any, 'look');
+  const looked = () => [...new Set(look.mock.calls.map((c: any) => c.arguments[0]))].sort();
+  await writeFile(join(a.dir, 'collab'), '');
+  await Promise.all([write('one', 'new'), write('two', 'new')]);
+  await Promise.all([shown('one', 'new'), shown('two', 'new')]);
+  assert.deepEqual(looked(), ['one', 'two']);
+
+  // A window that crashes changes no file. Another chat saved all the while must not put the check off.
+  await writeFile(join(a.dir, 'three.active'), JSON.stringify([cli.pid]));
+  await until(() => b.reason('three') === 'busy', 'in use');
+  let n = 0;
+  saving = setInterval(() => void write('one', 'save ' + ++n), 200);
+  cli.kill();
+  await until(() => !b.reason('three'), 'the crash', 4000);
+  clearInterval(saving);
+  assert.ok(!looked().includes('four'));
+  assert.equal(await a.remove('two'), true);
+  await until(() => !b.entry('two'), 'the deletion');
+
+  // No events from here on, as when the system drops them.
+  (b as any).watcher.close();
+  await write('four', 'menu');
+  assert.equal(await b.refreshForMenu(), true);
+  assert.equal(b.entry('four')?.title, 'menu');
+  await write('four', 'nameless event');
+  (b as any).touch(null);
+  await shown('four', 'nameless event');
+  await write('four', 'after a failed scan');
+  (b as any).issues.add('scan');
+  (b as any).touch('one.json');
+  await shown('four', 'after a failed scan');
+  await writeFile(join(a.dir, 'three.active'), JSON.stringify([process.pid]));
+  await write('four', 'half a minute');
+  (b as any).polls = 18;
+  (b as any).touch('three.active');
+  await shown('four', 'half a minute');
+  await rm(join(a.dir, 'three.active'));
+  await b.refresh();
+  await write('four', 'before the watcher broke');
+  (b as any).watcher.emit('error', new Error('gone'));
+  assert.equal((b as any).watcher, undefined);
+  await (b as any).chain;
+  assert.equal(b.entry('four')?.title, 'before the watcher broke');
+  await write('four', 'polled');
+  await shown('four', 'polled');
+});
+
 test('last save retries only transient sharing failures and eventually reports failure', async () => {
   const { replaceFile } = await import('../host/historyLock');
   let tries = 0;
@@ -3851,7 +3973,7 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
       const shared = store.shared!;
       await desk.files.ready;
       await delay(200);
-      const scans = t.mock.method(shared, 'refresh');
+      const scans = t.mock.method(shared as any, 'scan');
       const notify = t.mock.method(desk, 'notify', no);
       for (let i = 0; i < (check === 'history' ? 100 : 1); i++) {
         const message = 'missing-' + i, id = jobId(src.id, message, dst.id);
