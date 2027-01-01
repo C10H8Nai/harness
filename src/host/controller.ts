@@ -67,6 +67,8 @@ const DEFAULT_PREFS: Prefs = { mode: 'auto', profile: 'balanced', autonomy: 'aut
 const RUNS_AGENTS = new Set<ToHost['type']>(['send', 'nativeCommand', 'review', 'fix', 'rerun', 'debate', 'continueTeam', 'recheck']);
 /** What the host puts into a chat's input for the user to finish and send. */
 type InputMessage = Extract<ToWebview, { type: 'mention' | 'draft' }>;
+/** How VS Code's commands name the editor groups, from the first one. */
+const EDITOR_GROUPS = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh', 'Eighth'];
 /** A click that takes longer than this to find its file says what it is waiting for. */
 const SLOW_SEARCH_MS = 500;
 /** Quotas go stale when the CLIs are also used outside Harness, so they are re-read now and then (no model calls). */
@@ -208,6 +210,7 @@ export class Controller implements vscode.Disposable {
           background: chat => this.backgroundSession(chat),
           visible: s => !!s.panel || s === this.sidebar && this.sidebarOpened,
         });
+      void this.store.windows?.listen((chat) => this.showHere(chat)).catch(() => this.log.warn('Other windows cannot switch to this one'));
       const groups = vscode.window.tabGroups;
       if (groups?.onDidChangeTabs) this.disposables.push(groups.onDidChangeTabs(e => {
         if (this.closing) return;
@@ -837,6 +840,58 @@ export class Controller implements vscode.Disposable {
     this.focused(owner);
   }
 
+  /** Brings up a chat this window has a tab for, even one VS Code hasn't loaded since the window was restored. */
+  private async showHere(id: string, column?: vscode.ViewColumn): Promise<boolean> {
+    const owner = this.owner(id);
+    const show = async () => {
+      await this.reveal(owner!, column);
+      return true;
+    };
+    if (owner?.panel || (owner === this.sidebar && this.sidebarOpened)) return show();
+    for (const { tabs, viewColumn } of vscode.window.tabGroups?.all ?? []) {
+      const at = tabs.findIndex((tab) => this.tabChat(tab) === id);
+      const group = EDITOR_GROUPS[viewColumn - 1];
+      if (at < 0 || !group) continue;
+      // The tab API can't bring a tab up, and the command that does works on the group in use.
+      await vscode.commands.executeCommand(`workbench.action.focus${group}EditorGroup`);
+      await vscode.commands.executeCommand('workbench.action.openEditorAtIndex', at);
+      return true;
+    }
+    // At work with no tab at all. Asked before the tabs, it would get a second one beside the tab not loaded yet.
+    return owner && this.openHere(owner) ? show() : false;
+  }
+
+  /** Goes to a chat wherever it is open (P01S34 D11), or opens it here. Only for a click by the user. */
+  private async goTo(session: ChatSession, id: string, still: () => boolean): Promise<void> {
+    if (await this.showHere(id, session.panel?.viewColumn)) return;
+    const { windows } = this.store;
+    const open = (await windows?.windows())?.filter((w) => !w.mine) ?? [];
+    // A tab that is loaded beats one that isn't: it is the page used last.
+    const there = open.find((w) => w.chats.includes(id)) ?? open.find((w) => w.tabs.includes(id));
+    if (!still()) return;
+    if (!there) return this.openChat(session, id, false);
+    const number = this.store.numbers!.get(id)!;
+    const words = t().host.chats;
+    if (!await windows!.show(there.id, id)) return void vscode.window.showInformationMessage(words.silent(number));
+    if (!there.place || !await this.raise(there.place)) void vscode.window.showInformationMessage(words.ready(number));
+  }
+
+  /** Puts the window with this folder or workspace in front. False while this one keeps the focus. */
+  private async raise(place: string): Promise<boolean> {
+    const own: vscode.Disposable[] = [];
+    const left = new Promise<boolean>((done) => {
+      const timer = setTimeout(() => done(false), 1500);
+      own.push(new vscode.Disposable(() => clearTimeout(timer)), vscode.window.onDidChangeWindowState((s) => { if (!s.focused) done(true); }));
+    });
+    try {
+      // VS Code goes to the window that has it open. If that one just closed, a new window is better than replacing this one.
+      await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.parse(place), { forceNewWindow: true, noRecentEntry: true });
+      return !vscode.window.state.focused || await left;
+    } catch {
+      return false;
+    } finally { own.forEach((d) => d.dispose()); }
+  }
+
   private telegramTarget(session: ChatSession): BridgeTarget {
     const id = session.orch.conversation.id;
     return {
@@ -1101,7 +1156,7 @@ export class Controller implements vscode.Disposable {
       if (!phone && view && m.chat === chatId && !this.closing && this.desk) {
         if (m.action === 'open') {
           const target = this.desk.destination(chatId, m.job);
-          if (target) await this.openChat(session, target, false);
+          if (target) await this.goTo(session, target, () => !this.closing && session.webview === view && session.orch.conversation.id === chatId);
         } else await this.desk.action(chatId, m.job, m.action).catch(() => this.log.warn('Job unavailable'));
       }
       return this.scheduleEmit(session);
@@ -1151,10 +1206,7 @@ export class Controller implements vscode.Disposable {
       } else {
         const id = this.store.numbers?.id(m.number);
         if (!id || id === chat) return;
-        const owner = this.owner(id);
-        if (owner && this.openHere(owner)) return this.reveal(owner, session.panel?.viewColumn);
-        const elsewhere = (await this.store.windows?.read())?.has(id) || this.store.shared?.reason(id) === 'busy';
-        if (current()) void vscode.window.showInformationMessage(elsewhere ? words.elsewhere(m.number) : words.closed(m.number));
+        await this.goTo(session, id, current);
       }
       return;
     }

@@ -584,8 +584,8 @@ export const en = {
     chats: {
       only: (name: string) => `Only ${name} has spoken. At least two members must speak before you can ask.`,
       none: 'At least two members must speak before you can ask.',
-      elsewhere: (n: number) => `#${n} is open in another window.`,
-      closed: (n: number) => `#${n} is closed. Open it from history.`,
+      silent: (n: number) => `#${n} did not respond. Switch to its window yourself.`,
+      ready: (n: number) => `The tab of #${n} is up. Switch to its window.`,
     },
     shared: { busy: 'In use in another window', conflict: 'Read-only conflict copy', broken: 'Some history could not be read.', numbers: "The chat numbers can't be read, so new chats get none for now. The chats themselves are fine.", removed: 'This conversation was deleted.', occupied: 'This conversation is in use in another window.', retry: 'Retry save' },
     chatNotFound: 'Chat not found.',

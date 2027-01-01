@@ -74,7 +74,7 @@ export class ConversationStore {
     }
     if (this.shared) {
       this.numbers = new ChatNumbers(this.shared.dir, () => { this.historyChanged?.(); this.changed?.(); });
-      this.windows = new OpenChats(this.shared.dir);
+      this.windows = new OpenChats(this.shared.dir, (vscode.workspace.workspaceFile ?? first)?.toString());
     }
     this.ready = this.shared?.init(context.storageUri?.scheme === 'file' ? this.dir.fsPath : undefined) ?? Promise.resolve();
   }
