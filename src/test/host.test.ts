@@ -3795,10 +3795,36 @@ test('hand-over host: racing manual work and a queued retry admit exactly one wr
   }
 });
 
+numberTest('stop across: only the writer claims once and a withdrawn request cannot stop a late reader', async t => {
+  const { dir } = numberFixture(t);
+  const sender = new OpenChats(dir), receiver = new OpenChats(dir);
+  t.after(async () => { await Promise.all([sender.dispose(), receiver.dispose()]); });
+  let claims = 0, shows = 0, watching = false;
+  const show = async () => { shows++; return true; };
+  const take = (chat: string) => !watching || chat !== 'b' ? undefined : async (at: number) => {
+    assert.equal(at, 123);
+    claims++;
+    return 'stopped' as const;
+  };
+  await sender.listen(show);
+  await receiver.listen(show, take);
+  const path = join(dir, 'collab', 'v1', 'show');
+  const ignored = sender.stop('b', 123, 200);
+  const file = await until(() => readdirSync(path).find(n => /^stop\..+\.json$/.test(n)), 'stop request');
+  assert.equal(await ignored, 'unresponsive');
+  watching = true;
+  await receiver['take'](file, show, take);
+  assert.equal(claims, 0);
+  assert.equal(await sender.stop('b', 123), 'stopped');
+  assert.equal(claims, 1);
+  assert.equal(shows, 0);
+  assert.deepEqual(readdirSync(path), []);
+});
+
 // Exercise the disk protocol with real sessions. Gate the mock adapter at observable
 // boundaries so a second send, an early wake or an edit under the wrong policy is visible.
 for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft', 'permissions', 'route', 'original', 'original failed',
-  'stop late', 'stop take', 'stop tab',
+  'stop late', 'stop take', 'stop tab', 'stop across', 'across queue', 'across newer', 'across relay', 'across save', 'across future',
   'private to tool', 'private to tool restored', 'private to silent', 'private to error', 'private to silent restored', 'private to error restored',
   'private from tool', 'private from tool restored', 'private from silent', 'private from error', 'private from silent restored', 'private from error restored',
   'go', 'tell', 'unwatch', 'go failed', 'tell failed', 'unwatch failed'] as const) {
@@ -3830,7 +3856,7 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
     const create = () => new ChatSession('panel', { ...prefs }, {
       adapters, router: new Router(() => ({ classifier: 'heuristic', affinity: {}, models: {}, strengths: {} }), adapters, () => cwd),
       desk, log: { info: record, error: record }, cwd: () => cwd, available, limits: () => ({}),
-      onLimits: no, onRunEnd: no, onExhausted: no, maxHandoffs: () => 0, maxIterations: () => 1,
+      onLimits: no, onRunEnd: no, onExhausted: no, maxHandoffs: () => check.startsWith('across') ? 3 : 0, maxIterations: () => 1,
     }, store, no, no, no);
     const calls: { role: string; text: string; agent: string; access: string }[] = [];
     const results: any[] = [];
@@ -3906,7 +3932,7 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
     const after = check.startsWith('tell') ? 'tell' : 'go';
     const task = 'X'.repeat(check === 'route' ? 4000 : 1);
     const files = [join(cwd, 'here'), join(cwd, 'there')];
-    const hold = () => b.queue.push({ type: 'send', id: 'ahead', text: 'AHEAD', prefs });
+    const hold = () => b.queue.push({ type: 'send', at: Date.now(), id: 'ahead', text: 'AHEAD', prefs });
     let named = false;
     const outcomes = new Map<string, string>();
     for (const agent of available()) adapters[agent] = {
@@ -3920,6 +3946,23 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
         const tool = (name: 'hand_over' | 'report_back', args: object) => new Promise<any>(resolve => {
           req.memberTool!(name, args, value => { resolve(value); return true; });
         });
+        if (check.startsWith('across') && role === 'local') {
+          if (text.includes('RELAY') && agent === 'claude') {
+            await gate;
+            return { ok: true, text: '@codex check this' };
+          }
+          if (text.includes('NEW')) {
+            if (check === 'across newer') await new Promise<void>(done =>
+              signal.addEventListener('abort', () => { aborted++; done(); }, { once: true }));
+            else await gate;
+            return { ok: true, text: 'new done' };
+          }
+          await new Promise<void>(done => signal.addEventListener('abort', () => done(), { once: true }));
+          aborted++;
+          await delay(60);
+          ended++;
+          return { ok: false, stopped: true, text: '' };
+        }
         if (privateSide) {
           if (privateSide === a && role === 'do') {
             await tool('report_back', { status: 'question', text: 'Please clarify.' });
@@ -4007,6 +4050,62 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
       assert.doesNotMatch(JSON.stringify([other, calls, logs, raw]), /NEVER_SEND_ANSWER|\bQ7\b/);
       return;
     }
+    if (check.startsWith('across')) {
+      const relay = check === 'across newer' || check === 'across relay';
+      const cutoff = Date.now();
+      const post = (text: string, at: number) => b.run({ type: 'send', text, prefs, to: ['claude'] }, false, at);
+      await store.use(dst, async latestChat => {
+        if (latestChat !== dst) b.orch.load(latestChat);
+        const first = post(relay ? 'RELAY' : 'OLD', cutoff - 10);
+        await until(() => count('local') === 1, 'old task running');
+        if (check === 'across newer') await post('NEW', cutoff + 1);
+        if (relay) {
+          release();
+          await until(() => count('local') === 2, 'relay or new message');
+          if (check === 'across newer') {
+            assert.ok(b.queue[0].handoff && b.queue[0].at < cutoff);
+            assert.equal(await desk.stopAcross(dst.id, cutoff), 'newer');
+            assert.equal(b.queue.length, 0);
+            assert.equal(aborted, 0);
+            b.orch.halt();
+          } else {
+            assert.equal(calls[1].agent, 'codex');
+            assert.equal(await desk.stopAcross(dst.id, cutoff), 'stopped');
+            assert.equal(ended, 1);
+          }
+        } else {
+          await post('NEVER', cutoff);
+          // The job arrives after the click but before the receiving window handles it.
+          if (check === 'across future') await delay(10);
+          await send();
+          const id = latest();
+          await until(() => desk.view(dst.id).queue.some(q => q.id === id), 'incoming queue');
+          const pressed = check === 'across future' ? cutoff : Date.now();
+          await post('NEW', pressed + 1);
+          if (check === 'across save') {
+            const fail = t.mock.method(desk.files, 'change', async () => { throw new Error('disk error'); });
+            assert.equal(await desk.stopAcross(dst.id, pressed), 'pending');
+            fail.mock.restore();
+            await desk.action(src.id, id, 'withdraw');
+          } else {
+            assert.equal(await desk.stopAcross(dst.id, pressed), 'stopped');
+            assert.equal((await desk.files.read(id))?.end, check === 'across future' ? undefined : 'withdrawn');
+          }
+          assert.equal(ended, 1, 'the original CLI has exited');
+          await until(() => count('local') === 2, 'new message running', 1000);
+          assert.ok(b.orch.running && calls.at(-1)!.text.includes('NEW'));
+          assert.equal(aborted, 1);
+          release();
+        }
+        await first;
+        await until(() => !b.orch.running, 'target settled');
+        await b.flush();
+      });
+      if (!relay) await archived(latest());
+      assert.deepEqual(calls.map(x => x.role), relay ? ['local','local'] : check === 'across future'
+        ? ['local','send','local','do','last'] : ['local','send','local']);
+      return;
+    }
     if (check === 'history' || check === 'orphan') {
       const { jobId } = await import('../host/jobFiles');
       const shared = store.shared!;
@@ -4064,7 +4163,7 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
       assert.ok(scans.mock.callCount() <= total);
       return;
     }
-    if (check === 'stop late' || check === 'stop take' || check === 'stop tab') {
+    if (check === 'stop late' || check === 'stop take' || check === 'stop tab' || check === 'stop across') {
       tryTake = check === 'stop take';
       await send();
       const id = latest();
@@ -4072,6 +4171,10 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
       // Delay receipt, not the sender. The card must not promise a stop before the adapter exits.
       const blocked = check === 'stop late' ? t.mock.method(desk as any, 'acknowledge', async () => {}) : undefined;
       if (check === 'stop tab') await desk.close(dst.id);
+      else if (check === 'stop across') {
+        assert.equal(await desk.stopAcross(dst.id, Date.now()), 'stopped');
+        assert.equal(ended, 1);
+      }
       else await desk.action(src.id, id, 'stop');
       if (blocked) {
         await until(() => desk.view(src.id).jobs[id]?.state === 'nostop', 'five unacknowledged stops', 16000);
@@ -4088,7 +4191,7 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
       assert.equal(ended, 1);
       const job = (await desk.files.read(id))!;
       assert.equal(job.end, 'stopped');
-      assert.equal(job.stop?.by, check === 'stop tab' ? 'tab' : 'card');
+      assert.equal(job.stop?.by, check === 'stop tab' ? 'tab' : check === 'stop across' ? 'there' : 'card');
       assert.deepEqual(calls.map(c => c.role), tryTake ? ['send', 'do', 'judge', 'take'] : ['send', 'do']);
       await reopen([id]);
       return;
@@ -4253,7 +4356,7 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
   'numbered readonly','team stop','last stop','withdraw','waiting user','last relay','last relay readonly',
   'retry tell','retry stop','old readonly','no receipt readonly','judge twice','last unsent','retry take failed',
   'retry timeout','retry quota','retry test','retry blocker','no reporter','retry reload','judge declined','mine lost','never sent',
-  'quota first','quota second','quota tied','quota stop','quota unknown','quota orphan','quota orphan late', 'retry once quota',
+  'quota first','quota second','quota tied','quota stop','quota across','quota unknown','quota orphan','quota orphan late', 'retry once quota',
   'retry ok','third take','three failures','retry once','judge lost','last lost','nudge ok','lost before send','nudge lost','judge readonly',
   'team recovery', 'relay failure', 'relay delivered', 'empty once', 'turn stop', 'turn drop', 'result locked', 'result orphan',
   'observer closed', 'owner closed', 'take closed', 'restore sender', 'restore judge', 'no quota start',
@@ -4367,7 +4470,7 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
     if (scenario === 'waiting user') dst.messages.at(-1)!.questions = [{
       id: 'pending', status: 'waiting', questions: [{ id: 'q', prompt: 'Continue?', options: [], multiple: false, allowOther: true }],
     }];
-    if (scenario === 'withdraw') b.queue.push({ type: 'send', id: 'ahead', prefs, text: 'AHEAD' });
+    if (scenario === 'withdraw') b.queue.push({ type: 'send', at: Date.now(), id: 'ahead', prefs, text: 'AHEAD' });
     if (scenario === 'offline') {
       sessions.pop();
       await store.windows!.update([], [dst.id]);
@@ -4491,7 +4594,7 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
             if (removes) {
               // The receiving chat turns to other work before the order is final.
               await until(() => !desk['launching'].has(dst.id), 'proposal turn over');
-              b.queue.push({ type: 'send', id: 'ahead', text: 'WAIT', prefs });
+              b.queue.push({ type: 'send', at: Date.now(), id: 'ahead', text: 'WAIT', prefs });
             }
             const choice = counter ? { theirs: scenario === 'talk theirs' } : {};
             if (counter && !(await tool('hand_over', decision)).error) errors.push('missing explicit choice');
@@ -4861,7 +4964,7 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
       },
     };
 
-    if (paused) b.queue.push({ type: 'send', id: 'gate', text: 'WAIT', prefs });
+    if (paused) b.queue.push({ type: 'send', at: Date.now(), id: 'gate', text: 'WAIT', prefs });
     const runningFirst = scenario === 'busy 25s' || scenario === 'first running';
     const busy = runningFirst || scenario === 'result' || scenario === 'queued loss';
     const busyWork = runningFirst && store.use(dst, async () => {
@@ -4869,7 +4972,7 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
       await b.flush();
     });
     if (busyWork) await until(() => calls[0]?.task.includes('AHEAD') && b.orch.running, 'earlier CLI active');
-    else if (busy) b.queue.push({ type: 'send', id: 'ahead', prefs, text: 'AHEAD' });
+    else if (busy) b.queue.push({ type: 'send', at: Date.now(), id: 'ahead', prefs, text: 'AHEAD' });
     if (scenario === 'disconnect' || scenario === 'missing model') dst.sessions.codex = { id: 'old', seen: 0 };
     const many = scenario === 'integrate';
     await store.use(src, async latest => {
@@ -4971,7 +5074,7 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
             assert.equal(desk.paused(a, phrase), undefined, phrase);
         }
         if (scenario === 'paused many') {
-          b.queue.push({ type: 'send', id: 'another', text: 'WAIT', prefs });
+          b.queue.push({ type: 'send', at: Date.now(), id: 'another', text: 'WAIT', prefs });
           await store.use(src, () => a.run({ type: 'send', text: quote + ' AGAIN', prefs, to: ['claude'] }));
           const otherId = src.messages.flatMap(m => m.jobs ?? [])[1].id;
           await until(() => desk.view(src.id).jobs[otherId]?.state === 'behind', 'another request');
@@ -5265,6 +5368,7 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
       assert.equal(view.who, 'codex');
       assert.deepEqual(events, [holdQuota ? 'do' : 'judge']);
       if (scenario === 'quota stop') await desk.action(src.id, id, 'stop');
+      if (scenario === 'quota across') assert.equal(await desk.stopAcross(dst.id, Date.now()), 'stopped');
       const orphan = scenario === 'quota orphan' || scenario === 'quota orphan late';
       if (orphan) {
         desk.dispose();
@@ -5296,10 +5400,10 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
       }
       await until(() => desk['jobs'].find(j => j.id === id)?.end || !desk['jobs'].some(j => j.id === id), 'quota outcome');
       const outcome = (await desk.files.read(id))!;
-      assert.equal(outcome.end, scenario === 'quota stop' ? 'stopped' : scenario === 'quota unknown' ? 'failed' : 'done');
+      assert.equal(outcome.end, scenario === 'quota stop' || scenario === 'quota across' ? 'stopped' : scenario === 'quota unknown' ? 'failed' : 'done');
       if (scenario === 'quota unknown') assert.equal(outcome.count.probes, 3);
       const expected = scenario === 'quota unknown' ? ['do','do','do','do'] :
-        scenario === 'quota stop' ? ['do'] : scenario === 'quota' ? ['judge','do','last'] :
+        scenario === 'quota stop' || scenario === 'quota across' ? ['do'] : scenario === 'quota' ? ['judge','do','last'] :
         scenario === 'quota first' ? ['do','judge','take'] : ['do','do'];
       assert.deepEqual(events, expected);
       assert.equal(calls.length, expected.length + 1);

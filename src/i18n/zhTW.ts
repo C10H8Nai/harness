@@ -216,6 +216,15 @@ export const zhTW: Strings = {
     chatsLabel: '其他對話',
     chatsReading: '正在讀對話名單',
     chatsUnreadable: '對話名單讀不到，按 Esc 保留文字，再按 Enter 送出',
+    chatStop: {
+      label: (n) => `停下 #${n}`,
+      stopping: (n) => `正在停下 #${n}…`,
+      stopped: (n) => `#${n} 已停下。已經改的檔案還在`,
+      newer: (n) => `#${n} 正在做後來交代的工作，沒有停下`,
+      unresponsive: (n) => `#${n} 的視窗沒有回應，還沒停下`,
+      pending: (n) => `#${n} 收到了，還沒停下`,
+      idle: (n) => `#${n} 現在沒有在工作`,
+    },
     chatStates: { running: '執行中', open: '開著', closed: '未開啟' },
     recipient: {
       to: '送給',

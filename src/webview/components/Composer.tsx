@@ -10,7 +10,7 @@ import { pickedFor, roleAccess, ROLE_OF_MODE } from '../../core/roles';
 import { AGENT_LABELS, COMMAND_QUERY, commandName, parseNativeCommand, shownAutonomy, type AgentId, type AgentSession, type AgentView, type Autonomy, type ComposerDraft, type DraftChip, type Mode, type NativeCommand, type PreferencePick, type Prefs, type Profile, type Role, type SendMode } from '../../core/types';
 import { t } from '../../i18n';
 import { IMAGE_FILE, isMedia } from '../../core/paths';
-import type { ChatMenuRow, ToWebview } from '../../protocol';
+import type { ChatMenuRow, ChatStop, ToWebview } from '../../protocol';
 import { chatKind, chatTags, endsTag, holdTag, keepTag, openTag, pickChat, settleTag, waitingTags } from '../chatChip';
 import { broughtIn, chipBefore, chipsIn, sentText, withChips } from '../chips';
 import { composing, createDraftField, type DraftEvents, type DraftField, type Hint } from '../draftView';
@@ -190,6 +190,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   const [chatTag, setChatTag] = useState<{ query: string; start: number } | null>(null);
   /** The list of chats last asked for: no `rows` until the host answers, and `waited` ms gone by so far. */
   const [chatList, showChatList] = useState<{ request: string; rows?: ChatMenuRow[]; unreadable?: true; waited: number }>();
+  const [stopNote, setStopNote] = useState<{ request: string; number: number; state: ChatStop | 'stopping' }>();
+  useEffect(() => {
+    if (!stopNote || !['stopped', 'idle', 'newer'].includes(stopNote.state)) return;
+    const timer = setTimeout(() => setStopNote(undefined), 5000);
+    return () => clearTimeout(timer);
+  }, [stopNote]);
   /** The same, for what happens before the page is rendered again. */
   const listed = useRef<typeof chatList>();
   const setChatList = (next: typeof chatList) => showChatList((listed.current = next));
@@ -266,6 +272,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
 
   useEffect(() => {
     const receive = ({ data }: MessageEvent<ToWebview>) => {
+      if (data?.type === 'chatStopped') {
+        setStopNote(note => note && note.request === data.request ? { ...note, state: data.result } : note);
+        return;
+      }
       const asked = listed.current;
       if (data?.type !== 'chatMenu' || data.request !== asked?.request) return;
       if (!data.unreadable) chatNames.clear();
@@ -287,6 +297,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   useEffect(() => {
     setChatTag(null);
     setChatList(undefined);
+    setStopNote(undefined);
     // Another chat: its own number was in the list of the last one.
     chatNames.clear();
     if (chips.length) askChats();
@@ -512,6 +523,16 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   const chatNote = unknown === 'unreadable' ? c.chatsUnreadable : unknown && chatList!.waited >= LIST_SLOW ? c.chatsReading : '';
 
   const chatTagEnd = chatTag ? chatTag.start + 1 + chatTag.query.length : 0;
+  const stopChat = (row: ChatMenuRow) => {
+    if (!project || !chatTag) return;
+    const at = Date.now();
+    const request = crypto.randomUUID();
+    put(chatTag.start, chatTagEnd, '');
+    setChatTag(null);
+    focusInput();
+    setStopNote({ request, number: row.number, state: 'stopping' });
+    post({ type: 'stopChat', project, chat, number: row.number, request, at });
+  };
   const insertChat = (row: ChatMenuRow) => {
     const view = field.current?.view;
     if (!chatTag || !view || composing(view)) return;
@@ -644,7 +665,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     if (!body) return;
     // Alt+Enter sends it the other way, which not everyone may be able to take.
     const to = recipientsOf(priority)?.follow;
-    post({ type: 'send', text: body, prefs, ...(to && { to }), ...(priority && { priority: true }) });
+    post({ type: 'send', at: Date.now(), text: body, prefs, ...(to && { to }), ...(priority && { priority: true }) });
     if (prefs.mode === 'auto') setFollow(nextFollow(body, agents, follow));
     field.current?.clear();
     setAttachments([]);
@@ -757,6 +778,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
       flushSync(() => {
         setDraft(now);
         setCmdNote('');
+        setStopNote(note => note?.state === 'pending' || note?.state === 'unresponsive' ? undefined : note);
         updateMention(now.text, caret, chipBefore(now.chips, caret));
         // An undone chip is back to the text it came from: that is no one typing it.
         if (did(update, 'undo', 'redo')) setChatTag(null);
@@ -825,6 +847,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
         </div>
       )}
 
+      {stopNote && (
+        <div className="composer-note chat-stop-note" role="status">
+          <i className="codicon codicon-info" />
+          <span>{c.chatStop[stopNote.state](stopNote.number)}</span>
+        </div>
+      )}
       {cmdNote && (
         <div className="composer-note">
           <i className="codicon codicon-warning" />
@@ -896,23 +924,28 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
         {chatRows.length > 0 && !chatNote && (
           <div className="mention-menu command-menu chat-menu" role="listbox" aria-label={c.chatsLabel} ref={chatMenu} onMouseDown={(e) => e.preventDefault()}>
             {chatRows.map((r, i) => (
-              <button
-                key={r.number}
-                role="option"
-                aria-selected={i === chatAt}
-                className={cx('mention-option', i === chatAt && 'active', i > 0 && r.state === 'closed' && chatRows[i - 1].state !== 'closed' && 'apart')}
-                title={r.name}
-                onMouseDown={() => insertChat(r)}
-                onMouseMove={() => {
-                  if (!mouse.current.moved) return;
-                  pointed.current = true;
-                  setActive(i);
-                }}
-              >
-                <ChatNumber number={r.number} />
-                <span className="mention-label">{r.name}</span>
-                <span className="mention-hint">{c.chatStates[r.state]}</span>
-              </button>
+              <div key={r.number} className="chat-menu-row">
+                <button
+                  role="option"
+                  aria-selected={i === chatAt}
+                  className={cx('mention-option', i === chatAt && 'active', i > 0 && r.state === 'closed' && chatRows[i - 1].state !== 'closed' && 'apart')}
+                  title={r.name}
+                  onMouseDown={() => insertChat(r)}
+                  onMouseMove={() => {
+                    if (!mouse.current.moved) return;
+                    pointed.current = true;
+                    setActive(i);
+                  }}
+                >
+                  <ChatNumber number={r.number} />
+                  <span className="mention-label">{r.name}</span>
+                  <span className="mention-hint">{c.chatStates[r.state]}</span>
+                </button>
+                {r.state === 'running' && (
+                  <button type="button" className="chat-stop" title={c.chatStop.label(r.number)}
+                    aria-label={c.chatStop.label(r.number)} onClick={() => stopChat(r)}>■</button>
+                )}
+              </div>
             ))}
           </div>
         )}

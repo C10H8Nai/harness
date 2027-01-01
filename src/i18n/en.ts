@@ -223,6 +223,15 @@ export const en = {
     chatsLabel: 'Other chats',
     chatsReading: 'Reading the list of chats…',
     chatsUnreadable: "Can't read the list of chats. Press Esc to keep the text, then Enter to send.",
+    chatStop: {
+      label: (n: number) => `Stop #${n}`,
+      stopping: (n: number) => `Stopping #${n}…`,
+      stopped: (n: number) => `#${n} stopped. Files already changed stay as they are`,
+      newer: (n: number) => `#${n} is working on a newer request. It wasn’t stopped`,
+      unresponsive: (n: number) => `The window with #${n} isn’t responding. Not stopped yet`,
+      pending: (n: number) => `#${n} got it but hasn’t stopped yet`,
+      idle: (n: number) => `#${n} isn’t working right now`,
+    },
     chatStates: { running: 'running', open: 'open', closed: 'not open' },
     /** Whom the draft goes to, above the input (P01S25C02); `guide` and `aside` as in the send modes. */
     recipient: {
