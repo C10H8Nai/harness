@@ -2,7 +2,7 @@ import { ClaudeQuestions } from '../core/agents/claudeQuestions';
 import { ClaudeTimers, TIMER_WATCH } from '../core/agents/claudeTimers';
 import { acceptsQuestions, interruptQuestions, questionCuts, Questions } from '../core/questions';
 import { messageRows as coreRows } from '../core/messageOrder';
-import { waitingForUser, type QuestionReply } from '../core/types';
+import { tabStatus, waitingForUser, type QuestionReply } from '../core/types';
 
 import { history, redo, undo } from '@codemirror/commands';
 import { EditorState, type TransactionSpec } from '@codemirror/state';
@@ -2824,7 +2824,7 @@ const server=http.createServer(async (req,res)=>{
     if(cancelled) { cancelled=false; done=true; }
     started=true;
     if(mode.startsWith('text')) done=true;
-    if(mode==='text-lost') return process.exit(2);
+    if(mode==='text-lost'||mode.startsWith('job-drop')) return process.exit(2);
     return send({id:'input',sessionID:mode==='text-other'?'wrong':id,type:'user'});
   }
   if(url==='permission')return send(permission?[]:[{id:'ask',sessionID:id},{id:'foreign',sessionID:'another'}]);
@@ -2948,6 +2948,16 @@ server.listen(port,'127.0.0.1',()=>{
   assert.deepEqual(dropped.receipts, [false]);
   assert.equal(dropped.reply({ cancel: true }), false);
   assert.equal(dropped.trace().filter((x) => x.input || x.action === 'run').length, 1);
+  for (const name of ['job-drop-once', 'job-drop-last', 'job-drop-ordinary']) {
+    const job = start(name, { once: name !== 'job-drop-ordinary' });
+    const outcome = await job.result;
+    assert.equal(outcome.ok, false);
+    assert.ok(!outcome.unsent, 'a dropped receipt is not proof that the prompt was never sent');
+    assert.equal(job.trace().filter(x => x.input || x.action === 'run').length, 1);
+  }
+  const offline = start('no-service-job', { once: true });
+  assert.equal((await offline.result).unsent, true);
+  assert.equal(offline.trace().filter(x => x.input || x.action === 'run').length, 0);
   const fresh = start('fresh', { sessionId: undefined, sessionTitle: 'Local chat' });
   await eventually(() => fresh.cards.length === 1, 'new session');
   assert.ok(fresh.reply({ answers: { 0: { options: [], text: 'blue' } } }));
@@ -5155,6 +5165,35 @@ test('acp: a cut-off answer is not a finished one; a broken model reply resumes 
   const prompts4 = fake.log().filter((m) => m.method === 'session/prompt').slice(-2);
   assert.equal(prompts4[1].params.sessionId, 'S-new', 'the same conversation');
   assert.equal(prompts4[1].params.prompt[0].text, prompts().glitchGemini);
+});
+
+test('hand-over: Gemini print and ACP each receive one prompt for once and the final retry', async () => {
+  for (const once of [true, false]) for (const autonomy of ['readonly','full'] as const) {
+    const acp = autonomy === 'full' ? fakeAcp({ turns: [
+      [said('Part one.'), { fail: { code: -32603, message: 'Malformed function call: empty arguments' } }],
+      [said('must not resume'), { reply: { stopReason: 'end_turn' } }],
+    ] }) : undefined;
+    const bin = acp?.bin ?? fakeCliSeq(['gemini-malformed.jsonl', 'gemini-resumed.jsonl']);
+    const gemini = new GeminiAdapter(() => bin);
+    // The read-only print path is selected only without interactive tools.
+    const adapters: Record<string, AgentAdapter> = { gemini: {
+      id: 'gemini', detect: () => gemini.detect(),
+      run: (req, emit, signal) => gemini.run(req, emit, signal),
+    } };
+    const cwd = () => WS;
+    const orch = new Orchestrator({
+      adapters, router: new Router(() => config, adapters, cwd), cwd, available: () => ['gemini'],
+      log: { info: () => {}, error: () => {} }, limits: () => ({}), onLimits: () => {}, onExhausted: () => {},
+      onRunEnd: () => {}, onChange: () => {}, onSettled: () => {}, maxIterations: () => 1, hasQueued: () => false, maxHandoffs: () => 0,
+    });
+    const result = await orch.runJob({ role: 'do', message: 'm', job: 'j', who: 'gemini', to: 'gemini', once,
+      prefs: { mode: 'auto', profile: 'balanced', autonomy, autopilot: false }, text: once ? 'first' : 'third',
+      mark: { id: 'j', kind: 'work', name: 'origin', number: 1, what: once ? 'job' : 'again', task: 'work' } });
+    assert.equal(result.status, 'error');
+    assert.ok(!result.unsent, autonomy + ': ' + result.text);
+    const count = acp ? acp.log().filter(m => m.method === 'session/prompt').length : Number(readFileSync(join(dirname(bin), 'count'), 'utf8'));
+    assert.equal(count, 1, autonomy);
+  }
 });
 
 test('P01S15: scope equal CLI ids to a run, validate all fields, acknowledge exactly once', () => {
@@ -8019,6 +8058,123 @@ test('C02 roster: first, unchanged, renamed, undelivered, compacted, removed, ph
   }
 });
 
+test('hand-over: the rules, marks and notices follow who can send it, and a phone turn in between repeats none', async () => {
+  const p = prompts();
+  const { session, calls, adapters } = memberSession('full', false, { logs: [], otherChats: async () => [peer], readChat: async () => exampleChat });
+  Object.assign((session.orch as any).deps, { jobs: async () => ({}) });
+  Object.assign(adapters.claude, { standing: {} });
+  Object.assign(adapters.codex, { standing: { tools: 'OWN_RULE', find: 'FIND_FIRST' } });
+  const run = async (who: string, phone = false) => {
+    const n = calls.length;
+    const work = session.run({ type: 'send', text: '@' + who + ' work', phone, prefs: session.prefs }, phone);
+    await eventually(() => calls.length > n, 'prompt');
+    calls[n].finish();
+    await work;
+    return calls[n].req;
+  };
+  // Alone: nothing about handing work over, in the rules, the list or what a CLI needs to find its tools.
+  const alone = await run('codex');
+  assert.ok(!alone.memberTools?.includes('hand_over'));
+  assert.ok(alone.turn!.chats!.startsWith(p.chatsList(false)));
+  assert.match(alone.systemPrompt!, /\[Harness\] OWN_RULE/);
+  assert.doesNotMatch(alone.systemPrompt! + alone.prompt, /hand_over|FIND_FIRST/);
+  const first = await run('claude');
+  assert.ok(first.systemPrompt!.includes(p.handRule) && first.turn!.chats!.startsWith(p.chatsList(true)));
+  assert.match((await run('codex')).turn!.news!, /\[Harness\] FIND_FIRST OWN_RULE/);
+  // Gemini has no tools here, so it is told who can send for it. Those who can do it themselves need no such mark.
+  const relay = await run('gemini');
+  assert.ok(relay.systemPrompt!.includes(p.relayRule));
+  assert.match(relay.systemPrompt!, /- Claude \(claude, can hand work over\)\n- Codex \(codex, can hand work over\)\n/);
+  assert.doesNotMatch(first.systemPrompt!, /, can hand work over/);
+  for (const who of ['claude', 'codex', 'gemini']) {
+    const phone = await run(who, true);
+    assert.ok(!phone.memberTools?.includes('hand_over'), who);
+    assert.ok(!phone.systemPrompt!.includes('hand_over'), who);
+    assert.equal(phone.turn!.news, '', who + ' on the phone');
+    assert.equal((await run(who)).turn!.news, '', who + ' back at the desk');
+  }
+  // Only a chat that may edit is told that it can once the two have settled.
+  try {
+    for (const [locale, can] of [['en', /can edit files( now|,)/], ['zh-tw', /可以改檔|就能改檔/], ['ru', /можно менять|сможет менять/]] as const) {
+      setLocale(locale);
+      for (const read of [false, true])
+        for (const text of [prompts().jobSettled('#1 A', 'TASK', 'MINE', read), prompts().jobWeigh(true, false, read)])
+          assert.equal(can.test(text), !read, text);
+    }
+  } finally {
+    setLocale('en');
+  }
+});
+
+test('hand-over: without shared history neither tools nor rules offer a transfer', async () => {
+  const { calls, send, adapters } = memberSession('full');
+  for (const who of ['codex', 'claude']) {
+    Object.assign(adapters[who], { standing: {} });
+    const run = send('@' + who + ' transfer');
+    const turn = calls.at(-1)!;
+    assert.ok(!turn.req.memberTools?.includes('hand_over'));
+    assert.doesNotMatch(turn.req.prompt + turn.req.systemPrompt, /hand_over|report_back/);
+    turn.finish();
+    await run;
+  }
+});
+
+test('hand-over: only an accepted steering message replaces the source, never a review, fix, rerun, aside or reply to a member', async () => {
+  const { session, conv, send, ask, calls } = memberSession('full', false, {
+    logs: [], otherChats: async () => [peer], readChat: async () => exampleChat,
+  });
+  const seen: string[] = [];
+  Object.assign((session.orch as any).deps, { jobs: async (_owner: ChatMessage, source: ChatMessage) => {
+    seen.push(messageText(source));
+    return { sent: true };
+  } });
+  const attempt = async (index: number) => {
+    const tool = calls[index].req.memberTool;
+    if (tool) await new Promise<void>(resolve => tool('hand_over', { chat: 2, task: 'other' }, () => { resolve(); return true; }));
+  };
+  const warmup = send('@codex start');
+  await eventually(() => calls.length === 1, 'warmup');
+  calls[0].finish();
+  await warmup;
+  const run = send('@claude first');
+  await eventually(() => calls.length === 2, 'first request');
+  const aside = send('@codex aside', true);
+  await eventually(() => calls.length === 3, 'aside');
+  await attempt(2);
+  calls[2].finish();
+  await aside;
+  const q = ask(1);
+  await eventually(() => calls.length === 4, 'answer');
+  await attempt(3);
+  calls[3].finish();
+  await eventually(() => !!q.log.length, 'member answer');
+  q.ack(true);
+  await eventually(() => !session.orch.busyAgents().has('codex'), 'free');
+  const work = conv.messages.find(m => m.status === 'streaming' && m.agent === 'claude')!;
+  assert.ok(session.orch.hang('held', 'DO_NOT_SEND', 'claude', Date.now()));
+  assert.ok(session.orch.retract('held'));
+  await attempt(1);
+  assert.ok(session.orch.hang('adopt', 'NEW_SOURCE', 'claude', Date.now()));
+  assert.equal(await session.orch.steer('adopt', 'claude'), 'adopted');
+  await attempt(1);
+  calls[1].finish();
+  await run;
+  let next = 4;
+  const extra = async (run: Promise<void>) => {
+    const index = next++;
+    await eventually(() => calls.length > index, 'followup');
+    await attempt(index);
+    calls[index].finish();
+    await run;
+  };
+  await extra(session.orch.review(work.id, session.prefs, 'codex'));
+  const review = conv.messages.find(m => m.kind === 'review')!;
+  await extra(session.orch.fix(review.id, session.prefs));
+  await extra(session.orch.rerun(work.id, session.prefs, false));
+  assert.equal(calls.length, 7);
+  assert.deepEqual(seen, ['@claude first', 'NEW_SOURCE']);
+});
+
 test('C02 lookup: select speakers, isolate the asker, ignore progress, cap turns and keep same-page tools', async () => {
   const logs: string[] = [];
   const s = memberSession('full', false, {
@@ -8394,4 +8550,355 @@ test('C02 adapters: Gemini cuts child progress, OpenCode opt-in and private fold
     assert.match(r.permissions, /hidden/);
   }
   assert.equal(runs.filter(x => x.args?.join(' ') === 'session delete ses_fresh --standalone').length, 2);
+});
+
+test('hand-over: all four tool bridges follow the turn list, including delivery-only members', async () => {
+  const { handTools } = await import('../core/jobs');
+  for (const names of [handTools(false, true), handTools(true, true, false), handTools(true, true)]) {
+    const stub: import('../core/types').MemberTool = () => () => {};
+    const claude = new ClaudeQuestions(() => assert.fail('unexpected question'), stub, names);
+    const codex = new CodexQuestions(names);
+    const gemini = new GeminiMembers(stub, undefined, names);
+    const oc = new OpenCodeMembers(stub, 'test', names);
+    try {
+      const args: string[] = [];
+      claude.configure(args, true);
+      const allowed = Object.values(await codex.config(true))[0] as { enabled_tools: string[] };
+      assert.deepEqual(allowed.enabled_tools, ['ask_user', ...names]);
+      const { url } = await gemini.open() as { url: string };
+      const list = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
+      const { result } = await list.json() as { result: { tools: { name: string; annotations: { readOnlyHint: boolean } }[] } };
+      assert.deepEqual(result.tools.map(t => t.name), [...names, 'wait_member']);
+      for (const name of ['hand_over', 'report_back'] as const) {
+        const yes = names.includes(name);
+        assert.equal(args.some(a => a.endsWith('__' + name) && claude.isQuestionTool(a)), yes);
+        assert.equal(oc.names.some(a => a.endsWith('_' + name)), yes);
+        assert.equal(result.tools.find(t => t.name === name)?.annotations.readOnlyHint, yes ? false : undefined);
+      }
+    } finally {
+      gemini.close();
+      codex.close();
+      claude.close();
+      oc.close();
+    }
+  }
+});
+
+test('hand-over: every role has a budget and every stop is terminal', async () => {
+  const { step, isJob, jobView, tabJobs, clean, handRequest, quotaHold, wakeQuota, failedBy, delivery, handTools, assignee } = await import('../core/jobs');
+  const sent: import('../core/types').Job = {
+    v: 1, id: 'j', rev: 1, at: 1, since: 1, kind: 'work', quote: 'handover', task: 'work',
+    from: { chat: 'a', number: 1, name: 'a', member: 'claude', message: 'u', reply: 'r', window: 'a' },
+    to: { chat: 'b', number: 2, name: 'b' }, turns: {}, fails: [], wake: 'go', state: 'sent',
+    count: { runs: 0, proposals: 0, replies: 0, questions: 0, judges: 0, probes: 0, nudges: 0 },
+  };
+  const turn = { who: 'codex', at: 1, message: 'm', role: 'do' as const, window: 'b' };
+  const begin = { type: 'begin' as const, turn };
+  const receive = { type: 'receive' as const, host: 'b' };
+  const queued = step(sent, receive)!;
+  const running = step(queued, begin)!;
+  const done = { type: 'return' as const, report: { status: 'done' as const, text: 'done', files: [], at: 2 } };
+  const returned = step(running, done)!;
+  const ready = step(returned, { type: 'finish' })!;
+  const last = step(ready, { type: 'begin', turn: { ...turn, window: 'a', role: 'last' } })!;
+  const closed = step(last, { type: 'last', ok: true })!;
+  const agreement = { ...queued, kind: 'settle' as const, report: { ...done.report, status: 'agree' as const } };
+  const pending = { ...running, state: 'returned' as const, turns: {}, ask: { id: 'q', text: 'What?', at: 1, tries: 1, answer: 'A' } };
+  assert.equal(jobView(pending, 'from').state, 'asks');
+  assert.equal(jobView({ ...agreement, state: 'closed', end: 'failed' }, 'from').state, 'gaveup');
+  assert.equal(jobView({ ...agreement, state: 'judging' }, 'from').state, 'agreed');
+  assert.equal(jobView({ ...pending, state: 'queued' }, 'from').state, 'asks');
+  const partial = jobView({ ...closed, kind: 'settle', settled: 'agreed', end: 'failed', by: 'from',
+    own: { state: 'failed', task: 'first', runs: 3 } }, 'from');
+  assert.equal(partial.state, 'gaveup', 'the source took over the other share but failed its own');
+  assert.equal(partial.side, 'here');
+  assert.equal(closed.end, 'done');
+  assert.equal(queued.host, 'b');
+  assert.equal(running.count.runs, 1);
+  assert.equal(ready.state, 'ready');
+  const unwatched = step(running, { type: 'unwatch' })!;
+  assert.equal(jobView(unwatched, 'to').unwatched, true);
+  assert.equal(jobView(unwatched, 'from').unwatched, undefined);
+  assert.equal(jobView(running, 'to').unwatched, undefined);
+  assert.equal(jobView(queued, 'from').who, undefined);
+  assert.equal(jobView(running, 'from').who, 'codex');
+  const of = { message: 'bound', at: 1, who: 'codex', text: 'a'.repeat(300) + 'b' };
+  assert.equal(jobView({ ...queued, kind: 'result', task: '', of }, 'from').of, 'a'.repeat(300));
+  assert.equal(jobView(closed, 'from').state, 'done');
+  const failed = jobView({ ...closed, end: 'failed', report: undefined, fails: [
+    { who: 'codex', side: 'to', why: 'gone', files: [], at: 2 },
+    { who: 'claude', side: 'from', why: 'exit', files: [], at: 3, text: '  ' },
+  ] }, 'from');
+  assert.deepEqual(failed.fails?.map(f => [f.who, f.here, f.why, f.text]),
+    [['codex', undefined, 'gone', undefined], ['claude', true, 'exit', undefined]]);
+  assert.deepEqual(jobView(sent, 'from').actions, ['withdraw']);
+  assert.deepEqual(jobView(running, 'from', { needsUser: true }).actions, ['open','stop']);
+  assert.equal(jobView(running, 'from', { before: 'claude' }).state, 'switched');
+  assert.equal(jobView({ ...queued, hold: 'user' }, 'from').state, 'yourturn');
+  assert.equal(jobView({ ...queued, hold: 'team' }, 'from').state, 'team');
+  assert.equal(jobView({ ...queued, hold: 'queue' }, 'from').state, 'behind');
+  assert.equal(jobView({ ...running, quiet: true }, 'from').state, 'quiet');
+  const fresh = newConversation();
+  const marks = newConversation();
+  const incoming = { number: 1, name: 'a', kind: 'work' as const, what: 'job' as const, task: 'work' };
+  marks.messages.push({ id: 'old', role: 'user', status: 'done', parts: [], createdAt: 1,
+    job: { ...incoming, id: 'old', view: { state: 'gaveup', at: 2, actions: [] } } });
+  assert.equal(tabJobs([], marks, false).word, 'error');
+  marks.messages.push({ id: 'next', role: 'user', status: 'done', parts: [], createdAt: 3, job: { ...incoming, id: running.id } });
+  assert.equal(tabJobs([{ job: running, side: 'to' }], marks, true).word, undefined);
+  assert.deepEqual(tabJobs([{ job: running, side: 'from' }], fresh, false), { with: [2], icon: 'pending' });
+  // Its run failed there, but the sender has taken over or it waits for quota. Work of its own since then shows as usual.
+  const broken = { ...running, turns: {}, fails: [failedBy(running, 'exit')] };
+  const tab = { id: 'run', role: 'agent' as const, agent: 'codex', status: 'error' as const, parts: [], createdAt: 4, jobRun: { id: running.id, role: 'do' as const } };
+  for (const j of [{ ...broken, state: 'taking' as const }, { ...broken, state: 'queued' as const, hold: 'quota' as const }]) {
+    assert.deepEqual(tabJobs([{ job: j, side: 'to' }], { messages: [tab] }, false), { with: [], icon: 'stopped' });
+    assert.deepEqual(tabJobs([{ job: j, side: 'to' }], { messages: [tab, { ...tab, id: 'own', jobRun: undefined }] }, false), { with: [] });
+  }
+  // The same while it is judged, and once it is done here: live, as stored, and opened again without the job file.
+  const words = { running: 'R', waiting: 'W', done: 'D', stopped: 'S', error: 'E', interrupted: 'I' };
+  const taken = { ...broken, state: 'closed' as const, end: 'done' as const, by: 'from' as const, ended: 9, report: done.report };
+  for (const [live, view] of [[{ ...broken, state: 'judging' as const }], [taken], [undefined, jobView(taken, 'to')]] as const) {
+    const jobs = live ? [{ job: live, side: 'to' as const }] : [];
+    const received = { id: 'in', role: 'user' as const, status: 'done' as const, parts: [], createdAt: 3, job: { ...incoming, id: running.id, view } };
+    const asked = { ...received, id: 'ask', createdAt: 5, job: undefined };
+    for (const [messages, icon] of [[[received, tab], 'stopped'], [[received, tab, asked, { ...tab, id: 'own', createdAt: 6, jobRun: undefined }], 'error']] as const) {
+      const conv = { ...fresh, messages: [...messages] }, state = tabJobs(jobs, conv, false);
+      assert.equal(/ · E$/.test(tabTitle(conv, { number: 1, untitled: 'Chat', running: false, words, jobs: state })), icon === 'error');
+      assert.match(tabIcon(tabStatus(conv, false), 1, state).dark, new RegExp(`id="${icon}"`));
+    }
+  }
+  {
+    // How it was settled is the news while the first attempt runs. After that the card goes by what happens, as with any job.
+    const agreed = { ...sent, kind: 'settle' as const, settled: 'agreed' as const, finalTask: 'work' };
+    const go = (j: import('../core/types').Job, ...events: import('../core/jobs').JobEvent[]) => events.reduce((x, e) => step(x, e)!, j);
+    const judge = { type: 'begin' as const, turn: { ...turn, who: 'claude', window: 'a', role: 'judge' as const } };
+    const once = go(agreed, receive, begin), lost = go(once, { type: 'return', fail: failedBy(once, 'exit') }), judging = go(lost, judge);
+    const resent = go(judging, { type: 'decision', ok: true, task: 'again' }), twice = go(resent, receive, begin), won = go(twice, done, { type: 'finish' });
+    const seen = (j: import('../core/types').Job) => { const v = jobView(j, 'from'); return [v.state, v.run, jobView(j, 'to').state]; };
+    assert.deepEqual([agreed, go(agreed, receive), once, lost, judging, resent, go(resent, receive), twice, { ...twice, quiet: true as const }, won].map(seen), [
+      ['settled', 0, 'settled'], ['settled', 0, 'settled'], ['settled', 1, 'settled'], ['failed', 1, 'failed'], ['failed', 1, 'failed'], ['sent', 1, 'sent'],
+      ['queued', 1, 'queued'], ['again', 2, 'again'], ['quiet', 2, 'quiet'], ['done', 2, 'done']]);
+    assert.deepEqual([jobView(judging, 'from').who, jobView(judging, 'from').here, jobView(twice, 'from').settled], ['codex', 'claude', 'agreed']);
+    const answeredOnce = { ...once, turns: {}, state: 'queued' as const, ask: { id: 'q', text: 'What?', at: 1, tries: 1, answer: 'A' } };
+    assert.deepEqual(seen(go(answeredOnce, { type: 'begin', turn: { ...turn, role: 'on' } })), ['settled', 1, 'settled'], 'an answer starts no other attempt');
+    const waits = { ...go(once, done), own: { task: 'mine', state: 'waiting' as const, runs: 0 } };
+    assert.deepEqual(seen(waits), ['settled', 1, 'done'], 'delivered, while the sender is still at its own share');
+    // No button that the job would refuse: what was settled isn't taken back, and the sender's own share can't be left waiting.
+    assert.deepEqual(jobView({ ...agreed, fails: [{ side: 'to', who: 'codex', why: 'quota', idle: true, files: [], at: 1 }] }, 'from').actions, ['stop']);
+    assert.deepEqual(jobView(twice, 'from').actions, ['stop', 'unwatch']);
+    assert.deepEqual(jobView({ ...twice, own: { task: 'mine', state: 'running', runs: 1 }, turns: { ...twice.turns, from: { ...judge.turn, role: 'mine' } } }, 'from').actions, ['stop']);
+    // Out of quota before anybody began: nobody in particular, unless the user named one.
+    const dry = { ...queued, state: 'returned' as const, fails: [{ side: 'to' as const, who: 'codex', why: 'quota' as const, idle: true as const, files: [], at: 2 }] };
+    const whose = (j: import('../core/types').Job) => { const v = jobView(go(j, judge), 'from'); return [v.state, v.who, v.here]; };
+    assert.deepEqual(whose(dry), ['failed', undefined, 'claude']);
+    assert.deepEqual(whose({ ...dry, count: { ...dry.count, runs: 1 }, to: { ...dry.to, member: 'codex' } }), ['failed', undefined, 'claude']);
+    assert.deepEqual(whose({ ...dry, to: { ...dry.to, member: 'codex', named: true } }), ['failed', 'codex', 'claude']);
+  }
+  for (const [before, stage] of [[sent, 'queued'], [queued, 'queued'], [running, 'half'],
+    [returned, 'done'], [ready, 'done'], [last, 'here']] as const) {
+    const paused = step(before, { type: 'restart' })!;
+    assert.ok(isJob(paused));
+    assert.equal(jobView(paused, 'from').state, 'paused');
+    assert.equal(jobView(paused, 'from').stage, stage);
+    assert.deepEqual(jobView(paused, 'from').actions, []);
+    assert.equal(step(paused, begin), undefined);
+    const next = step(paused, { type: 'resume', window: 'new' })!;
+    assert.equal(next.count.runs, before.count.runs);
+    assert.equal(next.last?.runs, before.last?.runs);
+    assert.equal(next.report, before.report);
+    assert.equal(next.state, stage === 'queued' || stage === 'half' ? 'sent' : before.state);
+    assert.equal(step(next, { type: 'resume', window: 'new' }), undefined);
+    const terminal = step(paused, { type: 'stop', by: 'card' })!;
+    assert.equal(terminal.end, 'stopped');
+    assert.equal(step(terminal, { type: 'resume', window: 'new' }), undefined);
+  }
+  const atLimit = step({ ...running, once: true }, { type: 'restart' })!;
+  assert.equal(step(atLimit, { type: 'resume', window: 'new' })?.state, 'returned');
+  const draft = { ...sent, state: 'draft' as const };
+  assert.equal(step(draft, { type: 'restart' }), undefined);
+  assert.equal(step(draft, { type: 'resume', window: 'new' }), undefined);
+  assert.equal(step(draft, receive), undefined);
+  assert.equal(step(draft, { type: 'decline' })?.end, 'declined');
+  assert.equal(step(draft, { type: 'send', window: 'a' })?.state, 'sent');
+  const waiting = tabJobs([{ job: running, side: 'from' }], fresh, false);
+  const label = { number: 1, untitled: 'Chat', running: false,
+    words: { running: 'R', waiting: 'W', done: 'D', stopped: 'S', error: 'E', interrupted: 'I' } };
+  assert.match(tabIcon('done', 1, waiting).dark, /id="pending"/);
+  assert.match(tabTitle(fresh, { ...label, jobs: waiting }), / ⇄ #2$/);
+  assert.deepEqual(tabIcon('done', 1, tabJobs([], fresh, false)), tabIcon('done', 1));
+  assert.equal(tabTitle(fresh, { ...label, jobs: tabJobs([], fresh, false) }), tabTitle(fresh, label));
+  fresh.messages.push({ id: 'r', createdAt: 1, role: 'agent', agent: 'claude', status: 'streaming', parts: [],
+    questions: [{ id: 'q', member: { target: 'codex', chat: { number: 4 } }, status: 'waiting', questions: [] }],
+    questionCuts: ['q','j'].map((card, order) => ({ card, order, at: 1, after: 'r', steers: 0 })) });
+  const both = tabJobs([{ job: running, side: 'from' }], fresh, true);
+  assert.deepEqual(both.with, [4, 2]);
+  assert.match(tabTitle(fresh, { ...label, running: true, jobs: both }), / ⇄ #4…$/);
+  for (const j of [sent, queued, running, returned, ready, last, closed]) {
+    assert.ok(isJob({ ...j, future: true }));
+    assert.equal(!!step(j, receive), j === sent);
+    assert.equal(!!step(j, done), j === running);
+    assert.equal(!!step(j, { type: 'finish' }), j === returned);
+    assert.equal(!!step(j, { type: 'last', ok: true }), j === last);
+    assert.equal(!!step(j, { type: 'withdraw' }), j === queued || j === sent);
+    assert.equal(!!step(j, { type: 'mute' }), j === queued || j === sent);
+    assert.equal(!!step(j, { type: 'stop', by: 'there' }), [sent, queued, running, returned].includes(j));
+    for (const role of ['do','on','talk','nudge','his','judge','weigh','answer','read','take','mine','last'] as const) {
+      for (const window of ['a','b']) {
+        const got = step(j, { type: 'begin', turn: { ...turn, role, window } });
+        assert.equal(!!got, (j === queued && window === 'b' && role === 'do') || (j === ready && window === 'a' && role === 'last'));
+      }
+    }
+  }
+  for (const bad of [null, {}, { ...sent, v: 2 }, { ...closed, end: undefined }, { ...running, turns: {} },
+    { ...sent, from: {} }, { ...sent, count: {} }, { ...sent, state: 'future' }]) assert.ok(!isJob(bad));
+  assert.ok(!step({ ...queued, hold: 'team' }, begin));
+  assert.ok(!step({ ...queued, once: true, count: running.count }, begin));
+  assert.ok(!step({ ...queued, count: { ...running.count, runs: 3 } }, begin));
+  assert.equal(step({ ...queued, count: { ...running.count, questions: 2, replies: 2, nudges: 1, runs: 2 } }, begin)?.count.runs, 3);
+  assert.ok(!step({ ...queued, to: { ...queued.to, member: 'claude', named: true } }, begin));
+  assert.equal(step(queued, { type: 'take' })?.end, 'taken');
+  const mute = step(sent, { type: 'mute' })!;
+  assert.equal(jobView(mute, 'from').state, 'mute');
+  assert.ok(!step(mute, receive));
+  assert.equal(step({ ...sent, from: { ...sent.from, readonly: true } }, { type: 'mute' })?.state, 'ready');
+  const lost = { ...queued, lostAt: 100 };
+  assert.ok(!step(lost, { type: 'reselect' }, 20099));
+  assert.equal(step(lost, { type: 'reselect' }, 20100)?.state, 'sent');
+  const judge = { ...turn, window: 'a', role: 'judge' as const };
+  const fail = { side: 'to' as const, who: 'codex', why: 'exit' as const, at: 1, files: [] };
+  assert.equal(failedBy(running, 'his').idle, true);
+  assert.ok(handRequest({ task: 'final order', theirs: false }));
+  assert.ok(!handRequest({ task: 'final order', theirs: 'false' }));
+  const proposal = step({ ...queued, kind: 'settle', count: { ...queued.count, proposals: 1 } },
+    { type: 'begin', turn: { ...turn, role: 'talk' } })!;
+  const remind = { type: 'begin' as const, turn: { ...turn, role: 'nudge' as const } };
+  const weigh = { type: 'begin' as const, turn: { ...judge, role: 'weigh' as const } };
+  const unanswered = step(proposal, { type: 'return', fail })!;
+  assert.ok(unanswered.nudge && !step(unanswered, weigh));
+  const held = quotaHold(unanswered, 'to', 100, undefined, 1);
+  assert.equal(wakeQuota(held, 99), undefined);
+  const reminded = step(wakeQuota(held, 100)!, remind)!;
+  assert.equal(reminded.count.nudges, 1);
+  assert.equal(reminded.count.runs, 0);
+  const reopen = (job: typeof sent) => step(step(job, { type: 'restart' })!, { type: 'resume', window: 'a' })!;
+  assert.ok(step(step(reopen(proposal), receive)!, remind));
+  assert.equal(step(reopen(reminded), remind), undefined);
+  const deciding = step(reopen(reminded), weigh)!;
+  assert.equal(step(deciding, { type: 'plan', task: 'decide' })?.settled, 'ours');
+  const failure = step(running, { type: 'return', fail })!;
+  const judging = step(failure, { type: 'begin', turn: judge })!;
+  assert.ok(!step(failure, { type: 'finish' }));
+  const ignoredDuringReview = step(judging, { type: 'unwatch' })!;
+  assert.equal(ignoredDuringReview.turns.from?.role, 'judge');
+  assert.equal(step(ignoredDuringReview, { type: 'decision', ok: true, task: 'late' })?.end, 'failed');
+  assert.equal(step(ignoredDuringReview, { type: 'decision', ok: false })?.end, 'failed');
+  const emptyJudge = step(judging, { type: 'unsent', side: 'from' })!;
+  assert.equal(emptyJudge.count.judges, 0);
+  assert.equal(emptyJudge.count.runs, 1);
+  const missed = step(running, { type: 'return', fail: { ...fail, why: 'silent' }, nudge: true })!;
+  const nudge = step(missed, { type: 'begin', turn: { ...turn, role: 'nudge' } })!;
+  const unsentNudge = step(nudge, { type: 'unsent', side: 'to' })!;
+  assert.ok(unsentNudge.nudge && !unsentNudge.count.nudges);
+  assert.equal(unsentNudge.count.runs, 1);
+  const took = step(step(judging, { type: 'decision', ok: true, take: true })!, { type: 'begin', turn: { ...judge, role: 'take' } })!;
+  const refund = step(took, { type: 'unsent', side: 'from' })!;
+  assert.equal(refund.count.runs, 1);
+  assert.equal(step(refund, { type: 'begin', turn: { ...judge, role: 'take' } })?.count.runs, 2);
+  assert.ok(!step(refund, { type: 'begin', turn: judge }));
+  assert.ok(!step(step(judging, { type: 'stop', by: 'card' })!, { type: 'decision', ok: true, task: 'retry' }));
+  const retry = step(judging, { type: 'decision', ok: false })!;
+  const second = step(retry, { type: 'begin', turn: judge })!;
+  assert.equal(step(second, { type: 'decision', ok: false })?.state, 'ready');
+  assert.ok(!step({ ...retry, count: { ...retry.count, judges: 2 } }, { type: 'begin', turn: judge }));
+  assert.equal(step({ ...last, once: true }, { type: 'last', ok: false })?.end, 'done');
+  const stopped = step(running, { type: 'stop', by: 'tab' })!;
+  assert.equal(step(stopped, done), undefined);
+  assert.equal(jobView(stopped, 'to').state, 'stopping');
+  assert.equal(jobView({ ...stopped, stop: { ...stopped.stop!, tries: 5 } }, 'from').state, 'nostop');
+  const seen = step(stopped, { type: 'seen', side: 'to' })!;
+  assert.equal(step(seen, { type: 'seen', side: 'to' }), undefined);
+  assert.equal(step(seen, { type: 'exit', side: 'to' })?.end, 'stopped');
+  const ignored = step(running, { type: 'unwatch' })!;
+  for (const wake of ['tell', 'none'] as const) {
+    const r = step({ ...ignored, wake }, done)!;
+    assert.equal(step(r, { type: 'finish' })?.end, 'done');
+    const missed = { ...r, report: undefined };
+    assert.equal(step({ ...missed, once: true }, { type: 'finish' })?.state, wake === 'none' ? 'closed' : 'ready');
+    assert.equal(!!step(missed, { type: 'begin', turn: judge }), wake === 'tell');
+  }
+  assert.ok(!handRequest({ chat: 1.5 }) && !handRequest({ mode: 'draft' }) && !handRequest({ mode: 'settle' }));
+  for (const status of ['done','blocked','question','answer','same','swap']) assert.ok(delivery({ status, text: '?' }));
+  assert.ok(!delivery({ status: 'other', text: '?' }) && !delivery({ status: 'done', text: ' ' }));
+  assert.ok(!clean(['1'], 'file 1') && clean(['1'], 'file 12') && !clean(['你好'], '你好呀'));
+  assert.deepEqual(handTools(true, true, false), ['ask_member','reply_member','report_back']);
+  assert.deepEqual(handTools(false, true), ['ask_member','reply_member']);
+  const prefs: Prefs = { profile: 'balanced', mode: 'team', roles: { lead: 'codex' }, autonomy: 'auto', autopilot: false };
+  assert.equal(assignee(fresh, prefs, ['claude','codex'], () => true), 'codex');
+  assert.equal(assignee(fresh, prefs, ['claude','codex'], () => true, 'claude'), 'claude');
+  const auto: Prefs = { ...prefs, mode: 'auto', roles: { owner: 'codex' } };
+  const choices = ['claude', 'codex', 'gemini'];
+  fresh.messages = [{ id: 'prior', role: 'agent', agent: 'gemini', status: 'done', createdAt: 2, parts: [{ type: 'text', text: 'completed' }] }];
+  assert.equal(assignee(fresh, auto, choices, () => true), 'codex');
+  assert.equal(assignee(fresh, { ...auto, roles: {} }, choices, () => true), 'gemini');
+  assert.equal(assignee(fresh, { ...auto, roles: {} }, choices.slice(0, 2), () => true, undefined, pool => pool[1]), 'codex');
+});
+
+test('hand-over: withdraw races begin twenty times; a stop bypasses the execution lease', async t => {
+  const { JobFiles, jobId } = await import('../host/jobFiles');
+  const { step } = await import('../core/jobs');
+  const root = mkdtempSync(join(tmpdir(), 'handover-'));
+  const errors: string[] = [];
+  const a = new JobFiles(root, () => {}, x => errors.push(x));
+  const b = new JobFiles(root, () => {}, x => errors.push(x));
+  t.after(() => { a.dispose(); b.dispose(); });
+  await Promise.all([a.ready, b.ready]);
+  const bad = join(root, 'collab', 'v1', 'jobs', 'a'.repeat(64) + '.json');
+  for (const body of ['{', '{"v":2}']) {
+    writeFileSync(bad, body);
+    assert.deepEqual(await a.list(), []);
+  }
+  assert.equal(errors.length, 1);
+  for (let i = 0; i < 20; i++) {
+    const id = jobId('a', String(i), 'b');
+    const j = await a.create({ id, v: 1, rev: 1, at: 1, since: 1, kind: 'work', quote: 'go', task: 'work',
+      from: { chat: 'a', number: 1, name: 'a', member: 'claude', message: String(i), reply: 'r', window: 'a' },
+      to: { chat: 'b', number: 2, name: 'b' }, turns: {}, fails: [], wake: 'go', state: 'sent',
+      count: { runs: 0, proposals: 0, replies: 0, questions: 0, judges: 0, probes: 0, nudges: 0 } });
+    const received = await a.change(id, x => step(Object.assign(x, { future: 'keep' }), { type: 'receive', host: 'b' }));
+    assert.equal(Reflect.get(received!, 'future'), 'keep');
+    const run = await b.run(id);
+    assert.ok(run && !await a.run(id));
+    try {
+      const start = () => b.begin(id, { role: 'do', who: 'codex', message: 'r', window: 'b', at: 1 });
+      const cancel = () => a.change(id, x => step(x, { type: 'withdraw' }));
+      const winners = await Promise.all(i % 2 ? [start(), cancel()] : [cancel(), start()]);
+      assert.equal(winners.filter(Boolean).length, 1);
+      assert.ok(!await start());
+      if (winners.some(x => x?.state === 'running')) {
+        assert.ok((await a.change(id, x => step(x, { type: 'stop', by: 'card' })))?.stop);
+      }
+    } finally { run!(); }
+    await b.change(id, x => step(x, { type: 'exit', side: 'to' }));
+    await a.archive(id);
+    assert.equal((await b.create(j)).state, 'closed');
+    assert.equal(Reflect.get((await b.read(id))!, 'future'), 'keep');
+    if (i === 19) {
+      const path = join(root, 'collab', 'v1', 'jobs-closed', id + '.json');
+      writeFileSync(path, JSON.stringify({ ...await b.read(id), ended: Date.now() - 8 * 86400000 }));
+      const reopened = new JobFiles(root, () => {}, x => errors.push(x));
+      try {
+        await reopened.ready;
+        assert.equal(existsSync(path), false);
+        assert.equal((await reopened.read(jobId('a', '1', 'b')))?.state, 'closed');
+      } finally { reopened.dispose(); }
+    }
+    if (!i) {
+      const path = join(root, 'collab', 'v1', 'jobs', id + '.json');
+      const future = JSON.stringify({ ...j, v: 2 });
+      writeFileSync(path, future);
+      await assert.rejects(a.create(j), /Unreadable/);
+      assert.equal(readFileSync(path, 'utf8'), future);
+    }
+  }
 });

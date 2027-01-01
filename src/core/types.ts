@@ -94,6 +94,7 @@ export interface AgentLimits {
 
 export interface Exhaustion {
   until: number;
+  unknown?: true;            // The CLI gave no reset time.
   /** The CLI's error, shown to the CEO. */
   message: string;
 }
@@ -153,7 +154,8 @@ export interface QuestionCard {
 }
 
 /** Each invocation binds one live transport request. Writing is not an acknowledgement. */
-export type MemberTool = (name: 'ask_member' | 'reply_member', args: unknown, send: (result: object) => boolean) =>
+export type MemberName = 'ask_member' | 'reply_member' | 'hand_over' | 'report_back';
+export type MemberTool = (name: MemberName, args: unknown, send: (result: object) => boolean) =>
   (accepted: boolean) => void;
 export type AskUser = (questions: Question[], send: (reply: QuestionReply) => boolean) => (accepted: boolean) => void;
 
@@ -188,6 +190,8 @@ export interface RunRequest {
   /** Original input without the format hint. Never supplied for answers or cancellations. */
   textFallback?: string;
   memberTool?: MemberTool;
+  memberTools?: MemberName[];
+  once?: boolean;
   /** A wake is useless without reply_member. Never degrade it to an ordinary prompt. */
   answering?: boolean;
   askUser?: AskUser;
@@ -377,6 +381,7 @@ export type AgentEvent =
   | { kind: 'error'; message: string };
 
 export interface RunOutcome {
+  unsent?: true;
   unverified?: boolean;
   recordExit?: number | null;
   ok: boolean;
@@ -425,6 +430,7 @@ export interface Barred {
 }
 
 export interface AgentAdapter {
+  handsOver?: false;
   /** Minimum tested CLI version, absent when record lookups are disabled. */
   readonly recordAnswers?: string;
   readonly id: AgentId;
@@ -438,9 +444,10 @@ export interface AgentAdapter {
   /**
    * The CLI keeps `systemPrompt` apart from the chat, so it doesn't pile up there and outlives a compaction (P01S22).
    * `live`: a session under way also takes a changed text; otherwise it keeps the one it has until it is compacted.
-   * `tools`: what the member needs to know about its own tools.
+   * `tools`: what the member needs to know about its own tools. `find`: how to look them up, for a CLI that leaves some
+   * out of the list it gives the model.
    */
-  readonly standing?: { live?: boolean; tools?: string };
+  readonly standing?: { live?: boolean; tools?: string; find?: string };
   /** The CLI tells the model its working directory itself, so the standing rules leave it out (P01S27 D2 A10). */
   readonly tellsCwd?: boolean;
   /**
@@ -642,7 +649,139 @@ export interface PlanTask {
 }
 export type MessageStatus = 'routing' | 'streaming' | 'done' | 'error' | 'stopped';
 
+export interface Job {
+  v: 1;
+  id: string;                 // hash of #1's chat, his message and #2's chat: one sentence can't make two
+  rev: number;                // +1 on every write
+  at: number;
+  kind: 'work' | 'result' | 'settle';
+  from: { chat: string; number: number; name: string; member: AgentId; message: string; reply: string; window: string; readonly?: true };
+  to: { chat: string; number: number; name: string; member?: AgentId; named?: true; team?: true };   // team: `member` leads it
+  quote: string;              // his own words, whole
+  task: string;               // the latest brief, up to 4,000 characters
+  why?: string;               // how the member told which chat, when he gave no number
+  of?: { message: string; who: AgentId; at: number; text: string };   // kind 'result': the work whose outcome is wanted
+  readonly?: true;            // #2 may only read for this job
+  once?: true;                // he said not to retry
+  wake: 'go' | 'tell' | 'none';
+  state: 'draft' | 'sent' | 'queued' | 'running' | 'returned' | 'judging' | 'taking' | 'ready' | 'closed';
+  since: number;              // ms: when `state` last changed
+  hold?: 'busy' | 'queue' | 'team' | 'user' | 'quota' | 'his' | 'restart';   // why the next step has not started
+  until?: number;             // ms: when a quota hold ends; absent when unknown
+  host?: string;              // the window that took it for #2
+  quiet?: true;               // #2 has no tab: it runs in the background
+  opened?: true;
+  before?: AgentId;
+  resumed?: true;
+  targetReset?: number;      // Receiver's first reset in ms. Zero means unknown.
+  sourceReset?: number;      // Keep the sender's deadline while probing the receiver.
+  alarm?: { side: 'from' | 'to'; due: number; toDue?: number; probe?: true; both?: true };
+  probing?: 'from' | 'to';
+  waiting?: { cards: string[]; peer?: number };   // Public question IDs only, never their contents.
+  // Preserve dispatch decisions across watcher refreshes, even before the next turn starts.
+  fallback?: 'old' | 'mute' | 'busyyou';
+  lostAt?: number;
+  notices?: number;
+  unsent?: number;
+  nudge?: true;
+  by?: 'from' | 'to';
+  handler?: AgentId;
+  turns: { to?: JobTurnNote; from?: JobTurnNote };   // what runs for it right now, one per side
+  report?: { status: JobStatus; text: string; files: string[]; at: number };
+  fails: { side: 'from' | 'to'; who: AgentId; why: JobWhy; text?: string; files: string[]; at: number; idle?: true }[];
+  count: { runs: number; proposals: number; replies: number; questions: number; nudges: number; judges: number; probes: number };
+  own?: { task: string; state: 'waiting' | 'running' | 'done' | 'failed'; runs: number; unsent?: number; text?: string; files?: string[] };   // #1's share once settled
+  ask?: { id: string; text: string; at: number; tries: number; answer?: string; delivered?: true; fallback?: true };   // beside `state`: #2 works on meanwhile
+  settled?: 'agreed' | 'theirs' | 'ours';
+  finalTask?: string;     // Retry instructions must not replace the agreed scope on the card.
+  proposalReply?: string; // Keep the peer's rationale after its delivery replaces the proposal.
+  stop?: { by: 'card' | 'there' | 'tab' | 'here'; at: number; tries: number };
+  said?: { who: AgentId; session: string; upto: string };   // how far this member, in this session, has read what he said since
+  notes?: { id: string; text: string; at: number; same?: true }[];
+  answer?: { card: string; reply: QuestionReply; at: number; taken?: true };
+  last?: { jobs: string[]; state: 'running' | 'done' | 'failed'; runs: number };   // only on the first job of a sentence
+  end?: 'done' | 'failed' | 'stopped' | 'withdrawn' | 'taken' | 'declined';
+  ended?: number;
+}
+export interface JobTurnNote { role: JobRole; who: AgentId; message: string; at: number; window: string; stopSeen?: number; swap?: number }
+export type JobRole = 'do' | 'on' | 'talk' | 'nudge' | 'his' | 'judge' | 'weigh' | 'answer' | 'read' | 'take' | 'mine' | 'last';
+export type JobStatus = 'done' | 'blocked' | 'question' | 'agree' | 'counter' | 'answer' | 'same' | 'swap';
+export type JobWhy = 'exit' | 'timeout' | 'quota' | 'blocked' | 'silent' | 'unsaved' | 'gone' | 'mute' | 'his' | 'other';
+
+export type JobSight =
+  | 'draft'
+  | 'sent'
+  | 'queued'
+  | 'behind'
+  | 'team'
+  | 'yourturn'
+  | 'started'
+  | 'quiet'
+  | 'opened'
+  | 'again'
+  | 'resumed'
+  | 'switched'
+  | 'asks'
+  | 'asking'
+  | 'needsyou'
+  | 'done'
+  | 'unsaved'
+  | 'silent'
+  | 'blocked'
+  | 'failed'
+  | 'taking'
+  | 'tookdone'
+  | 'gaveup'
+  | 'quota'
+  | 'yours'
+  | 'proposed'
+  | 'agreed'
+  | 'counter'
+  | 'settled'
+  | 'bothdone'
+  | 'halfdone'
+  | 'stopping'
+  | 'nostop'
+  | 'stopped'
+  | 'stoppedthere'
+  | 'withdrawn'
+  | 'unwatched'
+  | 'declined'
+  | 'old' | 'mute' | 'busyyou'
+  | 'notsaved'
+  | 'absent'
+  | 'paused';
+
+export interface JobCard { id: string; number: number; name: string; kind: Job['kind']; task: string; why?: string; view: JobView }
+export interface JobMark { id: string; number: number; name: string; what: 'job' | 'proposal' | 'final' | 'again' | 'answer'; kind: Job['kind']; task: string; view?: JobView }
+export interface JobView {
+  state: JobSight;          // one of the codes in the two tables below
+  who?: AgentId;            // the #2 member, only once it has started or he named them
+  team?: true;              // #2 works as a team, and `who` leads it
+  before?: AgentId;         // who had it until the quota ran out
+  here?: AgentId;           // the #1 member; absent when #1 may not do it
+  settled?: Job['settled']; // whose order was taken
+  both?: true;              // quota: neither side has any
+  side?: 'here';            // the run being stopped or the delivered result belongs to #1
+  stage?: 'queued' | 'half' | 'done' | 'here';   // paused: where it had got to
+  at?: number; until?: number;            // `at` of a closed job: when it closed
+  run?: number; limit?: number;           // 2 of 3; for "gave up", how many really ran
+  text?: string;                          // the outcome, a counter-proposal, a reason
+  fails?: { who: AgentId; here?: true; why: JobWhy; text?: string; idle?: true }[];   // `idle`: out of quota before doing anything, so no attempt
+  of?: string;               // original work bound at receipt, even without a task
+  unwatched?: true;          // receiver only: the sender no longer wants a report
+  ask?: { text: string; answer?: string };
+  peer?: number;                          // another chat open in the window that runs it
+  remote?: true;                          // it runs in another window, which can still be reached
+  actions: ('send' | 'decline' | 'withdraw' | 'stop' | 'unwatch' | 'open')[];
+}
+
 export interface ChatMessage {
+  jobs?: JobCard[];
+  job?: JobMark;
+  /** His words that went into a job already under way instead of starting one (P01S34C05): `who` of #`number` has it, when this chat hasn't. */
+  joined?: { number: number; who?: AgentId };
+  jobRun?: { id: string; role: JobRole };
   questions?: QuestionCard[];
   /** IDs only: the original card owns the text, answer and delivery status. */
   incoming?: { id: string; source: string; from: AgentId }[];
@@ -795,6 +934,7 @@ export function waitingForUser(conv: Pick<Conversation, 'messages'>): boolean {
 }
 
 export interface Conversation {
+  prefs?: Prefs;
   pinned?: boolean;
   archived?: boolean;
   id: string;
@@ -912,6 +1052,7 @@ export interface ComposerDraft {
 
 /** A message waiting for its chat to be free. Those sent ahead never wait here (P01S04 D6). */
 export interface QueuedView {
+  job?: { id: string; number: number; name: string };
   /** Display only. Ordinary messages are still routed when the queue drains. */
   recipients?: AgentId[] | 'all';
   handoff?: boolean;
@@ -921,6 +1062,12 @@ export interface QueuedView {
 }
 
 export interface ViewState {
+  jobs?: Record<string, JobView>;
+  /**
+   * Another window works here on a job (P01S34C05), and can be reached: its questions are answered and it is stopped from
+   * here too, though the rest stays closed. `peer`: another chat open in that window, to tell it by.
+   */
+  away?: { peer?: number };
   historyBlock?: 'busy' | 'conflict' | 'broken' | 'removed';
   historyProblem?: boolean;
   externalHistory?: boolean;

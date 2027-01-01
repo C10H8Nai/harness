@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { agentName } from '../../core/appearance';
 import { type AgentId, type Followup, type QueuedView } from '../../core/types';
 import { t } from '../../i18n';
+import { usePressed } from '../pressed';
 import { pendingRows, type PendingRow } from '../util';
 import { post } from '../vscode';
 
@@ -23,10 +24,13 @@ function Item({ row }: { row: PendingRow }) {
   const [expanded, setExpanded] = useState(false);
   // Stays after the click: the message may reach the CLI just before the host hears of it (P01S25C03).
   const [asked, setAsked] = useState(false);
+  const [removing, remove] = usePressed(row.id);
   const c = t().composer;
   const guide = row.kind === 'guide' ? row : undefined;
   const handoff = row.kind === 'handoff';
-  const label = guide ? c.followup : handoff ? c.pendingHandoff : c.pendingQueue;
+  // From another chat (P01S34C05): the host takes it back there, so nothing returns to the input here.
+  const job = row.kind === 'guide' ? undefined : row.job;
+  const label = guide ? c.followup : job ? t().job.queued(job.number) : handoff ? c.pendingHandoff : c.pendingQueue;
   const recipients = row.kind === 'guide' ? row.copies.flatMap((copy) => copy.agent ?? []) : row.recipients;
   // A mixed row must not hide an uncertain delivery behind an ordinary wait.
   const urgent = guide?.copies.find((copy) => copy.unconfirmed) ?? guide?.copies.find((copy) => copy.steering) ?? guide?.copies[0];
@@ -55,12 +59,14 @@ function Item({ row }: { row: PendingRow }) {
           </button>
         ) : (
           <>
-            {!handoff && (
+            {!handoff && !job && (
               <button className="icon-button subtle" title={c.queuedAhead} onClick={() => post({ type: 'sendQueued', id: row.id })}>
                 <i className="codicon codicon-arrow-up" />
               </button>
             )}
-            <button className="icon-button subtle" title={handoff ? c.cancelHandoff : c.unqueue} onClick={() => post({ type: 'unqueue', id: row.id })}>
+            {/* Nothing comes back to the input to show it was taken: until the row goes, a job can't be removed again. */}
+            <button className="icon-button subtle" title={job ? t().job.remove : handoff ? c.cancelHandoff : c.unqueue} disabled={!!job && removing}
+              onClick={() => { if (job) remove(); post({ type: 'unqueue', id: row.id }); }}>
               <i className="codicon codicon-close" />
             </button>
           </>

@@ -4,9 +4,12 @@ import { isDeepStrictEqual } from 'node:util';
 import { t } from '../../i18n';
 import { listenLocal } from '../proc';
 import { readRpc } from './localMcp';
-import { memberName, memberTools } from './memberTools';
+import { memberName, offered } from './memberTools';
 import type { MemberTool, AskUser, Question, QuestionReply } from '../types';
 
+// Codex lists its MCP tools only in part. Smaller models then say that they have no such tool instead of looking it up.
+export const findTools = 'The Harness tools these rules name are often left out of your tool list. ' +
+  'Before you say one is missing, find it by name in ALL_TOOLS with exec, then call it through tools.';
 export const askUserInstructions = 'When you need the user to answer, use the Harness ask_user tool, not request_user_input_async. ' +
   'If the script is still running, keep calling wait on the same cell until the tool returns. Do not end the turn or ask again while waiting.';
 
@@ -106,6 +109,7 @@ const key = (thread: string, turn: string, call: string) => JSON.stringify([thre
  * MCP client ID (often 2 on every thread) nor the form's keys are globally unique.
  */
 export class CodexQuestions {
+  constructor(private readonly names?: Parameters<MemberTool>[0][]) {}
   readonly name = 'harness_' + randomUUID().replaceAll('-', '').slice(0, 16);
   private readonly path = '/' + randomUUID();
   private readonly http = createServer((req, res) => {
@@ -122,7 +126,7 @@ export class CodexQuestions {
     const config = await this.listen();
     if (!members) return config;
     const key = 'mcp_servers.' + this.name;
-    return { [key]: { ...config[key], enabled_tools: [tool.name, ...memberTools.map((t) => t.name)] } };
+    return { [key]: { ...config[key], enabled_tools: [tool.name, ...offered(this.names).map((t) => t.name)] } };
   }
 
   private listen(): Promise<Record<string, object>> {
@@ -154,7 +158,7 @@ export class CodexQuestions {
     const k = key(thread, turn, item.id);
     const call = this.active.get(k);
     this.finish(k, item);
-    return !call || (!call.form && !memberName(call.name)) || !!call.response;
+    return !call || (!call.form && !memberName(call.name, this.names)) || !!call.response;
   }
 
   private finish(k: string, item?: any): void {
@@ -182,9 +186,9 @@ export class CodexQuestions {
     const p = m.params;
     if (m.method === 'initialize') {
       send({ result: { protocolVersion: p?.protocolVersion, capabilities: { tools: {} }, instructions: askUserInstructions, serverInfo: { name: this.name, version: '1' } } });
-    } else if (m.method === 'tools/list') send({ result: { tools: [tool, ...memberTools] } });
+    } else if (m.method === 'tools/list') send({ result: { tools: [tool, ...offered(this.names)] } });
     else if (m.method === 'ping') send({ result: {} });
-    else if (m.method === 'tools/call' && (p?.name === tool.name || memberName(p?.name))) {
+    else if (m.method === 'tools/call' && (p?.name === tool.name || memberName(p?.name, this.names))) {
       const reject = (reason = 'Question unavailable. Do not retry automatically.') =>
         send({ result: { isError: true, content: [{ type: 'text', text: reason }] } });
       const meta = p._meta;
@@ -202,7 +206,7 @@ export class CodexQuestions {
       const call = this.active.get(k);
       const parsed = call?.form;
       if (!call || call.name !== p.name || call.response || res.destroyed || !isDeepStrictEqual(call.args, p.arguments)) return void reject();
-      if (!parsed && !(memberName(p.name) && call.member)) return void reject(confidential(call.args)
+      if (!parsed && !(memberName(p.name, this.names) && call.member)) return void reject(confidential(call.args)
         ? 'Confidential questions are not supported. Never request secrets or retry this form.'
         : 'Invalid form. Check the schema, unique question IDs and distinct option labels and values. Correct the form before retrying.');
       call.response = res;
@@ -213,7 +217,7 @@ export class CodexQuestions {
         return send({ result: { content: [{ type: 'text', text: value }] } });
       };
       if (parsed) call.finish = call.ask(parsed.questions, (reply) => publish(parsed.answer(reply)));
-      else if (memberName(p.name) && call.member) call.finish = call.member(p.name, p.arguments, publish);
+      else if (memberName(p.name, this.names) && call.member) call.finish = call.member(p.name, p.arguments, publish);
     } else send({ error: { code: -32601, message: 'Unsupported method' } });
   }
 }

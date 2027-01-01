@@ -284,7 +284,7 @@ export async function runInteractive(o: Options): Promise<boolean> {
   const { req, timers, handle } = o;
   const server = new PrivateServer(o.signal);
   // A command of the CLI's own asks neither the user nor a teammate (agent-capabilities spec, P01S16C02 D5).
-  const mcp = req.memberTool && !req.native ? new OpenCodeMembers(req.memberTool, req.cwd) : undefined;
+  const mcp = req.memberTool && !req.native ? new OpenCodeMembers(req.memberTool, req.cwd, req.memberTools) : undefined;
   const asks = !req.textTurn && !req.native;
   const forms = new Map<string, (ok: boolean) => void>();
   const acknowledge = (id: string, ok: boolean) => {

@@ -129,7 +129,7 @@ export class OpenCodeAdapter implements AgentAdapter {
     try {
       if (req.answering && (!interactive || !req.memberTool)) return fail(t().question.opencodeUnavailable);
       const path = await this.binary();
-      if (!path) return fail(t().cli.notFound(m.path?.trim() || 'opencode'));
+      if (!path) return { ...fail(t().cli.notFound(m.path?.trim() || 'opencode')), ...(req.once && { unsent: true as const }) };
       const home = this.home();
       if (!home) return fail(t().cli.homeNotAbsolute(m.home ?? ''));
       const env = this.env(autonomy, home);
@@ -161,7 +161,7 @@ export class OpenCodeAdapter implements AgentAdapter {
       if (req.ephemeral) args.push('--archived');
       if (autonomy === 'full') args.push('--auto');
       // OpenCode prefixes the names of the teammate tools: a local model needs to be told which ones they are.
-      const named = this.memberQuestions && !req.ephemeral ? memberToolNames(req.cwd).tools : undefined;
+      const named = this.memberQuestions && !req.ephemeral ? memberToolNames(req.cwd, req.memberTools).tools : undefined;
       const rules = req.systemPrompt && await this.writeRules(withToolNames(req.systemPrompt, named));
       // Read from the settings as they are: an entry may be of the wrong type.
       const hidden = req.shared?.() && Array.isArray(m.privateFiles) ? m.privateFiles.filter((f) => typeof f === 'string' && f.trim()) : [];
@@ -171,7 +171,7 @@ export class OpenCodeAdapter implements AgentAdapter {
       // Full access has a shell, which no permission rule stops from writing the member's config: say so afterwards.
       const before = autonomy === 'full' ? await configDigest(home) : undefined;
       timers.event();
-      let res: Pick<JsonlRun, 'code' | 'stderr'> = { code: 0, stderr: '' };
+      let res: Pick<JsonlRun, 'code' | 'stderr' | 'unsent'> = { code: 0, stderr: '' };
       let used = false;
       try {
         // `run` has no way to start one of the CLI's own commands (2.6.6): they need the server (P01S16C02 D5).
@@ -181,6 +181,7 @@ export class OpenCodeAdapter implements AgentAdapter {
             handle: (event) => state.handle(event),
           });
           // A fresh CLI invocation could silently create a conversation under a missing ID.
+          if (!used && req.once) return { ...fail(t().question.opencodeUnavailable), unsent: true };
           if (!used && req.native) return fail(t().commands.serverUnavailable(agentName(this.id)));
           if (!used && req.textTurn && (req.textFallback === undefined || !req.textTurn())) return fail(t().question.localUnavailable);
           if (!used) notice = t().question.opencodeUnavailable;
@@ -204,7 +205,7 @@ export class OpenCodeAdapter implements AgentAdapter {
       if (changed?.length) notice = [notice, t().cli.configChanged(changed.join(', '))].filter(Boolean).join('\n');
       if (ac.signal.aborted) return fail(t().cli.stopped);
       if (state.failure || res.code !== 0) {
-        return fail(state.failure ?? (res.stderr.trim().split('\n').slice(-3).join('\n') || t().cli.exited('opencode', res.code)));
+        return { ...fail(state.failure ?? (res.stderr.trim().split('\n').slice(-3).join('\n') || t().cli.exited('opencode', res.code))), unsent: res.unsent };
       }
       const sessionId = state.sessionId ?? req.sessionId;
       let model = req.model;

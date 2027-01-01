@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { StdinPipe } from '../proc';
 import type { AskUser, MemberTool, Question, QuestionReply } from '../types';
-import { memberName, memberTools } from './memberTools';
+import { memberName, offered } from './memberTools';
 
 const cancelled = 'The user cancelled this question. Continue without an answer.';
 const tool = {
@@ -70,12 +70,12 @@ export class ClaudeQuestions {
   private readonly seen = new Set<string>();
   private readonly tools = new Set<string>();
 
-  constructor(private readonly ask: AskUser, private readonly member?: MemberTool) {}
+  constructor(private readonly ask: AskUser, private readonly member?: MemberTool, private readonly names?: Parameters<MemberTool>[0][]) {}
 
   // The card already shows this interaction. A native cancel yields an error tool_result.
   isQuestionTool(name: string): boolean {
     return name === 'AskUserQuestion' || name === 'mcp__' + this.server + '__ask_user' ||
-      (!!this.member && memberTools.some((tool) => name === 'mcp__' + this.server + '__' + tool.name));
+      (!!this.member && offered(this.names).some((tool) => name === 'mcp__' + this.server + '__' + tool.name));
   }
 
   configure(args: string[], readonly: boolean): void {
@@ -84,7 +84,7 @@ export class ClaudeQuestions {
     args.push('--permission-prompt-tool', 'stdio', '--mcp-config',
       JSON.stringify({ mcpServers: { [this.server]: { type: 'sdk', name: this.server } } }));
     if (readonly) args.push('--disallowedTools', 'AskUserQuestion');
-    args.push('--allowedTools', name, ...(this.member ? memberTools.map((t) => 'mcp__' + this.server + '__' + t.name) : []));
+    args.push('--allowedTools', name, ...(this.member ? offered(this.names).map((t) => 'mcp__' + this.server + '__' + t.name) : []));
   }
 
   open = (pipe: Pick<StdinPipe, 'write'>) => { this.pipe = pipe; };
@@ -135,8 +135,8 @@ export class ClaudeQuestions {
           result({ protocolVersion: msg.params?.protocolVersion, capabilities: { tools: {} },
             serverInfo: { name: this.server, version: '1.0' } });
         } else if (msg.method === 'tools/list') {
-          result({ tools: this.member ? [tool, ...memberTools] : [tool] });
-        } else if (msg.method === 'tools/call' && this.member && memberName(msg.params?.name)) {
+          result({ tools: this.member ? [tool, ...offered(this.names)] : [tool] });
+        } else if (msg.method === 'tools/call' && this.member && memberName(msg.params?.name, this.names)) {
           const use = msg.params._meta?.['claudecode/toolUseId'];
           if (typeof use !== 'string' || !use || this.tools.has(use)) {
             result({ isError: true, content: [{ type: 'text', text: 'Invalid member tool request.' }] });

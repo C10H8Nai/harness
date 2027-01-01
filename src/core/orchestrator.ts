@@ -10,7 +10,9 @@ import { prompts } from './prompts';
 import { chatNotice, rosterNotice, rulesVersion, standingRules, teamKey, turnText, type StandingInput } from './prompts/assemble';
 import type { Teammate } from './prompts/en';
 import { runLocalQuestion } from './localQuestions';
-import type { ChatRead, ChatPeer } from './chatRecord';
+import { assignee, handTools, type JobRoleHere } from './jobs';
+import type { JobMark } from './types';
+import { chatSpeakers, type ChatRead, type ChatPeer } from './chatRecord';
 import { MemberQuestions, type Across } from './memberQuestions';
 import type { Logger } from './proc';
 import { truncate } from './proc';
@@ -61,7 +63,18 @@ import {
   stopWork,
 } from './types';
 
+export interface JobTurn {
+  job: string; role: JobRoleHere; text: string; to?: AgentId; who: AgentId; prefs: Prefs;
+  replyTo?: string; mark?: JobMark; message: string;
+  once?: boolean;
+  userText?: string;
+  retrySend?: boolean;
+  decide?: (args: unknown) => Promise<object>;
+  reportedBy?: () => string | undefined;
+  report?: (args: unknown, message: string) => Promise<object>;
+}
 export interface OrchestratorDeps {
+  jobs?: (owner: ChatMessage, source: ChatMessage, args: unknown, readonly: boolean) => Promise<object>;
   adapters: Record<AgentId, AgentAdapter>;
   router: Router;
   log: Logger;
@@ -92,6 +105,7 @@ export interface OrchestratorDeps {
    */
   onRunStart?: () => void;
   /** Runs in progress wrote something: persist, at most every few seconds, so a crash loses little (P01S13). */
+  onJobQuestion?: () => void;
   onCheckpoint?: (conv: Conversation) => void;
   /** Autopilot: how many plan → tasks → check iterations one team run may take. */
   maxIterations: () => number;
@@ -113,6 +127,8 @@ export interface OrchestratorDeps {
 }
 
 interface DispatchOpts {
+  source?: ChatMessage;
+  relayed?: boolean;
   route: RouteInfo;
   task: string;
   kind: MessageKind;
@@ -379,26 +395,126 @@ export class Orchestrator {
   // A short text answer (including an @mention) may be echoed verbatim by a local model.
   private readonly localReplies = new WeakSet<ChatMessage>();
   private readonly cut = questionCuts(() => this.conversation.messages.at(-1)?.id);
-  readonly questions = new Questions(() => { this.deps.onChange(); this.checkpoint(); }, this.cut);
+  readonly questions = new Questions(() => { this.deps.onChange(); this.checkpoint(); if (this.job) this.deps.onJobQuestion?.(); }, this.cut);
+
+  private readonly sources = new WeakMap<ChatMessage, ChatMessage>();
+  private readonly transfer = new WeakMap<ChatMessage, ChatMessage>();
+  private job?: JobTurn & { stopped?: boolean; unsent?: true; noTools?: boolean };
+
+  private jobTools(agent: AgentId, phone = this.deps.fromPhone?.()) {
+    const shared = this.deps.jobs && this.deps.chats && !phone &&
+      new Set([...chatSpeakers(this.conversation), ...this.busyAgents(), agent]).size >= 2;
+    const names = handTools(!!shared, this.canAskMembers(agent), this.deps.adapters[agent]?.handsOver !== false);
+    const hand: StandingInput['hand'] = !shared ? undefined : names.includes('hand_over') ? 'handRule' : 'relayRule';
+    return { names, hand };
+  }
+
+  jobPool(prefs: Prefs) {
+    return this.able(this.deps.available(), prefs.autonomy);
+  }
+
+  jobMember(prefs: Prefs, named?: AgentId, prefer?: AgentId, pool = this.jobPool(prefs).filter(a => !this.exhausted(a))) {
+    if (prefer && pool.includes(prefer)) return prefer;
+    return assignee(this.conversation, prefs, pool, a => this.canAskMembers(a), named, candidates =>
+      this.leadFor({ ...this.routeContext(prefs, this.conversation.messages.length), available: candidates }));
+  }
+
+  jobCut(owner: ChatMessage, card: string) {
+    this.cut(owner, card);
+    this.deps.onChange();
+  }
+
+  stopJob(id: string) {
+    if (this.job?.job !== id) return;
+    this.job.stopped = true;
+    const ids = this.conversation.messages.filter(m => m.jobRun?.id === id).map(m => m.id);
+    this.stopRuns(ids);
+    for (const [ac, message] of this.controllers) if (message && ids.includes(message)) ac.abort();
+  }
+
+  joinJob(text: string, joined?: ChatMessage['joined']) {
+    return this.add({ role: 'user', joined, parts: [{ type: 'text', text }], status: 'done' });
+  }
+
+  async jobInput(id: string, text: string) {
+    const job = this.job;
+    if (!job || job.job !== id || job.stopped) return false;
+    const msg = this.conversation.messages.slice().reverse().find(m =>
+      m.jobRun?.id === id && m.agent === job.who && m.status === 'streaming');
+    const inbox = msg && this.inboxes.get(msg.id);
+    const send = inbox?.writeMember ?? inbox?.write;
+    if (!send) return false;
+    try {
+      if (inbox?.memberReady && !await inbox.memberReady || !msg || this.inboxes.get(msg.id) !== inbox) return false;
+      const result = await send(text);
+      return result === 'adopted' || result === 'late';
+    } catch { return false; }
+  }
+
+  get integratingJob(): boolean {
+    return this.job?.role === 'last' && !this.job.stopped && this.running;
+  }
+
+  async runJob(o: JobTurn) {
+    if (this.job || this.running || this.preview) throw new Error('Chat busy');
+    const { messages } = this.conversation;
+    const start = messages.length;
+    this.job = o;
+    try {
+      if (o.role === 'do' || o.role === 'talk' || o.role === 'on') await this.send(o.text, o.prefs, o.to ? [o.to] : undefined, undefined, o.mark);
+      else {
+        const user = o.userText && this.joinJob(o.userText);
+        const route = this.deps.router.forAgent(o.who, o.text, this.routeContext(o.prefs, start));
+        try {
+          const reply = await this.dispatch({ route, task: o.text, kind: 'answer', replyTo: user ? user.id : o.replyTo,
+            contextUntil: start - 1, seenAfter: user ? start : start - 1 });
+          // Keep the job active through the relay, including the read-only failure report.
+          if (o.role === 'last') await this.relay([reply], o.prefs);
+        } finally {
+          this.settle();
+        }
+      }
+      const runs = messages.slice(start).filter(m => m.jobRun?.id === o.job);
+      // A delivered result belongs to its author, not an earlier failed worker or a later optional handoff.
+      // Autopilot can start another team iteration, invalidating an earlier check.
+      const delivery = o.reportedBy?.();
+      const reported = delivery && runs.find(m => m.id === delivery);
+      const msg = reported && (o.to || reported === runs.at(-1)) ? reported :
+        runs.find(m => m.status !== 'done') ?? runs.filter(m => m.agent === o.who).at(-1);
+      const stopped = this.job.stopped || runs.some(m => this.cutShort(m)) || msg?.status === 'stopped';
+      const status = stopped ? 'stopped' : msg?.status === 'done' ? 'done' : 'error';
+      return { who: msg?.agent ?? o.who, status, message: msg?.id ?? '', unsent: runs.length === 1 ? this.job.unsent : undefined,
+        worked: runs.some(m => m.parts.some(p => p.type === 'tool' || p.type === 'text' && !!p.text.trim())),
+        canReport: this.canAskMembers(o.who) && !this.job.noTools,
+        why: msg?.outOfQuota ? 'quota' as const : /timeout|timed out/i.test(msg?.error ?? '') ? 'timeout' as const : 'exit' as const,
+        text: msg ? [msg.error, messageText(msg)].filter(Boolean).join('\n') : '', files: runs.flatMap(m => stretchOf(m, m.parts, true).files) };
+    } finally { this.job = undefined; }
+  }
 
   // Asking a teammate and being asked or woken by one go by the same declaration.
   private canAskMembers(agent: AgentId): boolean {
     return !!this.deps.adapters[agent]?.memberQuestions;
   }
 
-  /** The other members in this chat, built-in or added, marked when `agent` can ask them (P01S27 D2 A02). */
-  private team(agent: AgentId): Teammate[] {
+  /**
+   * The other members in this chat, built-in or added, marked when `agent` can ask them (P01S27 D2 A02), or has to have
+   * them hand work over.
+   */
+  private team(agent: AgentId, hand: StandingInput['hand']): Teammate[] {
     const ask = this.canAskMembers(agent);
-    return this.deps.available().filter((id) => id !== agent).map((id) => ({ id, name: agentName(id), askable: ask && this.canAskMembers(id) }));
+    return this.deps.available().filter((id) => id !== agent).map((id) => ({
+      id, name: agentName(id), askable: ask && this.canAskMembers(id),
+      hands: hand === 'relayRule' && this.jobTools(id).names.includes('hand_over'),
+    }));
   }
 
   /** What `agent`'s standing rules are made of: who it is, the others, its tools, and the folder if its CLI doesn't say. */
-  private standingInput(agent: AgentId): StandingInput {
+  private standingInput(agent: AgentId, hand = this.jobTools(agent).hand): StandingInput {
     const adapter = this.deps.adapters[agent];
     return {
-      self: agentName(agent), user: userName(), team: this.team(agent), cwd: adapter.tellsCwd ? undefined : this.deps.cwd(),
-      tools: adapter.standing?.tools, ruleInTurn: !adapter.standing,
-      across: !!this.deps.chats && this.canAskMembers(agent) && !this.deps.fromPhone?.(),
+      self: agentName(agent), user: userName(), team: this.team(agent, hand), cwd: adapter.tellsCwd ? undefined : this.deps.cwd(),
+      tools: adapter.standing?.tools, find: adapter.standing?.find, ruleInTurn: !adapter.standing,
+      hand, across: !!this.deps.chats && this.canAskMembers(agent) && !this.deps.fromPhone?.(),
     };
   }
 
@@ -526,6 +642,7 @@ export class Orchestrator {
   get snapshot(): boolean { return this.preview; }
 
   load(conv: Conversation, snapshot = false): void {
+    if (this.conversation.id !== conv.id) this.questions.secrets.clear();
     if (!this.preview) this.stop();
     this.preview = snapshot;
     if (snapshot) {
@@ -663,10 +780,14 @@ export class Orchestrator {
    * `to`: a message sent ahead (P01S04) goes to these agents, those of them still in the chat, and to no one else.
    * `sent`: the same for the members it went to when it was sent (P01S25C02), however it runs.
    */
-  async send(text: string, prefs: Prefs, to?: AgentId[], sent?: Addressees): Promise<void> {
+  async send(text: string, prefs: Prefs, to?: AgentId[], sent?: Addressees, mark?: JobMark, notice?: string): Promise<void> {
     const conv = this.conversation;
-    const user = this.add({ role: 'user', parts: [{ type: 'text', text }], status: 'done' });
-    if (conv.messages.filter((m) => m.role === 'user').length === 1) conv.title = truncate(text.replace(/\s+/g, ' ').trim(), 60);
+    // A proven transport non-delivery re-enters begin() with the same attempt.
+    const previous = mark && this.job?.retrySend
+      ? [...conv.messages].reverse().find(m => m.job?.id === mark.id && m.job.view?.run === mark.view?.run)
+      : undefined;
+    const user = previous ?? this.add({ role: 'user', ...(mark && { job: mark }), parts: [{ type: 'text', text }], status: 'done' });
+    if (conv.messages.filter((m) => m.role === 'user' && !m.job).length === 1 && !user.job) conv.title = truncate(text.replace(/\s+/g, ' ').trim(), 60);
     const userIdx = conv.messages.indexOf(user);
 
     const available = this.deps.available();
@@ -675,7 +796,7 @@ export class Orchestrator {
       return this.settle();
     }
 
-    const mentions = sent ?? parseMentions(text, this.deps.fromPhone?.());
+    const mentions = sent ?? parseMentions(mark ? '' : text, this.deps.fromPhone?.());
     const mentioned = (to ?? mentions.agents).filter((a) => available.includes(a));
     // Recipients chosen when the message was sent ahead may have left since: they are named like the mentions.
     const outsiders = this.mentionNotices(to ? AGENT_IDS.filter((a) => to.includes(a) || mentions.agents.includes(a)) : [...mentions.agents, ...(sent?.absent ?? [])], user.id);
@@ -708,8 +829,8 @@ export class Orchestrator {
     }
 
     const ctx = this.routeContext(prefs, userIdx);
-    const base = { contextUntil: userIdx - 1, seenAfter: userIdx, replyTo: user.id };
-
+    const base = { source: user, contextUntil: userIdx - 1, seenAfter: userIdx, replyTo: user.id };
+    if (notice) text = notice + '\n' + text;
     try {
       if (discussion) {
         // Members that wait to be named join only when named here, or when everyone is called.
@@ -727,7 +848,7 @@ export class Orchestrator {
             this.dispatch({
               ...base,
               route: this.deps.router.forAgent(agent, text, ctx, undefined, this.lastTier(agent, userIdx)),
-              task: ceoTask(text),
+              task: mark ? text : ceoTask(text),
               parallel: named,
               predict: true,
               kind: 'answer',
@@ -852,7 +973,7 @@ export class Orchestrator {
     // The chat the CEO typed in: the CLI's list takes a while, and the panel may show another chat by then.
     const conv = this.conversation;
     const user = this.add({ role: 'user', parts: [{ type: 'text', text }], status: 'done' });
-    if (conv.messages.filter((m) => m.role === 'user').length === 1) conv.title = truncate(text.replace(/\s+/g, ' ').trim(), 60);
+    if (conv.messages.filter((m) => m.role === 'user' && !m.job).length === 1 && !user.job) conv.title = truncate(text.replace(/\s+/g, ' ').trim(), 60);
     const userIdx = conv.messages.indexOf(user);
     const line = `/${name}${args ? ' ' + args : ''}`;
     const msg = this.add({ role: 'agent', agent, parts: [], status: 'streaming', replyTo: user.id, subtitle: line, command: line });
@@ -1065,6 +1186,7 @@ export class Orchestrator {
       if (!conv.followups?.includes(f)) return;
       delete f.steering;
       const asked = this.post(f, agent);
+      if (work && !work.side && !work.jobRun && !this.deps.fromPhone?.()) this.sources.set(work, asked);
       (asked.steered ??= []).push(agent);
       if (late) (asked.steeredLate ??= []).push(agent);
       if (work) (work.splits ??= []).push({ at: work.parts.length, message: asked.id });
@@ -1358,7 +1480,7 @@ export class Orchestrator {
       team.map((agent) =>
         this.dispatch({
           route: this.deps.router.finish(agent, { ...h, tier, reason: t().reasons.brainstorm }, { ...ctx, autonomy: this.discussionAutonomy() }, 'system', true),
-          kind: 'brainstorm',
+          kind: 'brainstorm', source: user,
           round,
           replyTo: user.id,
           contextUntil: userIdx - 1,
@@ -1452,7 +1574,7 @@ export class Orchestrator {
         { ...ctx, autonomy: 'readonly' },
         routed?.route.via ?? 'system',
       ),
-      kind: 'plan',
+      kind: 'plan', source: afterStop ? undefined : user,
       replyTo: user.id,
       goal: user.id,
       iteration: 1,
@@ -1554,6 +1676,7 @@ export class Orchestrator {
 
   /** Executes a plan, lets the lead check it, and with autopilot keeps going while the lead says «continue». */
   private async teamLoop(planMsg: ChatMessage, tasks: PlanTask[], goal: ChatMessage, lead: AgentId, prefs: Prefs, iteration: number): Promise<void> {
+    if (this.job?.stopped) return stopTasks(tasks);
     const ac = this.track(planMsg.id); // keeps the team "running" and lets Stop cancel tasks not started yet
     const max = Math.max(1, this.deps.maxIterations());
     try {
@@ -1674,7 +1797,7 @@ export class Orchestrator {
         message: msg,
       });
       t.status = taskStatus(msg);
-      if (msg.outOfQuota && !this.localReplies.has(msg) && !signal.aborted) this.reassign(t, prefs, msg);
+      if (!this.job?.once && msg.outOfQuota && !this.localReplies.has(msg) && !signal.aborted) this.reassign(t, prefs, msg);
       this.deps.onSettled(this.conversation); // persist progress: team runs can take hours
     };
 
@@ -1682,7 +1805,10 @@ export class Orchestrator {
       if (signal.aborted) return;
       // An agent out of quota, or that can't work with this access any more, won't get through its queue: colleagues take
       // its tasks.
-      for (const t of tasks) if (t.status === 'pending' && (this.exhausted(t.agent) || this.barred(t.agent, prefs.autonomy))) this.reassign(t, prefs);
+      for (const t of tasks) if (t.status === 'pending' && (this.exhausted(t.agent) || this.barred(t.agent, prefs.autonomy))) {
+        if (this.job?.once) t.status = 'error';
+        else this.reassign(t, prefs);
+      }
       for (const t of tasks) if (t.status === 'pending' && t.dependsOn.some((d) => failed(byId.get(d)!))) t.status = 'skipped';
       // One task per agent at a time: each agent has a single native session.
       const busy = new Set(tasks.filter((t) => t.status === 'running').map((t) => t.agent));
@@ -1716,18 +1842,18 @@ export class Orchestrator {
   private async relay(replies: ChatMessage[], prefs: Prefs, startRound = 0): Promise<void> {
     const max = this.deps.maxHandoffs();
     // Stopped while the follow-ups sent ahead to one of them were read (P01S04 D6): nobody takes the turn.
-    if (this.halting || max <= 0 || replies.some((m) => this.halted.has(m))) return;
+    if (this.job?.stopped || this.halting || max <= 0 || replies.some((m) => this.halted.has(m))) return;
     const ac = this.track(); // keeps the chat "running" between rounds and lets Stop end the relay
     try {
       for (let round = startRound; ; round++) {
         const asks = this.handoffs(this.andReadReplies(replies), prefs.autonomy);
-        if (!asks.size || ac.signal.aborted || this.halting) return;
+        if (this.job?.stopped || !asks.size || ac.signal.aborted || this.halting) return;
         const notices = t().notices;
         const waiting = [...asks].map(([agent, from]) => notices.calledBy(agentName(agent), senders(from))).join(', ');
         const anchor = replies[replies.length - 1].id;
         if (round >= max) return this.notice(notices.handoffLimit(max, waiting), anchor);
         // Keep the original replies and round budget. A queued handoff is never sent as a user prompt.
-        const enqueue = this.deps.enqueueHandoff;
+        const enqueue = this.job ? undefined : this.deps.enqueueHandoff;
         if (enqueue && !this.deps.fromPhone?.() && (this.deps.hasQueued() || this.holding || [...asks.keys()].some((id) => this.sideRuns.has(id)))) {
           for (const [agent, from] of asks) {
             const label = notices.calledBy(agentName(agent), senders(from));
@@ -1816,7 +1942,10 @@ export class Orchestrator {
     route.reason = t().reasons.askedBy(senders(from));
     const prompt = handoffTask(from);
     this.deps.log.info(`handoff: ${from.map((m) => m.agent).join(', ')} → ${agent} (${route.tier})`);
+    // Only a direct desktop turn without the tool may pass its source, and only one hop.
+    const source = from.length === 1 ? this.transfer.get(from[0]) : undefined;
     return this.dispatch({
+      source, relayed: !!source,
       route,
       kind: 'answer',
       replyTo: from[0].id,
@@ -1847,8 +1976,13 @@ export class Orchestrator {
   private async dispatch(o: DispatchOpts): Promise<ChatMessage> {
     const { route } = o;
     const conv = this.conversation;
-    const naming = this.naming(o);
-    const msg = o.message ?? this.add({ role: 'agent', parts: [], status: 'streaming' });
+    const job = o.side || o.answering ? undefined : this.job;
+    const naming = job ? undefined : this.naming(o);
+    const run = job && { id: job.job, role: job.role };
+    const id = job && !conv.messages.some(m => m.id === job.message) ? job.message : undefined;
+    const msg = o.message ?? this.add({ role: 'agent', parts: [], status: 'streaming', ...(run && { jobRun: run }) }, id);
+    if (o.message && run) msg.jobRun = run;
+    if (!job && o.source && !o.source.job && !o.side && !this.deps.fromPhone?.()) this.sources.set(msg, o.source);
     Object.assign(msg, {
       agent: route.agent,
       route,
@@ -1883,30 +2017,52 @@ export class Orchestrator {
     const asks = eligible ? adapter.userQuestions?.(route.autonomy) : undefined;
     // A teammate waits for this answer, so it can't turn into a question to the user.
     const local = asks === 'text' && !o.answering;
-    const member = eligible && this.canAskMembers(route.agent) && o.kind !== 'review' ? this.members.open(route.agent, msg, eligible, ac.signal) : undefined;
+    const { names: tools, hand } = this.jobTools(route.agent);
+    const readonly = shownAutonomy(this.deps.currentPrefs?.() ?? { mode: 'auto', autonomy: route.autonomy },
+      this.deps.discussionAutonomy?.()) === 'readonly';
+    if (job?.stopped) ac.abort();
+    const member = eligible && this.canAskMembers(route.agent) && o.kind !== 'review' ?
+      this.members.open(route.agent, msg, eligible, ac.signal, async (name, args) => {
+        const source = this.sources.get(msg);
+        if (tools.includes(name) && !ac.signal.aborted && this.conversation === conv && !this.deps.fromPhone?.()) {
+          if (name === 'hand_over' && job && (job.role === 'judge' || job.role === 'weigh') && job.who === route.agent && job.decide)
+            return job.decide(args);
+          if (name === 'report_back' && job && ['do','talk','on','his','answer','take','mine','nudge'].includes(job.role) && job.who === route.agent && job.report) {
+            // A team lead may also run a task. Only a check can speak for the team.
+            if (!job.to && o.kind !== 'report') return { error: 'Report only during the final team check.' };
+            return job.report(args, msg.id);
+          }
+          if (name === 'hand_over' && job && job.who === route.agent && ['do','on'].includes(job.role))
+            return { error: 'This work is already here. Do it in this chat and report the outcome with report_back.' };
+          if (name === 'hand_over' && !job && source && this.deps.jobs)
+            return this.deps.jobs(msg, source, args, readonly);
+        }
+        return { error: 'Unavailable for this turn' };
+      }, () => this.sources.get(msg)?.id) : undefined;
     try {
       const peers = member && this.deps.chats ? await this.deps.chats.list(conv.id).catch(() => undefined) : undefined;
       // A CLI that can't go on with a session starts one each time and is shown the chat from the start (P01S32C02 D10).
       let session = o.ephemeral || adapter.forgets?.() ? undefined : o.side ? o.resume : conv.sessions[route.agent];
       for (let attempt = 0; attempt < 2; attempt++) {
         if (ac.signal.aborted) { msg.status = 'stopped'; break; }
-        const chats = chatNotice(peers, session?.chats);
+        const chats = chatNotice(peers, session?.chats, !!hand);
         const seen = session?.seen ?? -1;
         const ahead = new Set(session?.seenSteers);
-        const context = o.ephemeral || o.native ? '' : this.contextFor(route.agent, seen, o, ahead);
-        const through = Math.max(seen, o.seenAfter);
+        const context = o.ephemeral || o.native || job?.role === 'read' ? '' : this.contextFor(route.agent, seen, o, ahead);
+        // A reader sees only a slice of the user's instructions, not the intervening conversation.
+        const through = job?.role === 'read' ? seen : Math.max(seen, o.seenAfter);
         const seenSteers = [...ahead].filter((i) => i > through);
         const cursor = { seen: through, ...(seenSteers.length ? { seenSteers } : {}) };
         // The brief only reaches new sessions: one that began under other names hears the new ones once.
-        const standing = this.standingInput(route.agent);
+        const standing = this.standingInput(route.agent, hand);
         const tag = prompts().userTag;
         const names = rosterKey(undefined, tag);
         // Who to reach by which name: only those in this chat, as the standing rules have it.
         const renamed = session && (session.names ?? rosterKey({})) !== names
           ? prompts().namesChanged(rosterLine(tag, [route.agent, ...standing.team.map((m) => m.id)])) : '';
-        // A phone turn omits the desktop-only rule but preserves the version already delivered.
-        const rules = this.deps.fromPhone?.() && this.deps.chats && this.canAskMembers(route.agent) &&
-            session?.rules === rulesVersion({ ...standing, across: true }) ? session.rules : rulesVersion(standing);
+        // A phone turn omits the desktop-only rules but preserves the version already delivered.
+        const rules = this.deps.fromPhone?.() && this.deps.chats && session?.rules === rulesVersion({ ...standing,
+          across: this.canAskMembers(route.agent), hand: this.jobTools(route.agent, false).hand }) ? session.rules : rulesVersion(standing);
         const teammates = teamKey(standing.team);
         // A session keeps the standing rules it began with (P01S22 §2): it hears once what changed since. All of them
         // when their version changed, else who the others are now (P01S27 D3). OpenCode reads them anew on every run.
@@ -1918,7 +2074,8 @@ export class Orchestrator {
         const predict = !o.predict ? '' : standing.ruleInTurn ? `${PREDICT_TRIGGER}\n${prompts().predictRule}` : PREDICT_TRIGGER;
         // Worded now, so a run that waits for its CLI says them in the language of the moment it was sent.
         const timers = session ? this.restoredTimers(route.agent, session.id) : [];
-        const notes = [timers.length && prompts().timersBack(timers.map((x) => x.id)), o.side && prompts().sideNote, togetherNote(o.parallel), o.followup && prompts().followupNote]
+        const notes = [timers.length && prompts().timersBack(timers.map((x) => x.id)), o.side && prompts().sideNote, togetherNote(o.parallel), o.followup && prompts().followupNote,
+          job?.role === 'do' && !job.to && prompts().jobTeam]
           .filter((n): n is string => !!n);
         const turn: TurnParts = { renamed, news, chats: chats.text, context, notes, naming: naming && prompts().workName(naming, conv.work?.name ?? ''), predict, task: o.task };
         const req: RunRequest = {
@@ -1937,7 +2094,7 @@ export class Orchestrator {
           ephemeral: o.ephemeral,
           inbox,
           askUser: asks === 'interactive' || local ? this.questions.forRun(msg, ac.signal) : undefined,
-          memberTool: member?.tool,
+          memberTool: member?.tool, memberTools: tools, once: !!job,
           answering: o.answering,
           native: o.native,
           ...(timers.length && { restoredTimers: timers }),
@@ -1970,12 +2127,22 @@ export class Orchestrator {
         const outcome = local
           ? await runLocalQuestion(adapter, req, emit, ac.signal, current)
           : await adapter.run(req, emit, ac.signal);
+        if (job && outcome.unsent && !outcome.ok && !reached && !msg.parts.length) job.unsent = true;
+        const missing = (job || hand && this.sources.has(msg)) && inbox?.memberReady && !await inbox.memberReady;
+        if (job && job.who === route.agent && missing) job.noTools = true;
+        const direct = this.sources.get(msg);
+        if (!job && !o.relayed && direct && hand && (!tools.includes('hand_over') || missing))
+          this.transfer.set(msg, direct);
         if (local && msg.questions?.length) this.localReplies.add(msg);
 
         // A stale native session (deleted, other machine): start fresh once.
         // A CLI command belongs to this session: it doesn't move to a new one (P01S16C01).
-        const lost = outcome.sessionLost ?? /session|conversation|thread|not found|no such/i.test(outcome.error ?? '');
-        if (!outcome.ok && !outcome.stopped && session && !o.native && !ac.signal.aborted && !msg.parts.length && !msg.questions?.length && !msg.incoming?.length && !o.answering && lost) {
+        const lost = outcome.sessionLost ?? (job
+          ? /(?:session|conversation|thread).*(?:not found|missing|invalid|expired)|(?:no such|no|unknown) (?:session|conversation|thread)\b/i
+          : /session|conversation|thread|not found|no such/i).test(outcome.error ?? '');
+        const stale = !outcome.ok && !outcome.stopped && !o.native && !ac.signal.aborted && !o.answering &&
+          !msg.parts.length && !msg.questions?.length && !msg.incoming?.length && lost;
+        if (session && stale && !job) {
           this.deps.log.info(`${route.agent}: session ${session.id} unusable (${outcome.error}); starting a new one`);
           if (!o.side) delete conv.sessions[route.agent];
           session = undefined;
@@ -1983,7 +2150,10 @@ export class Orchestrator {
         }
         ran = outcome.sessionId ?? session?.id;
 
-        if (outcome.sessionId && (reached || outcome.ok) && !o.ephemeral && !o.side && (!local || (current() && (!owner || outcome.sessionId === owner)))) {
+        // Drop a dead job session for the next request, without replaying this job or storing a stale echoed ID.
+        if (session && stale && job && conv.sessions[route.agent]?.id === session.id) {
+          delete conv.sessions[route.agent];
+        } else if (outcome.sessionId && (reached || outcome.ok) && !o.ephemeral && !o.side && (!local || (current() && (!owner || outcome.sessionId === owner)))) {
           const context = sessionContext(session, outcome);
           conv.sessions[route.agent] = { id: outcome.sessionId, ...cursor, ...told, ...(chats.key && { chats: chats.key }), ...(context && { context }) };
         }
@@ -2004,7 +2174,7 @@ export class Orchestrator {
           if (hit) {
             msg.outOfQuota = true;
             this.deps.log.info(`${route.agent}: out of quota until ${new Date(hit.until * 1000).toISOString()}${hit.known ? '' : ' (guessed)'}`);
-            this.deps.onExhausted(route.agent, { until: hit.until, message: truncate(outcome.error ?? '', 300) });
+            this.deps.onExhausted(route.agent, { until: hit.until, ...(!hit.known && { unknown: true as const }), message: truncate(outcome.error ?? '', 300) });
           }
         }
         break;
@@ -2046,7 +2216,7 @@ export class Orchestrator {
       else if (reply && (reply.status === 'stopped' || this.halted.has(reply))) this.halted.add(msg);
       if (reply) this.readReplies.set(msg, reply);
     }
-    if (msg.outOfQuota && o.failover && !this.localReplies.has(msg)) return (await this.takeOver(o, msg)) ?? msg;
+    if (!job && msg.outOfQuota && o.failover && !this.localReplies.has(msg)) return (await this.takeOver(o, msg)) ?? msg;
     // Nobody takes a hand-picked role over (P01S08): the CEO is told which role to pick again.
     if (msg.outOfQuota && o.picked) {
       const n = t().notices;
@@ -2083,7 +2253,7 @@ export class Orchestrator {
     const base = {
       route: { ...o.route, reason: t().reasons.followup },
       kind: 'answer' as const,
-      replyTo: anchor.id,
+      replyTo: anchor.id, source: anchor,
       excludeIds: users.map((u) => u.id),
       readAhead: true,
       followup: true,
@@ -2219,7 +2389,7 @@ export class Orchestrator {
     const steered = msgs.slice(msgs.indexOf(failed) + 1).filter((m) => m.role === 'user' && m.steered?.includes(from));
     const brief = WORK_KINDS.has(o.kind) ? `${prompts().takeover(agentName(from))}\n\n${o.task}` : o.task;
     const task = steered.length ? `${brief}\n\n${ceoTask(steered.map(messageText).join('\n\n'))}` : brief;
-    return this.dispatch({ ...o, route, task, message: undefined, failover: { ...o.failover!, exclude } });
+    return this.dispatch({ ...o, source: undefined, route, task, message: undefined, failover: { ...o.failover!, exclude } });
   }
 
   /** Hands a plan task of an agent out of quota, or who can't work with this access, to a colleague; the scheduler runs it when they are free. */
@@ -2311,6 +2481,8 @@ export class Orchestrator {
         }
         break;
       case 'wake':
+        this.sources.delete(msg);
+        this.transfer.delete(msg);
         msg.parts.push({ type: 'wake', at: ev.at });
         break;
       case 'subagent':
@@ -2320,6 +2492,8 @@ export class Orchestrator {
       case 'turn':
         if (ev.ended) msg.turnEnded = true;
         else {
+          this.sources.delete(msg);
+          this.transfer.delete(msg);
           delete msg.turnEnded;
           // A turn a background task woke isn't the one the CEO stopped.
           delete msg.turnStopped;
@@ -2422,7 +2596,7 @@ export class Orchestrator {
     const recent = this.conversation.messages
       .slice(Math.max(0, beforeIdx - 4), beforeIdx)
       .filter((m) => m.status === 'done' && m.role !== 'system')
-      .map((m) => prompts().said(m.role === 'user' ? prompts().userTag : agentName(m.agent!), truncate(messageText(m).replace(/\s+/g, ' '), 300)))
+      .map((m) => prompts().said(m.job ? prompts().jobSource('#' + m.job.number + ' ' + m.job.name) : m.role === 'user' ? prompts().userTag : agentName(m.agent!), truncate(messageText(m).replace(/\s+/g, ' '), 300)))
       .join('\n');
     const available = this.able(this.deps.available(), autonomy);
     return {
@@ -2451,8 +2625,8 @@ export class Orchestrator {
 
   // ---------- Helpers ----------
 
-  private add(m: Omit<ChatMessage, 'id' | 'createdAt'>): ChatMessage {
-    const msg: ChatMessage = { id: randomUUID(), createdAt: Date.now(), ...m };
+  private add(m: Omit<ChatMessage, 'id' | 'createdAt'>, id = String(randomUUID())): ChatMessage {
+    const msg: ChatMessage = { id, createdAt: Date.now(), ...m };
     this.conversation.messages.push(msg);
     this.conversation.updatedAt = Date.now();
     this.deps.onChange();
@@ -2842,7 +3016,7 @@ function formatForContext(m: ChatMessage, live: boolean, stretches = [stretchOf(
   const label = agentName(m.agent!);
   const who =
     m.role === 'user'
-      ? prompts().userTag
+      ? m.job ? prompts().jobSource('#' + m.job.number + ' ' + m.job.name) : prompts().userTag
       : m.kind === 'synthesis'
         ? c.synthesis(label)
         : m.kind === 'plan'

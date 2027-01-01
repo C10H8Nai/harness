@@ -58,6 +58,7 @@ interface Pending {
 export class Questions {
   private readonly pending = new Map<string, Pending>();
 
+  readonly secrets = new Set<string>();
   constructor(private readonly changed: () => void, private readonly cut = questionCuts(() => undefined)) {}
 
   forRun(owner: ChatMessage, signal: AbortSignal): AskUser {
@@ -93,6 +94,10 @@ export class Questions {
         // The CLI can resume streaming before it acknowledges receipt.
         this.cut(owner);
         if ('answers' in reply) {
+          for (const q of questions) if (q.secret) {
+            const a = reply.answers[q.id];
+            for (const value of [...a.options, a.text]) if (value) this.secrets.add(value);
+          }
           display = Object.fromEntries(questions.filter((q) => !q.secret).map((q) => {
             const { options, text } = reply.answers[q.id];
             return [q.id, { options, text }];

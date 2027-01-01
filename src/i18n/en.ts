@@ -1,11 +1,23 @@
 import { addressed } from '../core/appearance';
-import type { AgentId, Autonomy, Domain, MessageKind, Mode, Profile, Role, TaskStatus, TeamStatus, Tier } from '../core/types';
+import type { AgentId, Autonomy, Domain, JobSight, JobView, MessageKind, Mode, Profile, Role, TaskStatus, TeamStatus, Tier } from '../core/types';
 
 /** The user in Harness's own words: "the CEO" until they pick a title; their title or name as it is. */
 function ceo(): string {
   const a = addressed();
   return a.kind === 'default' ? 'the CEO' : a.kind === 'named' ? a.text : 'the user';
 }
+
+/**
+ * What the card of a handed-over job is written from: the host's facts, with the names, the time and the counts ready to
+ * use. '' where nobody is to be named, and `run` only where the line says which attempt it is.
+ */
+export interface JobWords extends Omit<JobView, 'who' | 'here' | 'before'> {
+  n: number; who: string; here: string; before: string; time: string; tries: number;
+  repeated: boolean; begun: boolean; result: boolean;
+  /** The last attempt ended for want of quota: the line then says so rather than that it failed. */
+  spent: boolean;
+}
+const enTry = (j: JobWords) => (j.run ? ` (attempt ${j.run} of ${j.limit})` : '');
 
 /** What Stop would end besides the turn: background tasks, timers waiting to go off (P01S31), or both. */
 function workLeft(n: number, timers: number): string {
@@ -327,6 +339,8 @@ export const en = {
     note: 'Optional note (sent with your selection)', otherPlaceholder: 'Enter another answer…',
     invalid: 'Check your answer to this question.', submit: 'Submit', cancel: 'Cancel question',
     queued: 'Message queued. Answer on the question card.',
+    /** A confidential question asked in another window, by a chat open there. */
+    elsewhere: (peer?: number) => (peer ? `Answer it in the window with #${peer}` : 'Answer it in the other window'),
     /** A question to another chat (P01S34 D6): who reads its record, why, what that covers, or why nobody could be asked. */
     chat: {
       asks: (who: string) => `${who} asks`,
@@ -353,6 +367,100 @@ export const en = {
         timeout: () => 'Reading the record took more than 10 minutes and was stopped',
       },
     },
+  },
+
+  /** A job handed to another chat (P01S34C05): its card here, and where it arrived. Each line goes by the code the host sends. */
+  job: {
+    /** What stands before the other chat's link, and after it. */
+    title: {
+      work: (who: string) => [`${who} handed this to `, ''],
+      draft: (who: string) => [`${who} wants to hand this to `, ''],
+      settle: (who: string) => [`${who} is settling the order with `, ''],
+    },
+    arrived: { job: ['Job from ', ''], proposal: ['Proposal from ', ''], final: ['Decision from ', ''], answer: ['Answer from ', ''] },
+    because: (why: string) => `Why: ${why}`,
+    final: (text: string) => `Decided: ${text}`,
+    reply: (n: number, text: string) => `#${n}: ${text}`,
+    asked: (n: number, text: string) => `#${n} asks: ${text}`,
+    answer: (text: string) => `Answer: ${text}`,
+    /** `i` is 0 for one that never got to work: it is listed, not counted. */
+    attempt: (i: number, who: string, n: number, here: boolean, why: string) => {
+      const by = `${who} ${here ? 'here' : `in #${n}`}`;
+      return (i ? `Attempt ${i} (${by})` : by) + `: ${why}`;
+    },
+    why: {
+      exit: 'run interrupted', timeout: 'timed out', quota: 'out of quota', blocked: 'blocked', silent: 'ended without delivering',
+      unsaved: 'record not saved', gone: 'window closed', mute: 'no response', his: 'you took over', other: 'not finished',
+    },
+    actions: { send: 'Send', decline: 'Don’t send', withdraw: 'Take back', stop: 'Stop this job', unwatch: 'Stop waiting', open: (n: number) => `Open #${n}` },
+    queued: (n: number) => `Job from #${n}`,
+    remove: 'Remove',
+    /** An earlier message of the same job, once the job was handed over again. */
+    retried: 'Failed. Already trying again',
+    /** Below his words that were taken into the job: by this chat, or by whom in the other one. */
+    joined: (n: number, who: string) => (who ? `${who} in #${n} is on it` : 'Already on it'),
+    from: {
+      draft: () => '',
+      sent: () => '',
+      queued: (j) => `#${j.n} has it. ${j.who || 'It'} will start after the current turn`,
+      behind: (j) => `#${j.n} has it. The messages you queued there come first`,
+      team: (j) => `#${j.n} has it. It starts when the team is done`,
+      yourturn: (j) => `#${j.n} is waiting for your answer to something else. This comes after it`,
+      started: (j) => (j.team ? `The team in #${j.n} started. Lead: ${j.who}` : `${j.who} in #${j.n} started`),
+      quiet: (j) => `#${j.n} isn’t open. ` + (j.team ? `Its team works in the background. Lead: ${j.who}` : `${j.who} works in the background`) + enTry(j),
+      opened: (j) => `${j.who} in #${j.n} is working${enTry(j)}. You opened that page`,
+      again: (j) => `${j.who} in #${j.n} is trying again${enTry(j)}`,
+      resumed: (j) => `${j.who} in #${j.n} is going on${enTry(j)}`,
+      switched: (j) => `${j.before} in #${j.n} is out of quota. ${j.who} goes on${enTry(j)}`,
+      asks: (j) => `${j.who} in #${j.n} has a question. ${j.here} here is answering`,
+      asking: (j) => `${j.who} in #${j.n} is doing the other parts first`,
+      needsyou: (j) => `${j.who} in #${j.n} has a question only you can answer` + (j.peer ? `, in the window with #${j.peer}` : j.remote ? ', in another window' : ''),
+      done: (j) => (j.team ? `The team in #${j.n}` : `${j.who} in #${j.n}`) + ' is done' + (j.run ? ` (attempt ${j.run} worked)` : ''),
+      unsaved: (j) => `${j.who} in #${j.n} says it’s done, but the record wasn’t saved. ${j.here} here is checking`,
+      silent: (j) => `${j.who} in #${j.n} ended the turn without delivering. ${j.here} here is checking`,
+      blocked: (j) => `${j.who} in #${j.n} didn’t finish. ${j.here} here is on it`,
+      failed: (j) => (j.spent ? `${j.who ? `${j.who} in ` : ''}#${j.n} is out of quota` : `${j.who} in #${j.n} failed${j.repeated ? ' again' : ''}`) + `. ${j.here} here is on it`,
+      taking: (j) => `${j.here} here took over` + (j.run ? ` (attempt ${j.run} of ${j.limit}${j.run === j.limit ? ', the last one' : ''})` : ''),
+      tookdone: (j) => `${j.here} here is done` + (j.run ? ` (attempt ${j.run} worked)` : ''),
+      gaveup: (j) => (j.begun ? `Tried ${j.tries === 1 ? 'once' : `${j.tries} times`}, not done` : 'Not done'),
+      quota: (j) => (j.both ? 'Both sides are' : `${j.who ? `${j.who} in ` : ''}#${j.n} is`) + ` out of quota. ${j.begun ? 'Goes on' : 'Starts'} ${j.time ? `at ${j.time}` : 'when it’s back'}`,
+      yours: (j) => `You’re on it in #${j.n}. This chat waits for the result`,
+      proposed: (j) => `Proposal ${j.tries}, waiting for ${j.who ? `${j.who} in ` : ''}#${j.n}`,
+      agreed: (j) => `${j.who} in #${j.n} agreed. This chat is finalizing the plan`,
+      counter: (j) => `${j.who} in #${j.n} suggests another order`,
+      settled: (j) => (j.settled === 'theirs' ? `Going with the order from #${j.n}` : j.settled === 'ours' ? 'No agreement, so this chat decided' : `${j.who} in #${j.n} agreed`) + '. Editing files',
+      bothdone: () => 'Both sides are done',
+      halfdone: (j) => `${j.who} in #${j.n} did its part. ${j.here} here didn’t finish`,
+      stopping: (j) => (j.side ? `Stopping ${j.here} here…` : `Stopping #${j.n}…`),
+      nostop: (j) => `The window with #${j.n} isn’t responding. Not stopped yet`,
+      stopped: () => 'Stopped. It won’t be tried again. Files already changed stay as they are',
+      stoppedthere: (j) => `You stopped #${j.n}. It won’t be tried again`,
+      withdrawn: (j) => `Taken back. #${j.n} didn’t start`,
+      unwatched: (j) => `No longer waiting for #${j.n}`,
+      declined: () => 'Not sent',
+      old: (j) => `The window with #${j.n} hasn’t been updated yet. ${j.here ? 'Doing it here instead' : 'Not started'}`,
+      mute: (j) => `#${j.n} didn’t respond. ${j.here ? 'Doing it here instead' : 'Not started'}`,
+      busyyou: (j) => `#${j.n} is waiting for your answer to something else. Doing it here instead`,
+      notsaved: (j) => `This page wasn’t saved. Nothing was sent to #${j.n}`,
+      absent: (j) => `#${j.n} can’t be reached right now`,
+      paused: (j) => `Reopened. ${j.stage === 'here' ? 'This chat was halfway' : j.stage === 'done' ? `#${j.n} was done, this chat hadn’t taken over` : `#${j.n} ${j.stage === 'half' ? 'was halfway' : 'hadn’t started'}`}. Say “continue” to go on`,
+    } satisfies Record<JobSight, (j: JobWords) => string>,
+    to: {
+      started: (j) => (j.unwatched ? 'No report needed' : j.result ? 'Not redoing it, only delivering the result' : (j.run ? `Attempt ${j.run} of ${j.limit}. ` : '') + `Delivers to #${j.n} when done`),
+      proposed: () => 'A proposal, not decided yet',
+      asks: (j) => `Waiting for an answer from #${j.n}`,
+      resumed: () => 'Going on',
+      done: (j) => `Delivered to #${j.n}`,
+      failed: (j) => `${j.spent ? 'Out of quota' : j.repeated ? 'Failed again' : 'Failed'}. #${j.n} is on it`,
+      taking: (j) => `${j.here} in #${j.n} does it now`,
+      tookdone: (j) => `${j.here} in #${j.n} is done`,
+      gaveup: (j) => (j.begun ? `Tried ${j.tries === 1 ? 'once' : `${j.tries} times`}, not done` : 'Not done'),
+      yours: (j) => `Doing what you said. Delivers to #${j.n} when done`,
+      quota: (j) => `Out of quota. ${j.begun ? 'Goes on' : 'Starts'} ${j.time ? `at ${j.time}` : 'when it’s back'}`,
+      stopping: (j) => `#${j.n} wants this stopped`,
+      stopped: () => 'Stopped',
+      stoppedthere: () => 'You stopped it. It won’t be tried again',
+    } satisfies Partial<Record<JobSight, (j: JobWords) => string>>,
   },
 
   message: {

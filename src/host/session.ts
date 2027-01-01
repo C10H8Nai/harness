@@ -1,3 +1,4 @@
+import type { JobDesk } from './jobDesk';
 import { randomUUID } from 'node:crypto';
 import type * as vscode from 'vscode';
 import { chatMembers } from '../core/members';
@@ -5,14 +6,14 @@ import { withValidPrefs } from '../core/restore';
 import { pickedFor, withoutRoles, type PrefsChange } from '../core/roles';
 import { parseMentions, type Addressees } from '../core/mentions';
 import { newConversation, Orchestrator, type OrchestratorDeps } from '../core/orchestrator';
-import { keptChat, type AgentId, type ComposerDraft, type Conversation, type PreferencePick, type Prefs, type QueuedView } from '../core/types';
+import { keptChat, type AgentId, type Job, type ComposerDraft, type Conversation, type PreferencePick, type Prefs, type QueuedView } from '../core/types';
 import type { ToHost, ToWebview } from '../protocol';
 import type { ConversationStore } from './store';
 
 type RunRequest = Extract<ToHost, { type: 'send' | 'stop' | 'review' | 'fix' | 'rerun' | 'debate' | 'continueTeam' | 'unqueue' | 'sendQueued' | 'retract' }>;
-export type SharedDeps = Omit<OrchestratorDeps, 'onChange' | 'onRunStart' | 'onSettled' | 'onCheckpoint' | 'hasQueued'>;
+export type SharedDeps = Omit<OrchestratorDeps, 'onChange' | 'onRunStart' | 'onSettled' | 'onCheckpoint' | 'hasQueued'> & { desk?: JobDesk };
 /** `addressees`: whom it goes to, settled when it was sent (P01S25C02), however long it waits. */
-type SendRequest = Extract<RunRequest, { type: 'send' }> & { addressees?: Addressees };
+type SendRequest = Extract<RunRequest, { type: 'send' }> & { addressees?: Addressees; during?: Job };
 /** A queued message, with an ID of its own for the view to act on. Those sent ahead never wait here (P01S04 D6). */
 type Queued = SendRequest & { id: string; recipients?: QueuedView['recipients']; handoff?: (current: Prefs) => Promise<void> };
 
@@ -35,7 +36,7 @@ export class ChatSession {
   constructor(
     public kind: 'sidebar' | 'panel' | 'background',
     public prefs: Prefs,
-    deps: SharedDeps,
+    readonly deps: SharedDeps,
     private readonly store: ConversationStore,
     private readonly changed: () => void,
     private readonly historyChanged: () => void,
@@ -43,24 +44,26 @@ export class ChatSession {
   ) {
     this.orch = new Orchestrator({
       ...deps,
+      jobs: store.shared && deps.desk ? (...args) => deps.desk!.send(this, ...args) : undefined,
       chats: store.shared ? {
         list: id => store.otherChats(id),
         read: (id, number) => store.readChat(id, number),
         number: id => store.numbers?.get(id),
       } : undefined,
       // Read at each dispatch: a pick changed mid-run applies to the work that starts after it.
-      available: () => chatMembers(deps.available(), this.prefs),
+      available: () => chatMembers(deps.available(), this.jobPrefs ?? this.prefs),
       excluded: () => {
         const all = deps.available();
-        const members = chatMembers(all, this.prefs);
+        const members = chatMembers(all, this.jobPrefs ?? this.prefs);
         return all.filter((id) => !members.includes(id));
       },
       onChange: changed,
       onRunStart: () => this.persist(),
       onSettled: (conv) => this.settled(conv),
       // Mid-run saves (P01S13): a chat left for another tab's history is saved without becoming the last one opened.
+      onJobQuestion: () => deps.desk?.notify(),
       onCheckpoint: (conv) => void store.save(conv, this.kind === 'sidebar' && conv === this.orch.conversation),
-      currentPrefs: () => this.prefs,
+      currentPrefs: () => this.jobPrefs ?? this.prefs,
       hasQueued: () => this.queue.some((item) => !item.handoff),
       enqueueHandoff: (text, recipient, handoff) => {
         this.queue.push({ type: 'send', id: randomUUID(), text, prefs: this.prefs, recipients: [recipient], handoff });
@@ -76,14 +79,26 @@ export class ChatSession {
   }
 
   /** The user changed a setting of this chat: new tabs start from that choice. */
-  setPrefs(value: Prefs, picked?: PreferencePick): void {
+  setPrefs(value: Prefs, picked?: PreferencePick, localOnly = false): Promise<void> {
     // The roster may have shrunk since: a member who is gone is no change made here.
-    this.usePrefs(value, { before: withValidPrefs(this.prefs), picked });
+    this.usePrefs(value, localOnly ? undefined : { before: withValidPrefs(this.prefs), picked });
+    const chat = this.orch.conversation;
+    if (!this.deps.desk || !keptChat(chat) || !this.store.shared?.entry(chat.id)) return Promise.resolve();
+    const prefs = this.prefs;
+    // A settings-only edit must survive closing the tab without another send. Acquire the writer and
+    // apply only the prefs to its latest copy, leaving the sidebar target and phone history alone.
+    return this.store.command(chat.id, async () => {
+      await this.store.use(chat, async latest => {
+        latest.prefs = prefs;
+        await this.store.save(latest, false, 'live');
+      });
+    });
   }
 
   /** A message arrives with its chat's settings. Sending it is no new choice for other tabs. */
   usePrefs(value: Prefs, change?: PrefsChange): void {
     this.prefs = withValidPrefs(value);
+    if (this.deps.desk) this.orch.conversation.prefs = this.prefs;
     this.savePrefs(this.prefs, change);
     this.changed();
   }
@@ -96,14 +111,25 @@ export class ChatSession {
         if (!m.text.trim()) return;
         // Roles are picked on the desktop (P01S08): a message from the phone is routed as before, the chat keeps its roles.
         const sent: SendRequest = m.phone ? { ...m, prefs: withoutRoles(m.prefs) } : { ...m, addressees: this.orch.addressees(m.text, m.to) };
-        if (this.orch.running && sent.priority) return this.sendAhead(sent);
-        if (this.orch.running) {
+        const desk = phone || m.phone ? undefined : this.deps.desk;
+        const paused = desk?.paused(this, sent.text);
+        if (desk && paused) return desk.resume(this, paused, sent.text);
+        const job = desk?.current(this);
+        if (desk && job) {
+          if (this.job === job.id && desk.join(this, job, sent.text)) return;
+          if (!this.job && !this.orch.running && await desk.intervene(this, job, sent.text, sent.addressees?.agents[0])) return;
+          if (job.to.chat === this.orch.conversation.id) sent.during = job;
+        }
+        if (sent.priority && this.orch.running && (!this.job || this.orch.integratingJob)) return this.sendAhead(sent);
+        if (this.job || this.orch.running) {
           const first = this.queue.findIndex((item) => item.handoff);
           // Resolve display labels once, not on every streaming update.
           const { agents, all } = sent.addressees ?? parseMentions(sent.text, phone);
           const owner = sent.prefs.mode === 'auto' ? pickedFor(sent.prefs, 'owner') : undefined;
           const recipients = all ? 'all' : agents.length ? agents : owner ? [owner] : undefined;
-          this.queue.splice(first < 0 ? this.queue.length : first, 0, { ...sent, id: randomUUID(), recipients, ...(phone && { phone }) });
+          const id = randomUUID();
+          this.queue.splice(first < 0 ? this.queue.length : first, 0, { ...sent, id, recipients, ...(phone && { phone }) });
+          if (job && job.id === this.job) desk?.offer(this, job, id, sent.text);
           return this.changed();
         }
         this.begin(phone);
@@ -136,6 +162,7 @@ export class ChatSession {
         return this.changed();
       }
       case 'sendQueued': {
+        if (this.job && !this.orch.integratingJob) return this.changed();
         // Only the user can send their own text ahead.
         const item = this.queue.find((q) => q.id === m.id);
         if (!item || item.handoff) return;
@@ -164,8 +191,26 @@ export class ChatSession {
     return m.phone ? withoutRoles(this.prefs) : this.prefs;
   }
 
+  job?: string;
+  private jobPrefs?: Prefs;
+
+  async withJob(id: string, background: Prefs | undefined, work: () => Promise<void>): Promise<void> {
+    if (this.job || this.queue.length || this.orch.running || this.orch.holding || this.closing) return;
+    this.job = id;
+    this.begin(false);
+    this.jobPrefs = background;
+    if (!background) this.orch.conversation.prefs = this.prefs;
+    try { await work(); }
+    finally {
+      this.jobPrefs = undefined;
+      this.job = undefined;
+      this.next();
+      this.changed();
+    }
+  }
+
   private start(m: SendRequest): Promise<void> {
-    return this.orch.send(m.text, m.prefs, undefined, m.addressees);
+    return this.orch.send(m.text, m.prefs, undefined, m.addressees, undefined, m.during && this.deps.desk?.notice(m.during));
   }
 
   private begin(phone: boolean): void {
@@ -179,7 +224,8 @@ export class ChatSession {
   close(): void {
     const phone = this.queue.filter((q) => q.phone);
     this.queue.splice(0, this.queue.length, ...phone);
-    if (this.orch.running && !this.fromPhone) this.orch.halt();
+    // The desk checks whether an observer still has a tab before stopping a job.
+    if (this.orch.running && !this.fromPhone && !this.job) this.orch.halt();
     this.changed();
   }
 
@@ -195,6 +241,7 @@ export class ChatSession {
   load(conv = newConversation()): Promise<void> {
     void this.flush();
     this.queue.length = 0;
+    if (this.deps.desk) conv.prefs = this.prefs;
     this.orch.load(conv, !!this.store.blocked(conv));
     void this.store.opened(conv);
     return this.kind === 'sidebar' ? this.store.setLast(keptChat(conv) ? conv.id : undefined) : Promise.resolve();
@@ -251,7 +298,7 @@ export class ChatSession {
   /** Starts the next queued message once the chat is free; a message sent ahead still waiting for the router goes first. */
   private next(): void {
     const next = this.queue[0];
-    if (this.orch.running || this.orch.holding || !next) return;
+    if (this.job || this.orch.running || this.orch.holding || !next) return;
     this.queue.shift();
     this.begin(!!next.phone);
     if (next.handoff) void next.handoff(this.prefs);

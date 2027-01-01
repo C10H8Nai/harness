@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { agentName } from '../../core/appearance';
-import { type AgentId, type QuestionCard, type QuestionReply, type Selection } from '../../core/types';
+import { type AgentId, type QuestionCard, type QuestionReply, type Selection, type ViewState } from '../../core/types';
 import { t } from '../../i18n';
+import { awayQuestion } from '../jobText';
+import { usePressed } from '../pressed';
 import { cx, recordTime } from '../util';
 import { post } from '../vscode';
 import { ChatNumber } from './ChatNumber';
@@ -71,8 +73,8 @@ export function IncomingQuestion({ card, from }: { card: QuestionCard; from: Age
   </section>;
 }
 
-/** `from`: whose message the card is in, the member that asks. */
-export function QuestionForm({ card, blocked, from }: { card: QuestionCard; blocked?: boolean; from?: AgentId }) {
+/** `from`: whose message the card is in, the member that asks. `away`: it asks in another window, which the answer goes to. */
+export function QuestionForm({ card, blocked: closed, away, from }: { card: QuestionCard; blocked?: boolean; away?: ViewState['away']; from?: AgentId }) {
   const s = t().question;
   const chat = card.member?.chat;
   const waiting = card.status === 'waiting';
@@ -81,12 +83,18 @@ export function QuestionForm({ card, blocked, from }: { card: QuestionCard; bloc
   const [draft, setDraft] = useState<Record<string, Selection>>({});
   const [error, setError] = useState<string>();
   const [editing, setEditing] = useState(false);
+  // From there nothing tells at once that the answer came: until then it can't be given again.
+  const [sent, wait] = usePressed(JSON.stringify([card.status, card.invalid]));
+  const blocked = closed || sent;
+  // In another window: not every question can be answered from here.
+  const there = away && waiting ? awayQuestion(card) : 'answer';
+  const elsewhere = there !== 'answer';
   const invalid = error ?? (editing ? undefined : card.invalid);
 
   useEffect(() => {
     if (!waiting) setDraft({});
     submitting.current = false;
-  }, [waiting, card.invalid]);
+  }, [waiting, card.invalid, sent]);
 
   const change = (id: string, value: Selection) => {
     if (card.invalid !== undefined) submitting.current = false;
@@ -99,6 +107,7 @@ export function QuestionForm({ card, blocked, from }: { card: QuestionCard; bloc
     if (submitting.current) return;
     submitting.current = true;
     setEditing(false);
+    if (away) wait();
     status.current?.focus();
     post({ type: 'answerQuestion', cardId: card.id, reply });
   };
@@ -137,7 +146,7 @@ export function QuestionForm({ card, blocked, from }: { card: QuestionCard; bloc
         return (
           <fieldset disabled={blocked} key={q.id} aria-invalid={invalidHere}>
             <legend>{q.header && <small>{q.header}</small>}{q.prompt}</legend>
-            {waiting && <>
+            {waiting && !elsewhere && <>
               {q.multiple && <small>{s.multiple}</small>}
               {q.options.map((o) => (
                 <label className="question-option" key={o.id}>
@@ -169,7 +178,8 @@ export function QuestionForm({ card, blocked, from }: { card: QuestionCard; bloc
         );
       })}
       {card.status === 'answered' && chat && <Answer card={card} index={0} />}
-      {waiting && <div className="question-actions">
+      {there === 'elsewhere' && <div className="question-elsewhere">{s.elsewhere(away!.peer)}</div>}
+      {waiting && !elsewhere && <div className="question-actions">
         <button type="submit" disabled={blocked}>{card.member ? s.answerInstead : s.submit}</button>
         <button type="button" disabled={blocked} onClick={() => send({ cancel: true })}>{s.cancel}</button>
       </div>}

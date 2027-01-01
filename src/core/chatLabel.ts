@@ -1,3 +1,4 @@
+import type { TabJobs } from './jobs';
 import type { ChatNames } from '../protocol';
 import { withoutAddressees } from './mentions';
 import { tabStatus, type Conversation, type TabStatus } from './types';
@@ -122,16 +123,20 @@ function waitingOn(conv: Pick<Conversation, 'messages'>): string {
 /** A team tab's title: number, name, and its status in words when it needs the user. `untitled`: a new page. */
 export function tabTitle(
   conv: Pick<Conversation, 'name' | 'work' | 'title' | 'messages'>,
-  o: { number?: number; running: boolean; untitled: string; words: Record<TabStatus, string> },
+  o: { jobs?: TabJobs; number?: number; running: boolean; untitled: string; words: Record<TabStatus, string> },
 ): string {
   const name = chatName({ title: conv.title, name: conv.name, work: conv.work, blank: !conv.messages.length }, o.untitled);
-  const status = tabStatus(conv, o.running);
-  const suffix = status && !QUIET.has(status) ? ` · ${o.words[status]}` : status === 'running' ? waitingOn(conv) : '';
+  const base = tabStatus(conv, o.running);
+  const status = o.jobs?.word ?? (o.jobs?.icon === 'stopped' && base === 'error' || o.jobs?.with.length && base === 'stopped' ? 'done' : base);
+  const pending = o.jobs?.with;
+  const suffix = status && !QUIET.has(status) ? ` · ${o.words[status]}` :
+    pending?.length ? ` ⇄ #${pending[0]}${pending.length > 1 ? '…' : ''}` : status === 'running' ? waitingOn(conv) : '';
   return `${o.number ? `#${o.number} ` : ''}${name}${suffix}`;
 }
 
 /** Drawn in lines, as the file icons beside them are, on a 20 × 20 grid. */
-const GLYPHS: Record<TabStatus | 'none', string> = {
+const GLYPHS: Record<TabStatus | 'pending' | 'none', string> = {
+  pending: '<path d="M4 10h.01M10 10h.01M16 10h.01" stroke-width="3.4"/>',
   // A still ring with a gap. Turning it on five tabs made VS Code use a third more CPU (P01S34 D4), as it repaints without a pause.
   running: '<path d="M10 3a7 7 0 1 0 7 7"/>',
   waiting: '<circle cx="10" cy="10" r="8"/><path d="M10 5.8v5M10 14.1v.1" stroke-width="2.2"/>',
@@ -151,8 +156,9 @@ const GLYPHS: Record<TabStatus | 'none', string> = {
  * (`currentColor` draws black in a dark one). The shape is the status, and the color the chat, unless the status needs
  * the user. The `id` names what it shows.
  */
-export function tabIcon(status: TabStatus | undefined, number?: number): ThemeColor {
-  const shown = status ?? 'none';
+export function tabIcon(status: TabStatus | undefined, number?: number, jobs?: TabJobs): ThemeColor {
+  status = jobs?.word ?? (jobs?.icon === 'stopped' && status === 'error' ? 'stopped' : status);
+  const shown = status === 'waiting' || status === 'error' ? status : jobs?.icon ?? status ?? 'none';
   const color = (status && ALERT_COLORS[status]) ?? chatColor(number);
   const draw = (stroke: string) =>
     `<svg xmlns="http://www.w3.org/2000/svg" id="${shown}" width="20" height="20" viewBox="0 0 20 20">` +

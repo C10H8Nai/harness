@@ -7,7 +7,7 @@ const missing = (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT';
 
 /** One OS lease per window. No polling: a reader can distinguish a crash from an idle editor. */
 export class OpenChats {
-  private readonly id = randomUUID();
+  readonly id = randomUUID();
   private readonly dir: string;
   private readonly lease: Promise<(() => void) | undefined>;
   private last = '';
@@ -22,9 +22,9 @@ export class OpenChats {
   private key(id: string): string { return this.history + '/collab/windows/' + id; }
 
   /** Coalesce identical sets before queuing any disk work, including while a write is in flight. */
-  update(ids: string[]): Promise<void> {
+  update(ids: string[], tabs: string[] = []): Promise<void> {
     if (this.closed) return this.pending;
-    const key = ids.length ? JSON.stringify({ v: 1, pid: process.pid, chats: [...new Set(ids)].sort() }) : '';
+    const key = ids.length || tabs.length ? JSON.stringify({ v: 1, jobs: 1, tabs: [...new Set(tabs)].sort(), pid: process.pid, chats: [...new Set(ids)].sort() }) : '';
     if (key === this.last) return this.pending;
     this.last = key;
     this.pending = this.pending.then(async () => {
@@ -45,8 +45,20 @@ export class OpenChats {
 
   /** Undefined means no reliable snapshot this turn. A malformed file cannot supply chat IDs. */
   async read(): Promise<Set<string> | undefined> {
+    const all = await this.windows();
+    return all && new Set(all.flatMap(w => w.chats));
+  }
+
+  async alive(id: string): Promise<boolean> {
+    if (id === this.id) return !this.closed && !!await this.lease;
+    const free = await acquire(this.key(id));
+    free?.();
+    return !free;
+  }
+
+  async windows() {
     await this.pending;
-    const ids = new Set<string>();
+    const ids: { id: string; mine: boolean; chats: string[]; tabs: string[]; jobs: boolean }[] = [];
     let files: string[];
     try { files = await readdir(this.dir); }
     catch (e) { return missing(e) ? ids : undefined; }
@@ -64,7 +76,8 @@ export class OpenChats {
         }
         const item = JSON.parse(await readFile(path, 'utf8'));
         if (item?.v !== 1 || !Array.isArray(item.chats)) continue;
-        for (const chat of item.chats) if (typeof chat === 'string') ids.add(chat);
+        ids.push({ id, mine: id === this.id, chats: item.chats.filter((c: unknown) => typeof c === 'string'), jobs: item.jobs === 1,
+          tabs: Array.isArray(item.tabs) ? item.tabs.filter((s: unknown) => typeof s === 'string') : [] });
       } catch (e) {
         // Another reader or a closing window may already have removed this entry.
         if (!missing(e) && !(e instanceof SyntaxError)) return;

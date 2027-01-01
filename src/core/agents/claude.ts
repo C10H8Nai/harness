@@ -83,7 +83,7 @@ export class ClaudeAdapter implements AgentAdapter {
       ? `/${req.native.name}${req.native.args ? ' ' + req.native.args : ''}`
       : turnText(req.turn ?? req.prompt, { readonly: req.autonomy === 'readonly' && !req.noTools ? prompts().readonlyClaude(chrome) : undefined });
     const questions = req.askUser && this.unsupportedQuestions !== path && req.inbox && acceptsQuestions(req)
-      ? new ClaudeQuestions(req.askUser, req.memberTool) : undefined;
+      ? new ClaudeQuestions(req.askUser, req.memberTool, req.memberTools) : undefined;
     if (!questions && req.memberTool && req.inbox) {
       req.inbox.memberReady = Promise.resolve(false);
       if (req.answering) return { ok: false, text: '', sessionId: req.sessionId, error: t().question.unsupported, sessionLost: false };
@@ -143,7 +143,7 @@ export class ClaudeAdapter implements AgentAdapter {
       (!state.unfinished && r && (typeof r.result === 'string' && r.is_error ? r.result : r.subtype)) ||
       lastLines(res.stderr) ||
       t().cli.exited('claude', res.code);
-    return { ok: false, text: state.text, sessionId: state.sessionId, error, usage: state.usage, context: state.context() };
+    return { ok: false, text: state.text, sessionId: state.sessionId, error, unsent: res.unsent, usage: state.usage, context: state.context() };
   }
 
   /** `/usage` is answered locally in print mode, without a model call. */

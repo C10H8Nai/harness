@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { t } from '../../i18n';
 import type { AgentAdapter, AgentEvent, AgentLimits, AgentStatus, CompactOutcome, ContextUsage, LimitWindow, NativeCommand, RunOutcome, RunRequest } from '../types';
 import { type Logger, nullLogger, resolveBinary, runJsonl, runText, tryParseJson } from '../proc';
-import { askUserInstructions } from './codexQuestions';
+import { askUserInstructions, findTools } from './codexQuestions';
 import { CodexServer, OWN_UNREAD, runCodexTurn, withOwnInstructions } from './codexServer';
 
 /** Drives the official `codex` binary: turns on `codex app-server`, which a run can reach while Codex works. */
@@ -22,7 +22,7 @@ export class CodexAdapter implements AgentAdapter {
 
   readonly recordAnswers = '0.177.3';
   readonly memberQuestions = true;
-  readonly standing = { tools: askUserInstructions };
+  readonly standing = { tools: askUserInstructions, find: findTools };
   // The CLI tells the model its working directory (P01S27 §5, checked in its session records).
   readonly tellsCwd = true;
   userQuestions() { return 'interactive' as const; }

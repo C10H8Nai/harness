@@ -188,6 +188,46 @@ function chatWith(opts: {
   return { session, runs, worked, notices, messages, hold };
 }
 
+test('hand-over: the first and last allowed attempts cannot replay a lost session or fail over to another member', async () => {
+  const { step } = await import('../core/jobs');
+  for (const failure of ['session', 'quota']) for (const mode of ['once', 'last', 'ordinary']) {
+    const { session } = chatWith({ available: () => ['claude', 'codex'] });
+    const calls: { agent: AgentId; single: boolean }[] = [];
+    for (const agent of session.deps.available()) {
+      session.orch.conversation.sessions[agent] = { id: 'stale', seen: 0 };
+      session.deps.adapters[agent].run = async req => {
+        calls.push({ agent, single: !!req.once });
+        if (calls.length > 1) return { ok: true, text: 'recovered' };
+        return failure === 'session' ? { ok: false, text: '', sessionLost: true, error: 'session not found' } :
+          { ok: false, text: '', error: '429 Too Many Requests' };
+      };
+    }
+    const text = 'Please fix the parser';
+    if (mode === 'ordinary') {
+      await session.run({ type: 'send', text, prefs: PREFS });
+      assert.equal(calls.length, 2);
+      assert.equal(calls[0].agent === calls[1].agent, failure === 'session');
+      continue;
+    }
+    const j: import('../core/types').Job = {
+      v: 1, id: 'j', rev: 1, at: 1, since: 1, kind: 'work', quote: text, task: text,
+      from: { chat: 'a', number: 1, name: 'a', member: 'claude', message: 'u', reply: 'r', window: 'a' },
+      to: { chat: 'b', number: 2, name: 'b' }, turns: {}, fails: [], wake: 'go', state: 'queued', host: 'b',
+      once: mode === 'once' || undefined,
+      count: { runs: mode === 'last' ? 2 : 0, proposals: 0, replies: 0, questions: 0, judges: 0, probes: 0, nudges: 0 },
+    };
+    const turn = { who: 'codex', at: 1, message: 'm', role: 'do' as const, window: 'b' };
+    const working = step(j, { type: 'begin', turn })!;
+    assert.equal(working.count.runs, mode === 'once' ? 1 : 3);
+    // Leave routing automatic, so removing the dispatch guard really would start a second agent.
+    const result = await session.orch.runJob({ ...turn, text, job: j.id, prefs: PREFS, once: working.once });
+    assert.equal(result.why, failure === 'session' ? 'exit' : 'quota');
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].single);
+  }
+});
+
+
 test('members: routing, the classifier, broadcasts, discussions and team plans use the chat\'s members only', async () => {
   const { session, runs, worked, notices, messages } = chatWith({
     classifier: 'llm',

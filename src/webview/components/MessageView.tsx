@@ -7,6 +7,7 @@ import { agentName, lookOf } from '../../core/appearance';
 import {
   type BackgroundTask,
   type ChatMessage,
+  type JobView,
   type QuestionCard,
   type MessageKind,
   type Part,
@@ -25,6 +26,8 @@ import { MediaPlayer } from './MediaPlayer';
 import { type Piece, cx, formatDuration, formatTokens, isFileTool, messageTime, toolIcon } from '../util';
 import { post } from '../vscode';
 import { hideStreamingSuggestion } from '../suggestion';
+import { joinedText, type JobPlace } from '../jobText';
+import { JobArrived, JobCard } from './JobCard';
 import { AvatarFace } from './Looks';
 import { Markdown } from './Markdown';
 import { IncomingQuestion, QuestionForm } from './QuestionForm';
@@ -51,7 +54,12 @@ export const MessageActions = createContext<{ busy: boolean; review: ReviewChoic
 
 interface Props {
   blocked?: boolean;
+  /** Another window runs this for a job, and takes the answers given here (P01S34C05). */
+  away?: ViewState['away'];
   incoming?: (QuestionCard | undefined)[];
+  /** How the jobs of this chat stand now, and where the message's own one is among its messages (P01S34C05). */
+  jobs?: Record<string, JobView>;
+  place?: JobPlace;
   message: ChatMessage;
   handOver: boolean;
   piece?: Piece;
@@ -71,7 +79,9 @@ function Recheck({ of }: { of: ChatMessage }) {
   ));
 }
 
-export const MessageView = memo(function MessageView({ blocked, message, incoming, handOver, piece }: Props & Display) {
+export const MessageView = memo(function MessageView({ blocked, away, message, incoming, jobs, place = 'last', handOver, piece }: Props & Display) {
+  const { job } = message;
+  if (job) return <JobArrived mark={job} view={(place === 'last' && jobs?.[job.id]) || job.view} place={place} />;
   if (message.role === 'user') return <UserMessage message={message} />;
   if (message.role === 'system') {
     return (
@@ -83,7 +93,7 @@ export const MessageView = memo(function MessageView({ blocked, message, incomin
       </>
     );
   }
-  return <AgentMessage blocked={blocked} message={message} incoming={incoming} handOver={handOver} piece={piece} />;
+  return <AgentMessage blocked={blocked} away={away} message={message} incoming={incoming} jobs={jobs} handOver={handOver} piece={piece} />;
 });
 
 function UserMessage({ message }: { message: ChatMessage }) {
@@ -108,7 +118,7 @@ function UserMessage({ message }: { message: ChatMessage }) {
           )}
           {media.map((p) => <MediaPlayer key={p} path={p} missing={<MissingFile path={p} />} />)}
         </div>
-        {message.steered?.length ? (
+        {message.joined ? <div className="msg-steered" role="status">{joinedText(message.joined)}</div> : message.steered?.length ? (
           <div className="msg-steered">{message.steeredLate?.length ? t().composer.steeredLate : t().composer.steered}</div>
         ) : null}
       </div>
@@ -186,7 +196,7 @@ function MessageTime({ ts }: { ts: number }) {
   );
 }
 
-function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props) {
+function AgentMessage({ blocked, away, message: m, incoming, jobs, handOver, piece }: Props) {
   const agent = m.agent;
   const images = imageRows.get(m) ?? replyImages(m);
   imageRows.set(m, images);
@@ -253,7 +263,8 @@ function AgentMessage({ blocked, message: m, incoming, handOver, piece }: Props)
           const card = incoming?.[i];
           return card && <IncomingQuestion key={ref.id} card={card} from={ref.from} />;
         })}
-        {m.questions?.map((card) => shows(card.id) && <QuestionForm key={card.id} card={card} blocked={blocked} from={agent} />)}
+        {m.questions?.map((card) => shows(card.id) && <QuestionForm key={card.id} card={card} blocked={blocked} away={away} from={agent} />)}
+        {m.jobs?.map((card) => shows(card.id) && <JobCard key={card.id} card={card} view={jobs?.[card.id] ?? card.view} from={agent} />)}
         {tail && isPlan && live && !asking && writes('```team-') && (
           <div className="thinking">
             {writes('```team-plan') ? s.assigning : s.summing}

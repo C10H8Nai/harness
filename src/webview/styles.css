@@ -3703,14 +3703,16 @@ kbd {
   border-left-style: dashed;
 }
 
-.question-card {
+.question-card,
+.job-card {
   margin: 8px 0;
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   overflow-wrap: anywhere;
 }
-.question-card[data-status="waiting"] { border-color: var(--accent); }
+.question-card[data-status="waiting"],
+.job-card.live { border-color: var(--accent); }
 .question-status, .question-card small, .question-queued { display: block; color: var(--muted); font-weight: normal; }
 .question-queued { padding: 4px 12px; }
 .question-card fieldset { border: 0; margin: 8px 0 0; padding: 0; min-width: 0; }
@@ -3727,12 +3729,13 @@ kbd {
   padding: 5px;
 }
 .question-error { color: var(--bad); }
+.question-elsewhere { margin-top: 8px; color: var(--warn); }
 .question-actions { display: flex; gap: 6px; margin-top: 10px; flex-wrap: wrap; }
 .question-actions button { padding: 4px 9px; border-radius: 4px; background: var(--surface-2); white-space: normal; }
-.question-actions button[type="submit"] { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
-/* The dark high-contrast theme gives this button the background's black. */
-.vscode-high-contrast .question-actions button[type="submit"] { box-shadow: inset 0 0 0 1px var(--vscode-contrastBorder); }
-.question-card :focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.question-actions :is(button[type="submit"], .main) { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
+/* The high-contrast themes give a button the background's own color, or next to it. */
+.vscode-high-contrast .question-actions button { box-shadow: inset 0 0 0 1px var(--vscode-contrastBorder); }
+:is(.question-card, .job-card, .job-mark) :focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 
 .member-incoming { border-left: 2px solid var(--vscode-textLink-foreground); margin: 8px 0; padding: 4px 10px; overflow-wrap: anywhere; }
 .question-card .link-button { margin-inline-end: 10px; }
@@ -3743,6 +3746,18 @@ kbd {
 .other-chat fieldset { margin-top: 4px; }
 .other-chat:not([data-status="waiting"]) .question-status { order: 1; margin-top: 4px; }
 .other-chat .question-answer { order: 2; margin-top: 4px; padding-left: 8px; border-left: 2px solid var(--border); white-space: pre-wrap; }
-.question-card.problem { border-color: color-mix(in srgb, var(--bad) 60%, transparent); }
-.question-card.problem .question-status { color: var(--bad); }
+:is(.question-card, .job-card).problem { border-color: color-mix(in srgb, var(--bad) 60%, transparent); }
+.question-card.problem .question-status, .job-card.problem .job-state { color: var(--bad); }
+/* A job handed to another chat (P01S34C05), and where it arrived. */
+.job-title, .job-why, .job-state { color: var(--muted); }
+.job-title .chat-link { color: inherit; text-decoration: none; cursor: pointer; }
+.job-task, .job-lines { white-space: pre-line; }
+.job-task { margin-top: 3px; }
+.job-card .job-task { font-weight: 600; }
+/* Empty it takes no room, but stays in place: what comes into it is read out. */
+.job-state:not(:empty), .job-why { margin-top: 4px; }
+.job-state.warn { color: var(--warn); }
+/* The light themes' yellow is too pale for a line of text. */
+:is(.vscode-light, .vscode-high-contrast-light) :is(.job-state.warn, .question-elsewhere) { color: color-mix(in srgb, var(--warn) 65%, #000); }
+.job-lines { margin-top: 5px; padding-left: 8px; border-left: 2px solid var(--border); }
 .question-card:focus, .member-incoming:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }

@@ -15,6 +15,7 @@ import { ClaudeAdapter } from '../core/agents/claude';
 import { agentName, applyLookChange, type LookChange, type LookOwner, type Looks } from '../core/appearance';
 import { CodexAdapter } from '../core/agents/codex';
 import { GeminiAdapter } from '../core/agents/gemini';
+import { JobDesk } from './jobDesk';
 import { ChatSession, type SharedDeps } from './session';
 import type { BridgeTarget } from './telegram/bridge';
 import { pickReviewer, withoutEmptyPick } from '../core/members';
@@ -108,6 +109,7 @@ const VOLUMES = 'harness.media.volumes';
 
 export class Controller implements vscode.Disposable {
   private readonly adapters: Record<AgentId, AgentAdapter>;
+  private readonly desk?: JobDesk;
   private readonly sharedDeps: SharedDeps;
   /** The CLI descriptors here and what their checks found (P01S32C02). */
   private readonly checks: CliChecks;
@@ -198,7 +200,27 @@ export class Controller implements vscode.Disposable {
     // Shared by every window; another window's change re-renders this one.
     this.looks = new LookStore(context.globalStorageUri.fsPath, context.globalState.get<Looks>('harness.looks'), () => this.emitAll());
 
+    if (this.store.shared) {
+      this.desk = new JobDesk(this.store, () => [...this.sessions].filter(s => this.openHere(s) || s.kind === 'background' ||
+        !!s.job || this.desk?.keeps(s.orch.conversation.id)), () => this.scheduleEmit(), message => this.log.warn(message),
+        () => vscode.workspace.isTrusted, {
+          refresh: ids => this.refreshLimits(ids, true),
+          background: chat => this.backgroundSession(chat),
+          visible: s => !!s.panel || s === this.sidebar && this.sidebarOpened,
+        });
+      const groups = vscode.window.tabGroups;
+      if (groups?.onDidChangeTabs) this.disposables.push(groups.onDidChangeTabs(e => {
+        if (this.closing) return;
+        const tabs = this.tabChats();
+        for (const tab of e.closed) {
+          const id = this.tabChat(tab);
+          if (id && !tabs.includes(id)) void this.desk?.close(id).catch(() => this.log.warn('Could not close job'));
+        }
+        this.scheduleEmit();
+      }));
+    }
     this.sharedDeps = {
+      desk: this.desk,
       adapters: this.adapters,
       router,
       log: logger,
@@ -451,7 +473,16 @@ export class Controller implements vscode.Disposable {
     return this.adapters[id]?.modelEfforts?.()[model]?.includes(effort) ?? true;
   }
 
-  private createSession(kind: 'sidebar' | 'panel', prefs = this.defaultPrefs): ChatSession {
+  private backgroundSession(chat: Conversation): ChatSession | undefined {
+    if (this.closing || this.store.blocked(chat)) return;
+    const existing = this.owner(chat.id);
+    if (existing) return existing;
+    const s = this.createSession('background');
+    s.orch.load(chat);
+    return s;
+  }
+
+  private createSession(kind: ChatSession['kind'], prefs = this.defaultPrefs): ChatSession {
     const session: ChatSession = new ChatSession(kind, withValidPrefs(prefs), this.sharedDeps, this.store,
       () => this.scheduleEmit(session), () => this.scheduleEmit(), (value, change) => {
         if (change) {
@@ -476,7 +507,8 @@ export class Controller implements vscode.Disposable {
   }
 
   private releaseIdle(session: ChatSession): void {
-    const idle = () => session.kind !== 'sidebar' && !session.panel && session !== this.target && !session.orch.running && !session.queue.length;
+    const idle = () => session.kind !== 'sidebar' && !session.panel && session !== this.target && !session.orch.running && !session.queue.length &&
+      !session.job && !this.desk?.keeps(session.orch.conversation.id);
     if (!idle() || !this.sessions.has(session) || this.releasing.has(session)) return;
     this.releasing.add(session);
     void session.flush().then(() => {
@@ -594,6 +626,7 @@ export class Controller implements vscode.Disposable {
   private bindPanel(session: ChatSession, panel: vscode.WebviewPanel): void {
     session.kind = 'panel';
     session.panel = panel;
+    if (session.job) this.desk?.notify();
     this.scheduleEmit(session);
     // Not `active`: a tab beside the one in use, or in another window, is in view too.
     const watch = () => this.sight(panel.webview, panel.visible, session);
@@ -620,15 +653,24 @@ export class Controller implements vscode.Disposable {
 
   async restorePanel(panel: vscode.WebviewPanel, state: unknown): Promise<void> {
     const memory = readPanelMemory(state);
-    const session = this.createSession('panel', memory.prefs);
-    this.bindPanel(session, panel);
+    let closed = false;
+    const guard = panel.onDidDispose(() => { closed = true; });
     await this.loadLast();
     const id = memory.conversationId;
-    const conv = id ? await this.store.load(id) : undefined;
-    if (session.panel !== panel) return;
+    const conv = id && !this.owner(id) ? await this.store.load(id) : undefined;
+    guard.dispose();
+    if (closed || this.closing) return;
+    // The background worker may have started during either await. Attach before creating another session.
+    const existing = id ? this.owner(id) : undefined;
+    if (existing === this.sidebar && !this.sidebarOpened && existing.job) {
+      // A lazy sidebar can already own the restored editor's job.
+      this.displaySidebar(this.createSession('sidebar', this.sidebar.prefs));
+    }
+    const session = existing?.kind === 'background' ? existing : this.createSession('panel', memory.prefs);
+    if (session === existing) session.prefs = withValidPrefs(memory.prefs ?? this.defaultPrefs);
+    this.bindPanel(session, panel);
     if (id) {
-      const existing = this.owner(id);
-      if (existing === this.sidebar && !this.sidebarTouched && !existing.orch.running) {
+      if (existing === this.sidebar && !this.sidebarTouched && !existing.job && !existing.orch.running) {
         const startup = existing.orch.conversation;
         void existing.load();
         void session.load(startup);
@@ -650,6 +692,7 @@ export class Controller implements vscode.Disposable {
       this.closedTabs.push(id);
       this.closedTabs.splice(0, this.closedTabs.length - MAX_CLOSED_TABS);
     }
+    void this.desk?.close(id).catch(() => this.log.warn('Could not close job'));
     session.close();
   }
 
@@ -754,6 +797,7 @@ export class Controller implements vscode.Disposable {
     void this.context.workspaceState.update('harness.sidebarPrefs', next.prefs);
     if (this.target === previous) this.focused(next);
     else this.releaseIdle(previous);
+    if (next.job) this.desk?.notify();
     this.scheduleEmit();
   }
 
@@ -867,7 +911,7 @@ export class Controller implements vscode.Disposable {
       step: 5, canBack: false, placeholder: s.pickAccess(agentName(id), label(now)),
       items: [{ label: s.keep(label(now)), value: now }, ...can.map((a) => ({ label: s.change(label(a)), value: a }))],
     });
-    if (picked !== undefined && picked !== BACK && picked !== now) chat.usePrefs({ ...chat.prefs, autonomy: picked });
+    if (picked !== undefined && picked !== BACK && picked !== now) await chat.setPrefs({ ...chat.prefs, autonomy: picked }, undefined, true);
   }
 
   private async runAddMember(origin: ChatSession | undefined, ui: WizardUi): Promise<void> {
@@ -1036,12 +1080,47 @@ export class Controller implements vscode.Disposable {
     this.scheduleEmit();
   }
 
+  private tabChat(tab: vscode.Tab) {
+    if ((tab.input as { viewType?: string } | undefined)?.viewType !== 'mainThreadWebview-harness.panel') return;
+    const n = Number(/^#([1-9]\d*) /.exec(tab.label)?.[1]);
+    return Number.isSafeInteger(n) ? this.store.numbers?.id(n) : undefined;
+  }
+
+  private tabChats(): string[] {
+    return (vscode.window.tabGroups?.all ?? []).flatMap(group => group.tabs.flatMap(tab => this.tabChat(tab) ?? []));
+  }
+
   private openHere(session: ChatSession): boolean {
     return !!session.panel || (session === this.sidebar && this.sidebarOpened) || session.orch.running;
   }
 
   private async handle(session: ChatSession, m: ToHost, phone = false): Promise<void> {
     const view = session.webview;
+    const chatId = session.orch.conversation.id;
+    if (m.type === 'job') {
+      if (!phone && view && m.chat === chatId && !this.closing && this.desk) {
+        if (m.action === 'open') {
+          const target = this.desk.destination(chatId, m.job);
+          if (target) await this.openChat(session, target, false);
+        } else await this.desk.action(chatId, m.job, m.action).catch(() => this.log.warn('Job unavailable'));
+      }
+      return this.scheduleEmit(session);
+    }
+    if (this.desk && vscode.workspace.isTrusted) {
+      if (!phone && m.type === 'unqueue' && this.desk.view(chatId).queue.some(q => q.id === m.id))
+        return this.desk.action(chatId, m.id, 'withdraw');
+      if (!phone && view && (m.type === 'answerQuestion' || m.type === 'stop') && this.store.blocked(session.orch.conversation) === 'busy') {
+        await this.desk.forward(session.orch.conversation, m).catch(() => this.log.warn('Job unavailable'));
+        return this.scheduleEmit(session);
+      }
+      if (m.type === 'stop' && !m.turn && (!m.chat || m.chat === chatId)) {
+        const run = session.orch.conversation.messages.find(x => x.jobRun && x.status === 'streaming' &&
+          (!m.only || m.only.includes(x.id)) && (!m.runs || m.runs.includes(x.id)));
+        // Telegram's existing stop can end a local turn. Record that intent before aborting the CLI.
+        if (run?.jobRun && session.job === run.jobRun.id)
+          return this.desk.stop(chatId, run.jobRun.id, ['do','nudge','talk','on','his'].includes(run.jobRun.role) ? 'there' : 'here');
+      }
+    }
     if (m.type === 'listChats' || m.type === 'lookupChats' || m.type === 'revealChat') {
       if (phone || !view) return;
       const { project, chat } = m;
@@ -1381,9 +1460,10 @@ export class Controller implements vscode.Disposable {
         const ids: string[] = [];
         for (const s of this.sessions) {
           const id = s.orch.conversation.id;
-          if (this.openHere(s) && this.store.numbers?.get(id)) ids.push(id);
+          // A detached job still has a writer but no tab. Don't count it as a second open copy.
+          if (this.openHere(s) && (!s.job || s.panel || s === this.sidebar && this.sidebarOpened) && this.store.numbers?.get(id)) ids.push(id);
         }
-        void this.store.windows.update(ids);
+        void this.store.windows.update(ids, this.tabChats());
       }
       for (const s of this.dirty) {
         this.emit(s);
@@ -1501,9 +1581,10 @@ export class Controller implements vscode.Disposable {
     const conv = session.orch.conversation;
     const number = this.store.numbers?.get(conv.id);
     const { running } = session.orch;
-    const title = tabTitle(conv, { number, running, untitled: PANEL_TITLE, words: t().host.tabStatus });
+    const jobs = this.desk?.label(session);
+    const title = tabTitle(conv, { jobs, number, running, untitled: PANEL_TITLE, words: t().host.tabStatus });
     if (panel.title !== title) panel.title = title;
-    const icon = tabIcon(tabStatus(conv, running), number);
+    const icon = tabIcon(tabStatus(conv, running), number, jobs);
     // Every color has a light and a dark half, so one of the two pictures tells whether either changed.
     if (this.icons.get(panel) === icon.light) return;
     this.icons.set(panel, icon.light);
@@ -1522,13 +1603,16 @@ export class Controller implements vscode.Disposable {
     const busy = session.orch.busyAgents();
     const background = session.orch.backgroundRunning();
     const returned = this.returned(session);
+    const relay = desktop && this.desk?.view(session.orch.conversation.id);
+    const historyBlock = desktop ? this.store.blocked(session.orch.conversation) : undefined;
+    const away = historyBlock === 'busy' && this.desk?.away(session.orch.conversation);
     const team = this.available();
     return {
       ...(session.chatMissing && { chatMissing: true }),
       ...(session.incomingDraft && { incomingDraft: session.incomingDraft }),
       ...(returned.length && { returned }),
       conversation: session.orch.conversation,
-      historyBlock: desktop ? this.store.blocked(session.orch.conversation) : undefined,
+      historyBlock, ...(away && { away }),
       historyFocus: desktop ? this.search.target(session, session.orch.conversation.id) : undefined,
       historyProblem: desktop && this.store.shared?.problem,
       ...(desktop && { number: this.store.numbers?.get(session.orch.conversation.id) }),
@@ -1557,13 +1641,14 @@ export class Controller implements vscode.Disposable {
         ...(!isBuiltIn(id) && { autoPick: autoPicks(id, team) }),
         ...this.accessView(id),
       })),
-      running: session.orch.running,
+      running: session.orch.running || !!away,
       ...(session.orch.stopping && { stopping: true }),
-      queue: session.queue.filter((q) => desktop || !q.handoff).map((q) => ({
+      ...(relay && Object.keys(relay.jobs).length && { jobs: relay.jobs }),
+      queue: [...session.queue.filter((q) => desktop || !q.handoff).map((q) => ({
         id: q.id, text: q.text,
         ...(desktop && q.recipients && { recipients: q.recipients }),
         ...(q.handoff && { handoff: true }),
-      })),
+      })), ...(relay ? relay.queue : [])],
       prefs: session.prefs,
       workspace: vscode.workspace.workspaceFolders?.[0]?.name,
       trusted: vscode.workspace.isTrusted,
@@ -1738,6 +1823,7 @@ export class Controller implements vscode.Disposable {
   shutdown(): Promise<void> {
     return (this.closing ??= (async () => {
       // First, because a closing window may not give the rest of this much time.
+      this.desk?.dispose();
       const media = this.media.dispose();
       const last = this.target.kind === 'panel' && !this.target.panel ? this.target : this.sidebar;
       await Promise.all([...this.sessions].map((s) => s.shutdown()));

@@ -507,6 +507,10 @@ export class TelegramBridge {
     if (m.role === 'user') {
       if (prev) return;
       const text = messageText(m);
+      if (m.job) {
+        this.push(m.id, [`${escapeHtml(prompts().jobSource('#' + m.job.number + ' ' + m.job.name))}: ${markdownToHtml(text)}`], { silent: true });
+        return;
+      }
       const own = this.own.findIndex((entry) => entry.conversation === state.conversation.id && entry.text === text);
       if (own >= 0) {
         this.own.splice(own, 1);

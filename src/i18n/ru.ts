@@ -1,5 +1,5 @@
 import { addressed } from '../core/appearance';
-import { kTokens, type Strings } from './en';
+import { kTokens, type JobWords, type Strings } from './en';
 
 function workLeft(n: number, timers: number): string {
   return timers === n ? `Таймеров ожидает: ${n}` : timers ? `Фоновых задач и таймеров: ${n}` : `Фоновых задач выполняется: ${n}`;
@@ -15,6 +15,10 @@ function ceo(form: 'nom' | 'gen' = 'nom'): string {
   const word = form === 'gen' ? 'пользователя' : 'пользователь';
   return a.kind === 'named' ? (form === 'nom' ? a.text : `${word} «${a.text}»`) : word;
 }
+
+/** Who works in the other chat, and which attempt it is: members' names don't decline and have no gender to go by. */
+const ruThere = (j: JobWords) => (j.team ? `Команда #${j.n} (ведущий ${j.who})` : j.who ? `${j.who} (#${j.n})` : `#${j.n}`);
+const ruTry = (j: JobWords) => (j.run ? ` (попытка ${j.run}${j.limit ? ` из ${j.limit}` : ''})` : '');
 
 export const ru: Strings = {
   dateLocale: 'ru-RU',
@@ -315,6 +319,7 @@ export const ru: Strings = {
     note: 'Комментарий (необязательно, отправится вместе с выбором)', otherPlaceholder: 'Введите свой ответ…',
     invalid: 'Проверьте ответ на этот вопрос.', submit: 'Отправить', cancel: 'Отменить вопрос',
     queued: 'Сообщение в очереди. Ответьте в карточке вопроса.',
+    elsewhere: (peer) => (peer ? `Ответьте в окне с #${peer}` : 'Ответьте в другом окне'),
     chat: {
       asks: (who) => `${who} спрашивает`,
       either: (names) => names.join(', ').replace(/, (?=[^,]*$)/, ' или '),
@@ -338,6 +343,95 @@ export const ru: Strings = {
         none: (n) => `Участники чата #${n} сейчас не могут отвечать на вопросы из других чатов`,
         timeout: () => 'Чтение записей длилось больше 10 минут и остановлено',
       },
+    },
+  },
+
+  job: {
+    title: {
+      work: (who) => [`${who} передаёт в `, ''],
+      draft: (who) => [`${who} предлагает передать в `, ''],
+      settle: (who) => [`${who} согласует порядок с `, ''],
+    },
+    arrived: { job: ['Задание от ', ''], proposal: ['Предложение от ', ''], final: ['Решение от ', ''], answer: ['Ответ от ', ''] },
+    because: (why) => `Основание: ${why}`,
+    final: (text) => `Решено: ${text}`,
+    reply: (n, text) => `#${n}: ${text}`,
+    asked: (n, text) => `Вопрос от #${n}: ${text}`,
+    answer: (text) => `Ответ: ${text}`,
+    attempt: (i, who, n, here, why) => {
+      const by = `${who}, ${here ? 'здесь' : `#${n}`}`;
+      return (i ? `Попытка ${i} (${by})` : by) + `: ${why}`;
+    },
+    why: {
+      exit: 'выполнение прервано', timeout: 'время истекло', quota: 'лимит исчерпан', blocked: 'есть препятствие', silent: 'нет отчёта',
+      unsaved: 'запись не сохранена', gone: 'окно закрыто', mute: 'нет ответа', his: 'вы взяли задание', other: 'не завершено',
+    },
+    actions: { send: 'Отправить', decline: 'Не отправлять', withdraw: 'Отозвать', stop: 'Остановить', unwatch: 'Не ждать', open: (n) => `Открыть #${n}` },
+    queued: (n) => `Задание от #${n}`,
+    remove: 'Убрать',
+    retried: 'Сбой, уже новая попытка',
+    joined: (n, who) => (who ? `Этим занят ${who} (#${n})` : 'Уже выполняется'),
+    from: {
+      draft: () => '',
+      sent: () => '',
+      queued: (j) => `#${j.n}: получено, начало после текущего хода${j.who && ` (${j.who})`}`,
+      behind: (j) => `#${j.n}: получено, сначала ваши сообщения из очереди`,
+      team: (j) => `#${j.n}: получено, начало после работы команды`,
+      yourturn: (j) => `#${j.n} ждёт вашего ответа на другой вопрос, задание следующее`,
+      started: (j) => `${ruThere(j)}: работа началась`,
+      quiet: (j) => `#${j.n} не открыт, работа в фоне: ${j.team ? 'команда, ведущий ' : ''}${j.who}${ruTry(j)}`,
+      opened: (j) => `${ruThere(j)}: работа идёт${ruTry(j)}, вы открыли эту страницу`,
+      again: (j) => `${ruThere(j)}: новая попытка${ruTry(j)}`,
+      resumed: (j) => `${ruThere(j)}: работа продолжается${ruTry(j)}`,
+      switched: (j) => `${j.before} (#${j.n}): лимит исчерпан, продолжает ${j.who}${ruTry(j)}`,
+      asks: (j) => `${ruThere(j)}: есть вопрос, отвечает ${j.here} (здесь)`,
+      asking: (j) => `${ruThere(j)}: пока идёт остальная часть`,
+      needsyou: (j) => `${ruThere(j)}: есть вопрос лично к вам` + (j.peer ? `, в окне с #${j.peer}` : j.remote ? ', в другом окне' : ''),
+      done: (j) => `${ruThere(j)}: готово${ruTry(j)}`,
+      unsaved: (j) => `${ruThere(j)}: готово, но запись не сохранена, проверяет ${j.here} (здесь)`,
+      silent: (j) => `${ruThere(j)}: ход завершён без отчёта, проверяет ${j.here} (здесь)`,
+      blocked: (j) => `${ruThere(j)}: не завершено, разбирается ${j.here} (здесь)`,
+      failed: (j) => `${ruThere(j)}: ${j.spent ? 'лимит исчерпан' : j.repeated ? 'снова сбой' : 'сбой'}, разбирается ${j.here} (здесь)`,
+      taking: (j) => `Теперь работает ${j.here} (здесь)${ruTry(j)}`,
+      tookdone: (j) => `${j.here} (здесь): готово${ruTry(j)}`,
+      gaveup: (j) => 'Не завершено' + (j.begun ? `, попыток: ${j.tries}` : ''),
+      quota: (j) => (j.both ? 'Лимиты исчерпаны с обеих сторон' : `${ruThere(j)}: лимит исчерпан`) + `, ${j.begun ? 'продолжение' : 'начало'} ${j.time ? `в ${j.time}` : 'после восстановления'}`,
+      yours: (j) => `Вы работаете в #${j.n}, здесь ждём результат`,
+      proposed: (j) => `Предложение ${j.tries}, ответит ${ruThere(j)}`,
+      agreed: (j) => `${ruThere(j)}: согласие. Здесь уточняют окончательный план`,
+      counter: (j) => `${ruThere(j)}: есть другой порядок`,
+      settled: (j) => (j.settled === 'theirs' ? `Принят порядок от #${j.n}` : j.settled === 'ours' ? 'Без согласия, решено здесь' : `${ruThere(j)}: согласие`) + ', файлы меняются',
+      bothdone: () => 'Готово с обеих сторон',
+      halfdone: (j) => `${ruThere(j)}: готово. ${j.here} (здесь): не завершено`,
+      stopping: (j) => `Остановка: ${j.side ? `${j.here} (здесь)` : `#${j.n}`}…`,
+      nostop: (j) => `Окно с #${j.n} не отвечает, ещё не остановлено`,
+      stopped: () => 'Остановлено, повторов не будет. Изменённые файлы остались',
+      stoppedthere: (j) => `Вы остановили #${j.n}, повторов не будет`,
+      withdrawn: (j) => `Отозвано, работа в #${j.n} не началась`,
+      unwatched: (j) => `Больше не ждём отчёта от #${j.n}`,
+      declined: () => 'Не отправлено',
+      old: (j) => `Окно с #${j.n} ещё не обновлено, ${j.here ? 'делаем здесь' : 'работа не началась'}`,
+      mute: (j) => `#${j.n} не отвечает, ${j.here ? 'делаем здесь' : 'работа не началась'}`,
+      busyyou: (j) => `#${j.n} ждёт вашего ответа на другой вопрос, делаем здесь`,
+      notsaved: (j) => `Страница не сохранена, в #${j.n} ничего не отправлено`,
+      absent: (j) => `#${j.n} сейчас недоступен`,
+      paused: (j) => `После перезапуска: ${j.stage === 'here' ? 'здесь сделана часть' : `#${j.n} ${j.stage === 'done' ? 'готов, здесь ещё не начато' : j.stage === 'half' ? 'сделал часть' : 'ещё не начал'}`}. Напишите «продолжай»`,
+    },
+    to: {
+      started: (j) => (j.unwatched ? 'Отчёт не нужен' : j.result ? 'Только отчёт, без повторной работы' : `Отчёт получит #${j.n}${ruTry(j)}`),
+      proposed: () => 'Предложение, ещё не решено',
+      asks: (j) => `Ответит #${j.n}`,
+      resumed: () => 'Работа продолжается',
+      done: (j) => `Передано в #${j.n}`,
+      failed: (j) => `${j.spent ? 'Лимит исчерпан' : j.repeated ? 'Снова сбой' : 'Сбой'}, разбирается #${j.n}`,
+      taking: (j) => `Теперь работает ${j.here} (#${j.n})`,
+      tookdone: (j) => `${j.here} (#${j.n}): готово`,
+      gaveup: (j) => 'Не завершено' + (j.begun ? `, попыток: ${j.tries}` : ''),
+      yours: (j) => `Работа по вашим словам, отчёт получит #${j.n}`,
+      quota: (j) => `Лимит исчерпан, ${j.begun ? 'продолжение' : 'начало'} ${j.time ? `в ${j.time}` : 'после восстановления'}`,
+      stopping: (j) => `#${j.n} останавливает задание`,
+      stopped: () => 'Остановлено',
+      stoppedthere: () => 'Вы остановили, повторов не будет',
     },
   },
 

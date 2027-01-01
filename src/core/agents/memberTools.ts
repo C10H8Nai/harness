@@ -1,3 +1,5 @@
+import type { MemberName } from '../types';
+
 // Installed only for interactive work, with the same private server as ask_user.
 export const memberInstructions = 'Use ask_member only for facts from a teammate, never permission or user decisions. ' +
   'For an incoming Harness question use reply_member with its question_id before continuing. ' +
@@ -26,6 +28,35 @@ export const memberTools = [{
   },
 }];
 
-export function memberName(name: unknown): name is 'ask_member' | 'reply_member' {
-  return name === 'ask_member' || name === 'reply_member';
+const jobs = [{
+  name: 'hand_over',
+  description: 'Only for an explicit desktop user request to have another chat work. Omit chat to inspect open candidates. When judging a failed job, use task to retry that job or take to handle it here. Never delegate a fact lookup, an unfinished sentence or a bare request to stop: this tool cannot stop work. Use result for the outcome of work already underway. Never include confidential answers.',
+  inputSchema: { type: 'object', additionalProperties: false, properties: {
+    chat: { type: 'integer', minimum: 1 },
+    task: { type: 'string', maxLength: 4000, description: 'What that chat should do. It reports back and asks you questions through its own report_back, so never tell it to use ask_member for that.' },
+    member: { type: 'string', description: 'Only when the user named a member.' },
+    why: { type: 'string', description: 'Required if the user did not give this number.' },
+    mode: { type: 'string', enum: ['do', 'result', 'draft', 'settle'], description: 'do (default) is work to be done. result only collects what that chat was already doing. draft waits for the user. settle is a read-only proposal. To finalize use do.' },
+    theirs: { type: 'boolean', description: 'Required only when finalizing after a counter-proposal. Use true to accept their order, false to keep yours.' },
+    mine: { type: 'string', maxLength: 4000, description: 'Only when finalizing. Your separate share. Assign each file to exactly one chat.' },
+    after: { type: 'string', enum: ['go', 'tell'], description: 'go only if the user said what this chat does next. Being told when it is done is tell.' },
+    once: { type: 'boolean', description: 'Set when the user forbids retries.' },
+    take: { type: 'boolean', description: 'Withdraw before work starts or, when judging a failure, take over here.' },
+  } },
+}, {
+  name: 'report_back',
+  description: 'Report done or blocked, ask the sender a question, answer one, or accept a supplement (same) or transfer (swap) when invited. Never include confidential answers.',
+  inputSchema: { type: 'object', additionalProperties: false, required: ['status', 'text'], properties: {
+    status: { type: 'string', enum: ['done', 'blocked', 'question', 'agree', 'counter', 'answer', 'same', 'swap'] },
+    text: { type: 'string', maxLength: 4000 }, files: { type: 'array', items: { type: 'string' } },
+  } },
+}];
+
+export const basicNames: MemberName[] = ['ask_member', 'reply_member'];
+export function offered(names: MemberName[] = basicNames) {
+  return [...memberTools, ...jobs].filter(t => names.some(name => name === t.name));
+}
+
+export function memberName(name: unknown, names: MemberName[] = basicNames): name is MemberName {
+  return names.some(n => n === name);
 }

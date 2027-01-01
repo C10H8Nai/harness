@@ -77,7 +77,11 @@ export class MemberQuestions {
 
   constructor(private readonly host: Host) {}
 
-  open(agent: AgentId, owner: ChatMessage, inbox: RunInbox, signal?: AbortSignal): { tool: MemberTool; close(): void } {
+  open(agent: AgentId, owner: ChatMessage, inbox: RunInbox, signal?: AbortSignal,
+    hand?: (name: 'hand_over' | 'report_back', args: unknown) => Promise<object>,
+    source?: () => string | undefined): { tool: MemberTool; close(): void } {
+    const calls = new Map<string, Promise<object>>();
+    let lastReport: string | undefined;
     const run: Work = { agent, owner, inbox, signal, reads: 0 };
     // Stop readers immediately. Same-chat replies settle on close, after the final work status.
     const abortReader = () => {
@@ -91,7 +95,20 @@ export class MemberQuestions {
         const request: Request = { send };
         if (this.work.get(agent) !== run) send({ error: 'Inactive work' });
         else if (name === 'ask_member') this.ask(run, args, request);
-        else this.reply(run, args, request);
+        else if (name === 'reply_member') this.reply(run, args, request);
+        else if (!hand || signal?.aborted) send({ error: 'Inactive work' });
+        else {
+          // A newly adopted instruction can repeat the same request. A correction can
+          // also restore a previous result, so only deduplicate consecutive reports.
+          const key = JSON.stringify([source?.(), name, args]);
+          if (name === 'report_back') {
+            if (lastReport && lastReport !== key) calls.delete(lastReport);
+            lastReport = key;
+          }
+          const result = calls.get(key) ?? hand(name, args).catch(() => ({ error: 'Job unavailable' }));
+          calls.set(key, result);
+          void result.then(value => send(value));
+        }
         return (ok) => request.received?.(ok);
       }),
       close: () => { signal?.removeEventListener('abort', abortReader); this.end(run); },
