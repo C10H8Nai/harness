@@ -46,6 +46,10 @@ export class ChatSession {
   ) {
     this.orch = new Orchestrator({
       ...deps,
+      scheduled: store.shared && deps.desk ? {
+        list: c => deps.desk!.scheduled(c),
+        release: (owner, id, args) => deps.desk!.releaseScheduled(this, owner, id, args),
+      } : undefined,
       jobs: store.shared && deps.desk ? (...args) => deps.desk!.send(this, ...args) : undefined,
       chats: store.shared ? {
         list: id => store.otherChats(id),

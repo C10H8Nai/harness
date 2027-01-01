@@ -381,6 +381,12 @@ export const zhTW: Strings = {
       exit: '執行中斷', timeout: '執行逾時', quota: '額度用完了', blocked: '遇到阻礙', silent: '沒有交付',
       unsaved: '紀錄沒有存下來', gone: '視窗關掉了', mute: '沒有回應', his: '你接手處理', other: '沒做完',
     },
+    later: {
+      send: '現在就交', decline: '取消',
+      ready: (n) => `排好了，這邊做完就交給 #${n}`,
+      cancelled: (n) => `已取消，#${n} 沒有開始`,
+      failed: (n) => `這邊沒做完，#${n} 沒有開始`,
+    },
     actions: { send: '送出', decline: '不送', withdraw: '收回', stop: '停下這件', unwatch: '不等了', open: (n) => `打開 #${n}` },
     queued: (n) => `#${n} 交辦`,
     remove: '移除',

@@ -654,6 +654,7 @@ export interface PlanTask {
 export type MessageStatus = 'routing' | 'streaming' | 'done' | 'error' | 'stopped';
 
 export interface Job {
+  later?: true;               // held for this chat to finish, not for user approval
   v: 1;
   id: string;                 // hash of #1's chat, his message and #2's chat: one sentence can't make two
   rev: number;                // +1 on every write
@@ -694,7 +695,7 @@ export interface Job {
   report?: { status: JobStatus; text: string; files: string[]; at: number };
   fails: { side: 'from' | 'to'; who: AgentId; why: JobWhy; text?: string; files: string[]; at: number; idle?: true }[];
   count: { runs: number; proposals: number; replies: number; questions: number; nudges: number; judges: number; probes: number };
-  own?: { task: string; state: 'waiting' | 'running' | 'done' | 'failed'; runs: number; unsent?: number; text?: string; files?: string[] };   // #1's share once settled
+  own?: { task: string; first?: true; state: 'waiting' | 'running' | 'done' | 'failed'; runs: number; unsent?: number; text?: string; files?: string[] };   // #1's share once settled
   ask?: { id: string; text: string; at: number; tries: number; answer?: string; delivered?: true; fallback?: true };   // beside `state`: #2 works on meanwhile
   settled?: 'agreed' | 'theirs' | 'ours';
   finalTask?: string;     // Retry instructions must not replace the agreed scope on the card.
@@ -760,6 +761,7 @@ export type JobSight =
 export interface JobCard { id: string; fresh?: string; number: number; name: string; kind: Job['kind']; task: string; why?: string; view: JobView }
 export interface JobMark { id: string; number: number; name: string; what: 'job' | 'proposal' | 'final' | 'again' | 'answer'; kind: Job['kind']; task: string; view?: JobView }
 export interface JobView {
+  later?: true;
   state: JobSight;          // one of the codes in the two tables below
   who?: AgentId;            // the #2 member, only once it has started or he named them
   team?: true;              // #2 works as a team, and `who` leads it

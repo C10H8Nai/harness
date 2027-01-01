@@ -28,7 +28,15 @@ function words(n: number, v: JobView, kind?: JobMark['kind']) {
 const withTime = (text: string, at?: number) => (text && at ? `${text}${text.endsWith('）') ? '· ' : ' · '}${recordTime(at)}` : text);
 
 /** What the sender's card says is going on. Empty while there is nothing to say yet, or for a code a newer version wrote. */
-export const jobState = (n: number, v: JobView): string => withTime(t().job.from[v.state]?.(words(n, v)) ?? '', UNTIMED.has(v.state) ? undefined : v.at);
+export function jobState(n: number, v: JobView): string {
+  const s = t().job;
+  if (v.later) {
+    if (v.state === 'draft') return s.later.ready(n);
+    if (v.state === 'declined') return s.later.cancelled(n);
+    if (['gaveup','stopped','stoppedthere'].includes(v.state)) return s.later.failed(n);
+  }
+  return withTime(s.from[v.state]?.(words(n, v)) ?? '', UNTIMED.has(v.state) ? undefined : v.at);
+}
 
 // The receiver sees fewer steps: what the host tells the two sides apart by, but this side shouldn't.
 const THERE: Partial<Record<JobSight, keyof ReturnType<typeof t>['job']['to']>> = {

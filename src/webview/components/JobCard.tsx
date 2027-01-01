@@ -61,7 +61,8 @@ export function JobCard({ card, view, from }: { card: Card; view?: JobView; from
         <div className="question-actions">
           {v.actions.map((action) => (
             <button key={action} type="button" data-action={action} className={cx((action === 'send' || action === 'open') && 'main')} disabled={waiting || !chat} onClick={() => press(action)}>
-              {action === 'open' ? s.actions.open(card.number) : s.actions[action]}
+              {action === 'open' ? s.actions.open(card.number) :
+                v.later && (action === 'send' || action === 'decline') ? s.later[action] : s.actions[action]}
             </button>
           ))}
         </div>

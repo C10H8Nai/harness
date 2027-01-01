@@ -26,7 +26,9 @@ const absent = { error: 'absent' };
 const unavailable = { error: 'unavailable' };
 const confidential = { error: 'Remove confidential answers and try again.' };
 const finish = 'End this turn now. Do not wait.';
-const sent = (j: Job) => j.state === 'draft' ? { accepted: true, note: 'A draft on a card, not sent. It goes out only once the user says so. ' + finish } :
+const sent = (j: Job) => j.state === 'draft' && j.later ?
+  { accepted: true, chat: j.to.number, note: 'Lined up, not sent. Finish the earlier work and reviews before using hand_over with chat and start: true.' } :
+  j.state === 'draft' ? { accepted: true, note: 'A draft on a card, not sent. It goes out only once the user says so. ' + finish } :
   j.end === 'declined' ? { accepted: true, note: finish } :
   { sent: true, chat: j.to.number, state: jobView(j, 'from').state, note: finish };
 // Keep this a whole-message command. A supplementary instruction must reach the agent.
@@ -150,7 +152,7 @@ function brief(j: Job, role: JobRoleHere, readonly: boolean, later = '', parts =
         j.report?.text ?? j.proposalReply ?? p.jobReasons.silent, quote, p.jobWeigh(j.count.proposals < 2, counter, readonly));
     }
     case 'do': {
-      if (j.settled && j.count.runs === 1) return join(p.jobSettled(from, j.task, j.own?.task, readonly), p.jobDeliver(user, '#' + j.from.number));
+      if (j.settled && j.count.runs === 1) return join(p.jobSettled(from, j.task, j.own?.task, readonly, j.own?.first), p.jobDeliver(user, '#' + j.from.number));
       const sender = agentName(j.handler ?? j.from.member);
       const by = j.of && p.jobBy(time(j.of.at), agentName(j.of.who));
       const changed = j.before && j.before !== j.to.member;
@@ -168,7 +170,7 @@ function brief(j: Job, role: JobRoleHere, readonly: boolean, later = '', parts =
       ...j.fails.map(context), quote, p.jobJudge('#' + j.to.number, limit(j) - j.count.runs, user, readonly));
     case 'take': return join(j.fallback ? p.jobUnavailable(to, j.fallback, user, false) :
       p.jobTake('#' + j.to.number, run(j.count.runs), user, group.length > 1 || !!j.settled), quote, j.task);
-    case 'mine': return join(resume(j.own!.runs) + p.jobMine(j.own!.task, '#' + j.to.number), quote);
+    case 'mine': return join(resume(j.own!.runs) + p.jobMine(j.own!.task, '#' + j.to.number, j.later), quote);
     case 'last': {
       const prefix = resume(j.last!.runs);
       if (group.length > 1 || j.settled) {
@@ -253,7 +255,7 @@ export class JobDesk {
   }
 
   keeps(chat: string) {
-    return this.jobs.some(j => !j.end && j.state !== 'draft' && j.hold !== 'restart' && (j.to.chat === chat && (j.host === this.windows.id || !j.host) ||
+    return this.jobs.some(j => !j.end && (j.state !== 'draft' || j.own) && j.hold !== 'restart' && (j.to.chat === chat && (j.host === this.windows.id || !j.host) ||
       j.from.chat === chat && j.from.window === this.windows.id));
   }
 
@@ -485,7 +487,7 @@ export class JobDesk {
       const turn = job.turns.from;
       const asking = turn?.role === 'answer' && this.local(job.from.chat)?.orch.conversation.messages
         .some(m => m.id === turn.message && m.questions?.some(q => !q.member && q.status === 'waiting'));
-      if (side === 'from' && job.settled) {
+      if (side === 'from' && job.finalTask) {
         const card = this.local(chat)?.orch.conversation.messages.find(m => m.id === job.from.reply)?.jobs?.find(x => x.id === job.id);
         if (card) card.task = job.finalTask ?? job.task;
       }
@@ -514,11 +516,30 @@ export class JobDesk {
     return { chats, note: 'Nothing was sent. Pick the chat whose own work is waiting to start, then call hand_over again with chat, why and only that work as task.' };
   }
 
+  async scheduled(c: Conversation) {
+    // No file scan for the common case. Read through the watcher on a new handoff or after reload.
+    if (!c.messages.some(m => m.jobs?.some(x => x.view?.later && x.view.state === 'draft'))) return [];
+    return (await this.files.list()).filter(j => j.from.chat === c.id && j.state === 'draft' && j.later && !j.own);
+  }
+
+  async releaseScheduled(s: ChatSession, owner: ChatMessage, id: string, args: unknown) {
+    const c = s.orch.conversation;
+    if (this.dead || !this.trusted() || !this.store.matches(this.store.project) || !this.shared.holds(c) ||
+        !handRequest(args) || args.start === undefined || !c.messages.includes(owner)) return unavailable;
+    if (args.task && !clean(s.orch.questions.secrets, args.task)) return confidential;
+    const result = await this.files.change(id, async j => {
+      if (!j.later || j.own || j.state !== 'draft' || j.from.chat !== c.id || j.to.number !== args.chat ||
+          !await this.confirmed(j) || owner.status !== 'streaming' || s.orch.conversation !== c) return;
+      return step(j, args.start ? { type: 'send', window: this.windows.id, task: args.task } : { type: 'decline' });
+    });
+    return result ? sent(result) : unavailable;
+  }
+
   async send(s: ChatSession, owner: ChatMessage, source: ChatMessage, args: unknown, readonly: boolean, sentAt?: number): Promise<object> {
     const c = s.orch.conversation;
     if (this.dead || !owner.agent || source.role !== 'user' || source.job || !c.messages.includes(source) ||
         !this.trusted() || !this.store.matches(this.store.project) || !this.shared.holds(c)) return unavailable;
-    if (!handRequest(args) || args.mine !== undefined || args.theirs !== undefined) return { error: 'To start a new chat, set fresh: true with name and task, without chat. Otherwise use hand_over with chat, task, and optional mode (do, result, draft or settle), after (go or tell), member, why, once. To stop work, use only mode: stop and the chat number explicitly given by the user. To see the chats first, leave out both chat and task.' };
+    if (!handRequest(args) || args.start !== undefined || args.mine !== undefined || args.theirs !== undefined) return { error: 'To start a new chat, set fresh: true with name and task, without chat. Otherwise use hand_over with chat, task, and optional mode (do, result, draft or settle), after (go or tell), member, why, once. To stop work, use only mode: stop and the chat number explicitly given by the user. To see the chats first, leave out both chat and task.' };
     if (args.fresh) {
       if (continued(messageText(source)) || owner.status !== 'streaming') return unavailable;
       const name = args.name!.trim();
@@ -595,7 +616,8 @@ export class JobDesk {
       if (!number || owner.status !== 'streaming' || s.orch.conversation !== c) return unavailable;
       const at = Date.now();
       const settle = args.mode === 'settle';
-      const j: Job = { v: 1, rev: 1, id: key, at, since: at, state: args.mode === 'draft' ? 'draft' : 'sent',
+      const j: Job = { v: 1, rev: 1, id: key, at, since: at, state: args.mode === 'draft' || args.when ? 'draft' : 'sent',
+        later: args.when ? true : undefined,
         kind: settle ? 'settle' : args.mode === 'result' ? 'result' : 'work',
         from: { chat: c.id, name, number, member: owner.agent!, message: source.id, reply: owner.id, window: this.windows.id, readonly: readonly || undefined },
         to: { chat: id, number: n, name: targetName, member: args.member, named: args.member ? true : undefined },
@@ -653,7 +675,7 @@ export class JobDesk {
 
   private async retireDrafts(created: Job) {
     for (const j of await this.files.list()) {
-      if (j.state !== 'draft' || j.id === created.id || j.from.chat !== created.from.chat ||
+      if (j.state !== 'draft' || j.later || j.id === created.id || j.from.chat !== created.from.chat ||
           j.to.chat !== created.to.chat || j.at > created.at) continue;
       await this.files.change(j.id, x => step(x, { type: 'decline' }));
     }
@@ -776,7 +798,7 @@ export class JobDesk {
       if (source && target) await this.files.archive(j.id);
       return;
     }
-    if (j.state === 'draft' || j.hold === 'restart' && !j.stop) return;
+    if ((j.state === 'draft' && !j.own) || (j.hold === 'restart' && !j.stop)) return;
     // A local turn can outlive its CLI on disk if even recording the interruption
     // failed. Recheck the writer, execution lock and revision before settling it.
     for (const side of ['to','from'] as const) {
@@ -1116,12 +1138,12 @@ export class JobDesk {
       const text = (aside ? this.notice(current) + '\n' + prompts().jobAside : brief(current, role,
         !!readonly || role === 'do' && prefs.autonomy === 'readonly', later, parts, group)) +
         (user ? '\n' + user.text : '');
-      let decision: { task?: string; take?: true; more?: boolean; theirs?: boolean; mine?: string } | undefined;
+      let decision: { later?: true; task?: string; take?: true; more?: boolean; theirs?: boolean; mine?: string } | undefined;
       let report: Job['report'];
       let reportedBy: string | undefined;
       const secrets = s.orch.questions.secrets;
       const result = await s.orch.runJob({ job: j.id, message, who, role, text, userText: user?.text, prefs, once: j.once,
-        reportedBy: () => reportedBy, retrySend: !!current.unsent,
+        ordered: role === 'mine' && j.later, reportedBy: () => reportedBy, retrySend: !!current.unsent,
         to: team ? undefined : who, replyTo: side === 'from' ? j.from.message : undefined,
         mark: role !== 'talk' && role !== 'do' && role !== 'on' ? undefined : { id: j.id, kind: j.kind, number: j.from.number, name: j.from.name,
           what: role === 'talk' ? 'proposal' : role === 'on' ? 'answer' : current.count.runs > 1 ? 'again' : j.settled ? 'final' : 'job',
@@ -1129,8 +1151,8 @@ export class JobDesk {
         decide: async args => {
           if (decision) return unavailable;
           if (role === 'weigh') {
-            if (!handRequest(args) || args.fresh || args.chat !== undefined && args.chat !== j.to.number ||
-                args.member && args.member !== j.to.member || args.take || !args.task ||
+            if (!handRequest(args) || args.start !== undefined || args.fresh || args.chat !== undefined && args.chat !== j.to.number ||
+                args.when && !args.mine || args.member && args.member !== j.to.member || args.take || !args.task ||
                 args.mode && !['do','settle'].includes(args.mode))
               return { error: 'Keep the same chat and member. Use mode (do or settle), task (their work), mine (your separate work) and theirs (for a counter-proposal).' };
             if (args.mine && (readonly || args.mode === 'settle'))
@@ -1145,12 +1167,12 @@ export class JobDesk {
             if (!clean(secrets, args.task, args.mine ?? '')) return confidential;
             const live = await this.files.read(j.id);
             if (live?.stop || live?.state !== 'judging' || live.turns.from?.message !== message) return unavailable;
-            decision = { task: args.task, more: args.mode === 'settle', mine: args.mine, theirs: needsChoice ? args.theirs : undefined };
+            decision = { task: args.task, later: args.when ? true : undefined, more: args.mode === 'settle', mine: args.mine, theirs: needsChoice ? args.theirs : undefined };
             return { accepted: true, note: finish };
           }
           // Adapters may materialize omitted defaults. A judge cannot retarget or change the original policy.
-          if (!handRequest(args) || args.fresh || args.chat !== undefined && args.chat !== j.to.number ||
-              args.member && args.member !== j.to.member || args.mine || args.theirs !== undefined ||
+          if (!handRequest(args) || args.start !== undefined || args.fresh || args.chat !== undefined && args.chat !== j.to.number ||
+              args.when || args.member && args.member !== j.to.member || args.mine || args.theirs !== undefined ||
               args.mode && args.mode !== 'do' || args.once ||
               (args.take ? readonly : !args.task))
             return { error: readonly ? 'Use only task to retry this chat.' : 'Use task to retry this chat or take: true to take over.' };
@@ -1227,7 +1249,7 @@ export class JobDesk {
         saved = await persisted();
       }
       if (this.dead) return;
-      const ok = saved && result.status === 'done';
+      const ok = saved && !result.missedHandoff && result.status === 'done';
       // Autopilot can start another iteration after a check. The earlier delivery no longer covers it.
       if (team && reportedBy !== result.message) report = undefined;
       const safe = !secret(c) && clean(secrets, result.text, ...result.files);
@@ -1342,7 +1364,7 @@ export class JobDesk {
     const apply = (c: Conversation) => {
       const mark = card(c);
       if (!mark) return false;
-      const changed = side === 'from' && j.settled && mark.task !== (j.finalTask ?? j.task);
+      const changed = side === 'from' && j.finalTask && mark.task !== (j.finalTask ?? j.task);
       if (!changed && mark.view?.at === view.at && mark.view?.state === view.state) return false;
       if (changed) mark.task = j.finalTask ?? j.task;
       mark.view = view;
@@ -1419,12 +1441,15 @@ export class JobDesk {
     if (this.dead || !this.trusted() || !/^[a-f0-9]{64}$/.test(id)) return;
     if (action === 'stop') return this.stop(chat, id, 'card');
     if (action === 'send' || action === 'decline') {
-      await this.files.change(id, async j => {
+      const next = await this.files.change(id, async j => {
         if (j.from.chat !== chat || j.state !== 'draft') return;
+        // A settled dependency cannot be bypassed with a stale manual send.
+        if (j.own) return action === 'decline' ? step(j, { type: 'stop', by: 'card' }) : undefined;
         if (action === 'decline') return step(j, { type: 'decline' });
         if (!this.store.matches(this.store.project) || !await this.confirmed(j)) return;
         return step(j, { type: 'send', window: this.windows.id });
       });
+      if (next?.stop && !next.end) await this.repeatStop(next);
       return;
     }
     if (action !== 'withdraw' && action !== 'unwatch') return;
@@ -1453,7 +1478,7 @@ export class JobDesk {
     const windows = await this.windows.windows();
     if (windows?.some(w => !w.mine && (w.chats.includes(chat) || w.tabs.includes(chat)))) return;
     for (const j of await this.files.list()) {
-      if (j.state === 'draft') continue;
+      if (j.state === 'draft' && (!j.own || j.from.chat !== chat)) continue;
       if (j.from.chat === chat) {
         const left = await this.files.change(j.id, x => {
           const next = step(x, { type: 'leave' });

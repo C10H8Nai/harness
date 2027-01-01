@@ -32,6 +32,8 @@ const jobs = [{
   name: 'hand_over',
   description: 'Only for an explicit desktop user request to have another chat work or stop. Omit chat to inspect open candidates or set fresh to create a new chat for a handoff. When judging a failed job, use task to retry that job or take to handle it here. Never delegate a fact lookup or an unfinished sentence. To stop another chat, use mode: stop with only the chat number given by the user. If missing, ask first. Use their selected chat or numeric reply to stop it without asking again. A change of task is a normal handover. Use result for the outcome of work already underway. Never include confidential answers.',
   inputSchema: { type: 'object', additionalProperties: false, properties: {
+    when: { type: 'string', enum: ['later'], description: 'User specified a sequence: queue this chat and task now. It will NOT start until you release it. With mine in a final decision, release is automatic after your work succeeds.' },
+    start: { type: 'boolean', description: 'Only for work previously lined up with when: later. Use true with chat (optional updated task) after all prerequisites and reviews pass. Use false with chat only to cancel at the user’s request. Omit otherwise.' },
     fresh: { type: 'boolean', description: 'Create one new chat to continue work. Supply name and a self-contained handoff in task, omit chat. When merging, first collect the other handoff with after: go.' },
     name: { type: 'string', description: 'Short name of the new chat, only with fresh: true.' },
     chat: { type: 'integer', minimum: 1 },
