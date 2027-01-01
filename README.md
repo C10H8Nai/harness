@@ -110,7 +110,8 @@ This is a fork of [Harness](https://github.com/DimitriyKuschel/harness) by Dimit
 
 **Files and media**
 
-- Drag or paste files and images into the message. File links in replies open, Chinese names and line ranges included, and can be copied with the right-click menu. A path a member shortened is looked up in the chat and the project; when several files fit, you choose.
+- Paste or drop an image or file at the caret. Images appear as numbered chips such as “Image 1” and files show their names. The numbers follow the order of the images, including after you delete one or undo with Ctrl+Z. Numbers you type stay as written while drafting. If you take a message back, a matching “Image 1” can become a chip too. Check the numbering after inserting a new image ahead of it.
+- File links in replies open, Chinese names and line ranges included, and can be copied with the right-click menu. A path a member shortened is looked up in the chat and the project; when several files fit, you choose.
 - Images named in a reply show in the chat, as do images GPT and Gemini draw. Hand an image to another member with the paper clip on its thumbnail.
 - Sound and video files a message names play in the chat. VS Code plays some formats itself; the rest go through `ffmpeg` (`harness.media.ffmpeg`), converted on the graphics card where it can. Each file remembers its own volume, and new ones start at `harness.media.defaultVolume`.
 

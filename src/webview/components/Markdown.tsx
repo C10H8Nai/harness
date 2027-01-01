@@ -4,6 +4,7 @@ import { markdown as md } from '../replyImages';
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { t } from '../../i18n';
 import type { ChatNames } from '../../protocol';
+import { pictureRefs } from '../fileChip';
 import { chatFace, chatStyle } from '../chatChip';
 import { ChatLinks, chatNumbersIn } from '../chatLinks';
 import { post } from '../vscode';
@@ -42,7 +43,7 @@ md.renderer.rules.fence = (tokens, idx) => {
 const inLink = (tokens: { type: string }[], idx: number) =>
   tokens.slice(0, idx).reduce((open, { type }) => (type === 'link_open' ? true : type === 'link_close' ? false : open), false);
 
-interface Env { chats?: { names: ChatNames; current?: number; chips: boolean } }
+interface Env { pictures?: string[]; chats?: { names: ChatNames; current?: number; chips: boolean } }
 const chatAnchor = (number: number, look: string) => `<a class="${look}" role="link" tabindex="0" data-chat="${number}"`;
 
 // In the user's own message such a chat is a chip, as in the input (P01S36 D5). Its name is taken before anything in it is
@@ -69,6 +70,13 @@ md.renderer.rules.chat = (tokens, idx) => {
 // A chat named by its number and name goes to it (P01S34 D5). Only a member's reply comes with names to match.
 md.renderer.rules.text = (tokens, idx, _options, env: Env | undefined) => {
   const { content } = tokens[idx];
+  if (env?.pictures?.length && !inLink(tokens, idx)) {
+    const paths = env.pictures;
+    return escape(content).replace(pictureRefs, (label, n) => {
+      const path = paths[Number(n) - 1];
+      return path ? `<a class="chip file-chip" role="link" tabindex="0" data-picture="${escape(path)}" title="${escape(path)}"><span class="codicon codicon-file-media"></span>${label}</a>` : label;
+    });
+  }
   if (!env?.chats || env.chats.chips || inLink(tokens, idx)) return escape(content);
   let html = '';
   let at = 0;
@@ -163,14 +171,17 @@ function keepSelection(box: Node): (() => void) | undefined {
 }
 
 /** Agent output rendered as markdown; file references and links route through the extension host. `chats`: other chats it names are links, or chips in the user's own message. */
-export const Markdown = memo(function Markdown({ text, part, chats }: { text: string; part?: number; chats?: boolean | 'chips' }) {
+export const Markdown = memo(function Markdown({ text, part, chats, pictures }: { text: string; pictures?: string[]; part?: number; chats?: boolean | 'chips' }) {
   const links = useContext(ChatLinks);
   const numbers = useMemo(() => (chats ? chatNumbersIn(text) : []), [text, chats]);
   useEffect(() => links?.look(numbers), [numbers, links?.look]);
   // As text, so that only a name this reply uses renders it again.
   const names = JSON.stringify(Object.fromEntries(numbers.flatMap((n) => (links?.names[n] ? [[n, links.names[n]]] : []))));
   const current = links?.current;
-  const html = useMemo(() => md.render(text, names === '{}' ? {} : { chats: { names: JSON.parse(names), current, chips: chats === 'chips' } }), [text, names, current, chats]);
+  const html = useMemo(() => md.render(text, {
+    pictures,
+    chats: names === '{}' ? undefined : { names: JSON.parse(names), current, chips: chats === 'chips' },
+  }), [text, pictures, names, current, chats]);
   // A reply being written changes at its end, many times a second. React would replace all of it each time (P01S35C03).
   const box = useRef<HTMLDivElement>(null);
   const [first] = useState(html);
@@ -185,6 +196,11 @@ export const Markdown = memo(function Markdown({ text, part, chats }: { text: st
     select?.();
   }, [html]);
   const open = (e: MouseEvent | KeyboardEvent) => {
+    const picture = (e.target as HTMLElement).closest<HTMLElement>('[data-picture]')?.dataset.picture;
+    if (picture) {
+      post({ type: 'openFile', path: picture, exact: true });
+      return true;
+    }
     const chat = (e.target as HTMLElement).closest<HTMLElement>('[data-chat]');
     if (chat) links?.open(Number(chat.dataset.chat));
     return !!chat;

@@ -1425,7 +1425,7 @@ export class Controller implements vscode.Disposable {
       }
     }
     // Always answer, even with nothing: the view holds its message back until its attachments have settled.
-    const msg: ToWebview = { type: 'attached', paths: [...paths] };
+    const msg: ToWebview = { type: 'attached', id: m.id, paths: [...paths] };
     void webview.postMessage(msg);
   }
 

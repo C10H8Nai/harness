@@ -5,14 +5,18 @@ import type { DraftChip } from '../core/types';
 
 /**
  * Chips in the draft (P01S36 D9): a stretch of its text drawn as one framed thing, which the caret, deleting and undo take
- * as a whole. The text is all there is to send; a chip only covers it. What a kind of chip stands for, and what makes one
+ * as a whole. A chip covers its complete plain text. What a kind of chip stands for, and what makes one
  * appear while typing, is that kind's own business.
  */
 export type Chip = Pick<DraftChip, 'kind' | 'key' | 'label'>;
 
 export interface ChipKind {
-  /** What goes into the draft and to the CLI. */
+  /** What goes into the draft. */
   text(chip: Chip): string;
+  /** A label derived from document order rather than the saved draft. */
+  label?(key: string, numbers: Map<string, number>): string;
+  /** A literal clipboard token can touch another word. Returned messages carry its locations explicitly. */
+  literalPaste?: boolean;
   /** What shows inside the frame. */
   face(chip: Chip): HTMLElement;
   /** Chips named in a text that came in whole: a paste, a message taken back. Dropped unless `text` gives back the very same words. */
@@ -31,11 +35,12 @@ export const broughtIn = Annotation.define<boolean>();
 const runsOn = (next: string) => /^[\p{L}\p{N}@]/u.test(next);
 
 /** The draft as it is sent. */
-export function sentText(text: string, chips: readonly DraftChip[]): string {
+export function sentText(text: string, chips: readonly DraftChip[], render?: (chip: DraftChip) => string | undefined): string {
   let out = '';
   let at = 0;
-  chips.forEach(({ to }, i) => {
-    out += text.slice(at, to);
+  chips.forEach((chip, i) => {
+    const { from, to } = chip;
+    out += text.slice(at, from) + (render?.(chip) ?? text.slice(from, to));
     if (chips[i + 1]?.from === to || runsOn(text.slice(to, to + 2))) out += ' ';
     at = to;
   });
@@ -62,11 +67,14 @@ class ChipWidget extends WidgetType {
 
 /** Only where the text is what the chip sends: a kind this version doesn't know, or a place that doesn't match, stays text. */
 function place(doc: Text, chips: readonly DraftChip[], kinds: Record<string, ChipKind>): DecorationSet {
-  return Decoration.set(chips.flatMap(({ from, to, kind: name, key, label }) => {
+  const numbers = new Map<string, number>();
+  return Decoration.set([...chips].sort((a, b) => a.from - b.from).flatMap(({ from, to, kind: name, key, label }) => {
     const kind = Object.hasOwn(kinds, name) ? kinds[name] : undefined;
     const chip = { kind: name, key, label };
     const text = kind?.text(chip);
-    return kind && text && doc.sliceString(from, to) === text ? [Decoration.replace({ widget: new ChipWidget(chip, kind), chip, text }).range(from, to)] : [];
+    if (!kind || !text || doc.sliceString(from, to) !== text) return [];
+    if (kind.label) chip.label = kind.label(key, numbers);
+    return [Decoration.replace({ widget: new ChipWidget(chip, kind), chip, text }).range(from, to)];
   }), true);
 }
 
@@ -79,7 +87,11 @@ const chipField: StateField<DecorationSet> = StateField.define<DecorationSet>({
   update(set, tr) {
     // The last one: undoing several steps at once ends with the earliest.
     const given = tr.effects.filter((e) => e.is(setChips)).at(-1);
-    return given ? place(tr.newDoc, given.value, tr.startState.facet(chipKinds)) : tr.docChanged ? carried(tr) : set;
+    if (given) return place(tr.newDoc, given.value, tr.startState.facet(chipKinds));
+    if (!tr.docChanged) return set;
+    const next = carried(tr);
+    // Moving the ranges alone is enough unless a deletion changed their numbering.
+    return next.size === set.size ? next : place(tr.newDoc, listed(next), tr.startState.facet(chipKinds));
   },
   provide: (field) => [EditorView.decorations.from(field), EditorView.atomicRanges.of((view) => view.state.field(field))],
 });
@@ -96,17 +108,25 @@ export const chipBefore = (chips: readonly DraftChip[], at: number): number => c
 /** Looks only at what a paste, a drop or a returned message put in. What was already there may be text the user wants as text. */
 const findChips = EditorState.transactionExtender.of((tr) => {
   if (!tr.docChanged || !(tr.annotation(broughtIn) || ['input.paste', 'input.drop', 'move.drop'].some((kind) => tr.isUserEvent(kind)))) return null;
-  const here = listed(carried(tr));
+  const given = tr.effects.filter((e) => e.is(setChips)).at(-1);
+  const here = given?.value ?? listed(carried(tr));
   const found: DraftChip[] = [];
+  const kinds = tr.startState.facet(chipKinds);
   tr.changes.iterChanges((_from, _to, start, end) => {
     const text = tr.newDoc.sliceString(start, end);
-    for (const kind of Object.values(tr.startState.facet(chipKinds))) {
-      for (const { from, to, chip } of kind.find?.(text) ?? []) found.push({ ...chip, from: start + from, to: start + to });
+    for (const kind of Object.values(kinds)) {
+      // A returned draft already supplied its attachments, including deliberately plain paths.
+      if (given && kind.literalPaste) continue;
+      for (const { from, to, chip } of kind.find?.(text) ?? []) {
+        if (!here.some((c) => c.from < start + to && c.to > start + from)) found.push({ ...chip, from: start + from, to: start + to });
+      }
     }
   });
   // Sending puts a space after a chip that runs on into the next word or chip: there it would change what came in.
   const all = [...here, ...found];
-  const same = found.filter((c) => !runsOn(tr.newDoc.sliceString(c.to, c.to + 2)) && !all.some((o) => o.from === c.to) && !here.some((o) => o.to === c.from));
+  const same = found.filter((c) => kinds[c.kind].literalPaste || (
+    !runsOn(tr.newDoc.sliceString(c.to, c.to + 2)) && !all.some((o) => o.from === c.to) && !here.some((o) => o.to === c.from)
+  ));
   return same.length ? { effects: setChips.of([...here, ...same]) } : null;
 });
 

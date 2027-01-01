@@ -244,6 +244,7 @@ export const en = {
     },
     cancelHandoff: 'Cancel handoff',
     unqueue: 'Take it back to the input',
+    picture: 'Image',
     detach: 'Remove the attachment',
     /** The agents' current @names, so the hint follows their names; none with nobody there. */
     autoPlaceholder: (mentions: string[]) => (mentions.length ? `A task for the team. ${mentions.join(', ')} to address one directly` : 'A task for the team'),

@@ -1,11 +1,11 @@
-import { undo } from '@codemirror/commands';
+import { isolateHistory, undo } from '@codemirror/commands';
 import { Transaction, type Text, type TransactionSpec } from '@codemirror/state';
 import type { ViewUpdate } from '@codemirror/view';
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { agentName, lookOf, mentionLabel, mentionTarget } from '../../core/appearance';
 import { usable } from '../../core/members';
-import { acceptDraft, appendDraft, chatMissingNote, draftOf } from '../../core/restore';
+import { acceptDraft, appendDraft, chatMissingNote } from '../../core/restore';
 import { pickedFor, roleAccess, ROLE_OF_MODE } from '../../core/roles';
 import { AGENT_LABELS, COMMAND_QUERY, commandName, parseNativeCommand, shownAutonomy, type AgentId, type AgentSession, type AgentView, type Autonomy, type ComposerDraft, type DraftChip, type Mode, type NativeCommand, type PreferencePick, type Prefs, type Profile, type Role, type SendMode } from '../../core/types';
 import { t } from '../../i18n';
@@ -14,6 +14,7 @@ import type { ChatMenuRow, ChatStop, ToWebview } from '../../protocol';
 import { chatKind, chatTags, endsTag, holdTag, keepTag, openTag, pickChat, settleTag, waitingTags } from '../chatChip';
 import { broughtIn, chipBefore, chipsIn, sentText, withChips } from '../chips';
 import { composing, createDraftField, type DraftEvents, type DraftField, type Hint } from '../draftView';
+import { attached, fileBody, fileKind, insertFiles, restoreFiles, takeBack } from '../fileChip';
 import { usePreview } from '../previews';
 import { acceptsSuggestion, offeredSuggestion } from '../suggestion';
 // Not core/restore's appendDraft: a bridge draft keeps the user's input exactly as typed (P01S11C03).
@@ -152,13 +153,14 @@ async function toBase64(file: File): Promise<string> {
  * Hands dropped or pasted files to the host, which answers with paths for the draft. Files the editor knows by path go as
  * URIs; the rest (a pasted screenshot, a file from the desktop) go as bytes. Returns false when there is nothing to attach.
  */
-function attach(data: DataTransfer): boolean {
+function attach(data: DataTransfer, reserve: () => number): boolean {
   const uris = fileUris(data);
   const files = uris.length ? [] : Array.from(data.files);
   if (!uris.length && !files.length) return false;
+  const id = reserve();
   // Always ends in exactly one `attach` message: the composer holds sending back until the host has answered it.
   void Promise.all(files.map(async (f) => ({ name: f.name, data: await toBase64(f).catch(() => '') }))).then((encoded) =>
-    post({ type: 'attach', uris, files: encoded }),
+    post({ type: 'attach', id, uris, files: encoded }),
   );
   return true;
 }
@@ -177,10 +179,11 @@ function typedAt(update: ViewUpdate): number | undefined {
 export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ blocked, prefs, onPrefs, agents, running, pending, discussionAutonomy, sendMode, chatMissing, incomingDraft, suggestion, returned, commands, sessions, chat, project, number, onStop, stopping, above }, ref) {
   const stop = onStop ?? (() => post({ type: 'stop' }));
   const [{ text, chips }, setDraft] = useState(() => {
-    const { draft = '', chips = [] } = loadUiState<{ draft: string; chips: DraftChip[] }>();
-    return { text: draft, chips };
+    const { draft = '', chips = [], attachments = [] } = loadUiState<{ draft: string; chips: DraftChip[]; attachments: string[] }>();
+    const restored = restoreFiles({ text: draft, chips, attachments });
+    return { text: restored.text, chips: restored.chips };
   });
-  /** What goes out, and what everything about sending goes by. */
+  /** Slash commands need the literal paths, even for pictures. */
   const words = sentText(text, chips);
   // The missing-chat note travels with the draft in the view's state (read before the first render, like the draft).
   const [keptNote, setKeptNote] = useState(() => loadUiState<{ chatMissingNote: boolean }>().chatMissingNote === true);
@@ -202,7 +205,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   const chatMenu = useRef<HTMLDivElement>(null);
   /** The chats this one can ask, by number, as last listed. Not those of chips that came with a draft. */
   const [chatNames] = useState(() => new Map<string, string>());
-  const [kinds] = useState(() => ({ chat: chatKind(chatNames) }));
+  const [known] = useState(() => new Set<string>());
+  const [kinds] = useState(() => ({ chat: chatKind(chatNames), file: fileKind(known, t().composer.picture) }));
   /** The mouse chose the row. It has a say only once it really moves: a menu opening under it is no choice. */
   const pointed = useRef(false);
   const mouse = useRef({ at: '', moved: false });
@@ -214,10 +218,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   const [dragging, setDragging] = useState(false);
   /** Drops, pastes and picked pictures the host has not answered yet: the message waits for their paths. */
   const [attaching, setAttaching] = useState(0);
-  /** Paths of the files attached to the draft. */
-  const [attachments, setAttachments] = useState<string[]>(() => (loadUiState<{ attachments: string[] }>().attachments as string[]) ?? []);
-  // The draft the missing-chat note is about includes its attachments.
-  const note = chatMissingNote(keptNote, chatMissing, [text, ...attachments].join(' '));
+  const serial = useRef(0);
+  const pendingFiles = useRef<{ id: number; at: number; reply: boolean; paths?: string[] }[]>([]);
+  const attachments = attached(chips);
+  const note = chatMissingNote(keptNote, chatMissing, text);
   const [sendMenu, setSendMenu] = useState(false);
   // Saving the setting takes a moment. Enter right after a pick already uses it.
   const [picked, setPicked] = useState<SendMode>();
@@ -239,13 +243,47 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     const insert = view.state.toText(added);
     view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, scrollIntoView: true, ...more });
   };
-  /** Text that comes back goes after what is there, each as a paragraph of its own. */
-  const addBack = (texts: string[]) => {
-    for (const back of texts) {
-      const before = written();
-      const kept = before.trimEnd().length;
-      put(kept, before.length, appendDraft(before, back).slice(kept), { annotations: broughtIn.of(true) });
+  // Reserve before encoding the file. The host and the browser can each finish out of order.
+  const reserve = (reply = false) => {
+    const id = ++serial.current;
+    pendingFiles.current.push({ id, at: caretAt(), reply });
+    setAttaching(pendingFiles.current.length);
+    return id;
+  };
+  const flushFiles = () => {
+    const view = field.current?.view;
+    if (!view || composing(view)) return;
+    const queue = pendingFiles.current;
+    while (queue[0]?.paths) {
+      const { at, paths, reply } = queue[0];
+      queue.shift();
+      const files = reply ? paths.filter((p) => !chipsIn(view.state).some((c) => c.kind === 'file' && c.key === p)) : paths;
+      if (!files.length) continue;
+      const same = queue.filter((w) => w.at === at);
+      const length = view.state.doc.length;
+      view.dispatch(insertFiles(view.state, at, files));
+      // Edits stay after an outstanding paste, except for earlier pastes made at that very position.
+      for (const w of same) w.at = at + view.state.doc.length - length;
     }
+    setAttaching(queue.length);
+  };
+  const removeFile = (path: string) => {
+    const view = field.current?.view;
+    if (!view) return;
+    const changes = chipsIn(view.state).filter((c) => c.kind === 'file' && c.key === path).map(({ from, to }) => ({ from, to }));
+    view.dispatch({ changes, annotations: isolateHistory.of('full') });
+    focusInput();
+  };
+  /** Text that comes back goes after what is there, each as a paragraph of its own. */
+  const addBack = (message: string) => {
+    const before = written();
+    const kept = before.trimEnd().length;
+    const here = chipsIn(field.current!.view.state);
+    const back = takeBack(message, known, t().composer.picture, attached(here).map((c) => c.key));
+    if (!back.text) return;
+    const offset = kept ? kept + 2 : 0;
+    const more = back.chips.map((c) => ({ ...c, from: c.from + offset, to: c.to + offset }));
+    put(kept, before.length, appendDraft(before, back.text).slice(kept), { effects: withChips([...here, ...more]), annotations: broughtIn.of(true) });
   };
   // Taken-back texts already in the input: the host's list lags until it hears back.
   const taken = useRef(new Set<string>());
@@ -262,9 +300,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   useEffect(() => {
     const restore = ({ data }: MessageEvent) => {
       if (data?.type !== 'historyRejected' || typeof data.text !== 'string') return;
-      const back = draftOf(data.text);
-      addBack([back.text]);
-      setAttachments((current) => [...new Set([...current, ...back.attachments])]);
+      addBack(data.text);
     };
     window.addEventListener('message', restore);
     return () => window.removeEventListener('message', restore);
@@ -308,7 +344,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
       setHandoffRequested(true);
     },
     fill(value, mode) {
-      put(0, written().length, value);
+      const next = restoreFiles({ text: value, attachments: attachments.map((c) => c.key) });
+      put(0, written().length, next.text, { effects: withChips(next.chips) });
       if (mode && mode !== prefs.mode) onPrefs({ ...prefs, mode });
       requestAnimationFrame(focusInput);
     },
@@ -324,46 +361,46 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
       requestAnimationFrame(focusInput);
     },
     attach(image) {
-      setAttaching((n) => n + 1);
-      post({ type: 'attach', uris: [], files: [], image });
+      post({ type: 'attach', id: reserve(true), uris: [], files: [], image });
     },
   }));
 
   useEffect(() => {
     if (note !== keptNote) setKeptNote(note);
-    saveUiState({ draft: text, chips, attachments, chatMissingNote: note });
-  }, [text, chips, attachments, note]);
+    const saved = attachments.length ? chips.map((c) => c.kind === 'file' ? { ...c, label: '' } : c) : chips;
+    saveUiState({ draft: text, chips: saved, attachments: [], chatMissingNote: note });
+  }, [text, chips, note, attachments.length]);
 
   useEffect(() => {
     if (!incomingDraft) return;
     const before = written();
+    const next = restoreFiles(incomingDraft);
     if (!before) {
-      const { chips = [] } = incomingDraft;
-      if (chips.length) askChats();
-      put(0, 0, acceptDraft(before, incomingDraft.text), { effects: withChips(chips), annotations: Transaction.addToHistory.of(false) });
+      if (next.chips.some((c) => c.kind === 'chat')) askChats();
+      put(0, 0, acceptDraft(before, next.text), { effects: withChips(next.chips), annotations: Transaction.addToHistory.of(false) });
+    } else {
+      // The user may already have typed. Keep that draft, appending only missing attachments.
+      const current = chipsIn(field.current!.view.state);
+      const joined = restoreFiles({ text: before, chips: current, attachments: attached(next.chips).map((c) => c.key) });
+      if (joined.text !== before) put(before.length, before.length, joined.text.slice(before.length), { effects: withChips(joined.chips) });
     }
-    setAttachments((current) => [...new Set([...current, ...incomingDraft.attachments])]);
     post({ type: 'draftReceived' });
   }, [incomingDraft]);
 
   useEffect(() => {
     if (!handoffRequested || attaching) return;
-    post({ type: 'sidebarDraft', draft: { text, attachments, chips } });
+    post({ type: 'sidebarDraft', draft: { text, attachments: [], chips } });
     saveUiState({ draft: '', chips: [], attachments: [], chatMissingNote: false });
     field.current?.clear();
-    setAttachments([]);
     setKeptNote(false);
     setHandoffRequested(false);
-  }, [handoffRequested, attaching, text, chips, attachments]);
+  }, [handoffRequested, attaching, text, chips]);
 
   useEffect(() => {
     const fresh = (returned ?? []).filter((r) => !taken.current.has(r.id));
     if (!fresh.length) return;
     for (const r of fresh) taken.current.add(r.id);
-    // The files a message carried come back to the draft's attachments, its words after the draft.
-    const back = fresh.map((r) => draftOf(r.text));
-    addBack(back.flatMap((d) => d.text || []));
-    setAttachments((current) => [...new Set([...current, ...back.flatMap((d) => d.attachments)])]);
+    for (const r of fresh) addBack(r.text);
     post({ type: 'returnedReceived', ids: fresh.map((r) => r.id) });
   }, [returned]);
 
@@ -397,14 +434,15 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     return () => window.removeEventListener('focus', focus);
   }, []);
 
-  // Files dropped anywhere on the chat (VS Code asks to hold Shift while dropping into a webview) are attached to the draft:
-  // shown above the input, and sent as paths at the end of the message, which is how agents are told about files.
+  // Drops anywhere in the panel use the same caret and ordering as a paste.
   useEffect(() => {
     const onMessage = (e: MessageEvent<ToWebview>) => {
-      if (e.data?.type !== 'attached') return;
-      const { paths } = e.data;
-      setAttaching((n) => Math.max(0, n - 1));
-      setAttachments((cur) => [...cur, ...paths.filter((p) => !cur.includes(p))]);
+      const msg = e.data;
+      if (msg?.type !== 'attached') return;
+      const slot = pendingFiles.current.find((w) => w.id === msg.id);
+      if (!slot) return;
+      slot.paths = msg.paths;
+      flushFiles();
       focusInput();
     };
     const onDragOver = (e: DragEvent) => {
@@ -418,9 +456,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     };
     const onDrop = (e: DragEvent) => {
       setDragging(false);
-      if (!e.dataTransfer || !attach(e.dataTransfer)) return;
+      if (!e.dataTransfer || !attach(e.dataTransfer, reserve)) return;
       e.preventDefault();
-      setAttaching((n) => n + 1);
     };
     window.addEventListener('message', onMessage);
     window.addEventListener('dragover', onDragOver);
@@ -451,8 +488,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     return why ? s.notices.rolePickAgain(agents.find((a) => a.id === agent)?.label ?? AGENT_LABELS[agent], why, s.notices.roleNames[role]) : undefined;
   };
   const roleWarning = pickAgain(ROLE_OF_MODE[prefs.mode]);
-  // Attachments go at the end of the message, one path in backticks per line: the chat shows the images among them as pictures.
-  const body = [words.trim(), attachments.map((p) => `\`${p}\``).join('\n')].filter(Boolean).join('\n\n');
+  const body = attachments.length ? fileBody(text, chips, c.picture) : words.trim();
   const options: MentionOption[] = [
     ...agents.map((a) => ({
       id: a.id,
@@ -654,7 +690,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     if (cmd && runner) {
       const problem = commandProblem(runner, cmd.name, cmd.args);
       if (problem) return setCmdNote(problem);
-      // A command runs at once and carries no files: the attachments stay on the draft for the next message.
+      // Commands take literal paths as arguments, without the picture list.
       post({ type: 'nativeCommand', text: words.trim(), agent: runner.id, name: cmd.name, args: cmd.args, prefs, chat });
       field.current?.clear();
       setMention(null);
@@ -668,7 +704,6 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     post({ type: 'send', at: Date.now(), text: body, prefs, ...(to && { to }), ...(priority && { priority: true }) });
     if (prefs.mode === 'auto') setFollow(nextFollow(body, agents, follow));
     field.current?.clear();
-    setAttachments([]);
     setMention(null);
     setSlash(null);
     setChatTag(null);
@@ -766,7 +801,9 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   latest.current = {
     change(update) {
       const { state, view } = update;
+      for (const w of pendingFiles.current) w.at = update.changes.mapPos(w.at, -1);
       const now = { text: state.doc.toString(), chips: chipsIn(state) };
+      for (const c of now.chips) if (c.kind === 'file') known.add(c.key);
       if (!byUser(update)) {
         setDraft(now);
         // It moved the caret, and maybe the tag.
@@ -798,13 +835,13 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
       const to = caretAt();
       if (!composing(view)) flushSync(updateChatTag);
       endTags(from, to);
+      flushFiles();
     },
     key: onKey,
     paste(event) {
       // A screenshot or a copied file. Text copied from an office app also carries a picture of itself: keep the text.
       const data = event.clipboardData;
-      if (!data?.files.length || data.getData('text/plain') || !attach(data)) return false;
-      setAttaching((n) => n + 1);
+      if (!data?.files.length || data.getData('text/plain') || !attach(data, reserve)) return false;
       return true;
     },
     takesDrop: carriesFiles,
@@ -821,6 +858,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     const made = createDraftField(area.current!, { text, chips }, hint, kinds, () => latest.current!, chatTags);
     field.current = made;
     // A saved chip that doesn't match the text is not one.
+    for (const c of attached(chipsIn(made.view.state))) known.add(c.key);
     setDraft({ text: made.view.state.doc.toString(), chips: chipsIn(made.view.state) });
     return () => made.view.destroy();
   }, []);
@@ -841,8 +879,8 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
 
       {attachments.length > 0 && (
         <div className="attachments">
-          {attachments.map((p) => (
-            <AttachmentChip key={p} path={p} onRemove={() => setAttachments((cur) => cur.filter((x) => x !== p))} />
+          {attachments.map(({ key, label }) => (
+            <AttachmentChip key={key} path={key} label={label} onRemove={() => removeFile(key)} />
           ))}
         </div>
       )}
@@ -1008,7 +1046,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
             <button
               className={cx('send-button', ahead && 'ahead')}
               title={ahead ? c.sendAheadNow : running ? c.queue : c.send}
-              disabled={blocked || (!text.trim() && !attachments.length) || attaching > 0}
+              disabled={blocked || !text.trim() || attaching > 0}
               onClick={() => send(ahead)}
             >
               <i className={cx('codicon', ahead ? 'codicon-arrow-up' : running ? 'codicon-history' : 'codicon-send')} />
@@ -1085,7 +1123,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
 });
 
 /** A file attached to the draft: a small picture for an image, the name, and a button to take it off. A click opens the file. */
-function AttachmentChip({ path, onRemove }: { path: string; onRemove: () => void }) {
+function AttachmentChip({ path, label, onRemove }: { path: string; label: string; onRemove: () => void }) {
   const image = IMAGE_FILE.test(path);
   const preview = usePreview(image ? path : undefined);
   return (
@@ -1096,7 +1134,7 @@ function AttachmentChip({ path, onRemove }: { path: string; onRemove: () => void
         ) : (
           <i className={cx('codicon', image || isMedia(path) ? 'codicon-file-media' : 'codicon-file')} />
         )}
-        <span className="attachment-name">{path.split(/[\\/]/).pop()}</span>
+        <span className="attachment-name">{label}</span>
         {preview && <span className="attachment-size">{preview.width}×{preview.height}</span>}
       </button>
       <button className="icon-button subtle" title={t().composer.detach} onClick={onRemove}>
