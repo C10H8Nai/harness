@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ToHost } from '../protocol';
+import { t } from '../i18n';
 import { invalid } from '../core/questions';
 import { agentName } from '../core/appearance';
 import { chatName } from '../core/chatLabel';
@@ -198,6 +199,8 @@ export class JobDesk {
   private pending?: NodeJS.Timeout;
   private scanning = false;
   private again = false;
+  // Parallel members and one-hop relays share the same original user message.
+  private readonly stopReplies = new WeakMap<ChatMessage, Map<number, Promise<ChatStop>>>();
   private readonly forwarded = new Set<string>();
 
   private readonly closing = new Map<string, Promise<void>>();
@@ -502,13 +505,22 @@ export class JobDesk {
     return { chats, note: 'Nothing was sent. Pick the chat whose own work is waiting to start, then call hand_over again with chat, why and only that work as task.' };
   }
 
-  async send(s: ChatSession, owner: ChatMessage, source: ChatMessage, args: unknown, readonly: boolean): Promise<object> {
+  async send(s: ChatSession, owner: ChatMessage, source: ChatMessage, args: unknown, readonly: boolean, sentAt?: number): Promise<object> {
     const c = s.orch.conversation;
     if (this.dead || !owner.agent || source.role !== 'user' || source.job || !c.messages.includes(source) ||
         !this.trusted() || !this.store.matches(this.store.project) || !this.shared.holds(c)) return unavailable;
-    if (!handRequest(args) || args.mine !== undefined || args.theirs !== undefined) return { error: 'Use hand_over with chat, task, and optional mode (do, result, draft or settle), after (go or tell), member, why, once. To see the chats first, leave out both chat and task.' };
+    if (!handRequest(args) || args.mine !== undefined || args.theirs !== undefined) return { error: 'Use hand_over with chat, task, and optional mode (do, result, draft or settle), after (go or tell), member, why, once. To stop work, use only mode: stop and the chat number explicitly given by the user. To see the chats first, leave out both chat and task.' };
     const n = args.chat;
     if (!n) return this.candidates(c.id);
+    const mention = new RegExp('#' + n + '(?![0-9])');
+    const numbered = mention.test(messageText(source));
+    if (args.mode === 'stop' && !numbered) {
+      // Short numeric replies apply to stops only. They cannot authorize a writable handover.
+      const bare = new RegExp('^' + n + '\\s*[號号]?$');
+      if (!bare.test(messageText(source).trim()) &&
+          !s.orch.questions.answersFor(source).some(value => mention.test(value) || bare.test(value.trim())))
+        return { error: 'Ask the user for the exact chat number before stopping work.' };
+    }
     // A bare continuation can resume a recorded pause. It never authorizes a fresh delegation.
     if (continued(messageText(source))) return unavailable;
     const numbers = this.store.numbers!;
@@ -516,6 +528,16 @@ export class JobDesk {
     const id = numbers.id(n);
     if (id === c.id) return { error: 'That is this chat. Do the work here.' };
     const target = id ? await this.store.readSaved(id) : undefined;
+    if (args.mode === 'stop') {
+      if (!id || !target) return absent;
+      if (sentAt === undefined || owner.status !== 'streaming' || s.orch.conversation !== c) return unavailable;
+      let replies = this.stopReplies.get(source);
+      if (!replies) this.stopReplies.set(source, replies = new Map());
+      const result = replies.get(n) ?? this.stopAcross(id, sentAt).catch(() => 'pending' as const);
+      replies.set(n, result);
+      const state = await result;
+      return { chat: n, state, note: t().composer.chatStop[state](n) };
+    }
     if (!id || !target) {
       const key = jobId(c.id, source.id, '#' + n);
       if (owner.status === 'streaming' && !c.messages.some(m => m.jobs?.some(card => card.id === key))) {
@@ -540,7 +562,6 @@ export class JobDesk {
       const working = this.jobs.some(j => j.to.chat === id && j.state === 'running' && !j.end);
       const old = windows.some(w => !w.jobs) || (!working && !other && !windows.length && await this.shared.writing(id));
       const quote = messageText(source);
-      const numbered = new RegExp('#' + n + '(?![0-9])').test(quote);
       if (!numbered && !args.why) return { error: 'Explain the choice in why' };
       const name = chatName(summary(c)), targetName = chatName(summary(target));
       if (!clean(s.orch.questions.secrets, quote, args.task ?? '', args.why ?? '', name, targetName, args.member ?? '')) return confidential;

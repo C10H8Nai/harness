@@ -122,7 +122,7 @@ export class ChatSession {
           if (!this.job && !this.orch.running && await desk.intervene(this, job, sent.text, sent.addressees?.agents[0], at)) return;
           if (job.to.chat === this.orch.conversation.id) sent.during = job;
         }
-        if (sent.priority && this.orch.running && (!this.job || this.orch.integratingJob)) return this.sendAhead(sent);
+        if (sent.priority && this.orch.running && (!this.job || this.orch.integratingJob)) return this.sendAhead(sent, at);
         if (this.job || this.orch.running) {
           const first = this.queue.findIndex((item) => item.handoff);
           // Resolve display labels once, not on every streaming update.
@@ -173,7 +173,7 @@ export class ChatSession {
           this.begin(!!item.phone, item.at);
           return this.start(item);
         }
-        return this.sendAhead(item);
+        return this.sendAhead(item, item.at);
       }
       case 'retract':
         // Read meanwhile, or back already: nothing to return.
@@ -212,7 +212,7 @@ export class ChatSession {
   }
 
   private start(m: SendRequest): Promise<void> {
-    return this.orch.send(m.text, m.prefs, undefined, m.addressees, undefined, m.during && this.deps.desk?.notice(m.during));
+    return this.orch.send(m.text, m.prefs, undefined, m.addressees, undefined, m.during && this.deps.desk?.notice(m.during), this.workAt);
   }
 
   begin(phone: boolean, at: number): void {
@@ -281,7 +281,7 @@ export class ChatSession {
    * a busy one gets a copy tied to its active run (D6). Several or everyone: each one
    * that way (D7 a). Nothing waits in the queue, and other chats are untouched.
    */
-  private async sendAhead({ text, prefs, addressees }: SendRequest): Promise<void> {
+  private async sendAhead({ text, prefs, addressees }: SendRequest, at: number): Promise<void> {
     const id = randomUUID();
     // Written into turns in the order sent (P01S04C03): a correction sent while the router still places the message
     // before it must not reach the agent first. `busy`: its busy recipients once found, none if it doesn't get that far.
@@ -304,7 +304,7 @@ export class ChatSession {
       }
       // Busy recipients keep a pending copy. Others answer aside, read-only, even when the work ended while the
       // router was choosing: what was sent ahead keeps its rules.
-      const idle = r.to.filter((agent) => !this.orch.hang(id, text, agent, sent, r.together, r.gone));
+      const idle = r.to.filter((agent) => !this.orch.hang(id, text, agent, sent, r.together, r.gone, at));
       found(r.to.filter((agent) => !idle.includes(agent)));
       this.persist();
       this.changed();

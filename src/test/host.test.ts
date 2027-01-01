@@ -3824,6 +3824,8 @@ numberTest('stop across: only the writer claims once and a withdrawn request can
 // Exercise the disk protocol with real sessions. Gate the mock adapter at observable
 // boundaries so a second send, an early wake or an edit under the wrong policy is visible.
 for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft', 'permissions', 'route', 'original', 'original failed',
+  'spoken stop', 'spoken number', 'spoken absent', 'spoken relay', 'spoken ahead', 'spoken suggestion',
+  'spoken bare', 'spoken suffix', 'spoken card', 'spoken card relay', 'spoken card newer', 'spoken card other', 'spoken card text',
   'stop late', 'stop take', 'stop tab', 'stop across', 'across queue', 'across newer', 'across relay', 'across save', 'across future',
   'private to tool', 'private to tool restored', 'private to silent', 'private to error', 'private to silent restored', 'private to error restored',
   'private from tool', 'private from tool restored', 'private from silent', 'private from error', 'private from silent restored', 'private from error restored',
@@ -3856,7 +3858,7 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
     const create = () => new ChatSession('panel', { ...prefs }, {
       adapters, router: new Router(() => ({ classifier: 'heuristic', affinity: {}, models: {}, strengths: {} }), adapters, () => cwd),
       desk, log: { info: record, error: record }, cwd: () => cwd, available, limits: () => ({}),
-      onLimits: no, onRunEnd: no, onExhausted: no, maxHandoffs: () => check.startsWith('across') ? 3 : 0, maxIterations: () => 1,
+      onLimits: no, onRunEnd: no, onExhausted: no, maxHandoffs: () => check.startsWith('across') || check.startsWith('spoken') ? 3 : 0, maxIterations: () => 1,
     }, store, no, no, no);
     const calls: { role: string; text: string; agent: string; access: string }[] = [];
     const results: any[] = [];
@@ -3886,7 +3888,7 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
     for (const c of [src, dst]) {
       c.name = c === src ? 'Source' : 'Target';
       c.messages.push({ id: 'u', role: 'user', createdAt: 1, status: 'done', parts: [{ type: 'text', text: 'Original' }] });
-      for (const agent of available()) c.messages.push({ id: agent, agent, role: 'agent', replyTo: 'u',
+      for (const agent of check === 'spoken stop' ? ['claude'] : available()) c.messages.push({ id: agent, agent, role: 'agent', replyTo: 'u',
         status: 'done', createdAt: c.messages.length + 1, parts: [{ type: 'text', text: 'previous' }] });
       if (c === privateSide?.orch.conversation && check.endsWith('restored'))
         c.messages.at(-1)!.questions = [{ id: 'form', status: 'answered', questions: [
@@ -3928,6 +3930,7 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
     };
     let aborted = 0, ended = 0, sent = false;
     const originalFails = check === 'original failed';
+    const askForChat = check.startsWith('spoken card');
     const failed = !originalFails && check.endsWith(' failed') || check === 'retry queued';
     const after = check.startsWith('tell') ? 'tell' : 'go';
     const task = 'X'.repeat(check === 'route' ? 4000 : 1);
@@ -3937,6 +3940,7 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
     const outcomes = new Map<string, string>();
     for (const agent of available()) adapters[agent] = {
       id: agent, memberQuestions: true, standing: {}, detect: async () => ({ id: agent, installed: true }),
+      userQuestions: () => askForChat ? 'interactive' : undefined,
       async run(req, _emit, signal) {
         const text = req.turn!.task;
         const role = req.once ? sessions.flatMap(s => s.orch.conversation.messages)
@@ -3946,6 +3950,35 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
         const tool = (name: 'hand_over' | 'report_back', args: object) => new Promise<any>(resolve => {
           req.memberTool!(name, args, value => { resolve(value); return true; });
         });
+        if (check.startsWith('spoken')) {
+          if (text.includes('TARGET_WAIT')) {
+            await new Promise<void>(done => signal.addEventListener('abort', () => done(), { once: true }));
+            aborted++;
+            return { ok: false, text: '', stopped: true };
+          }
+          if (text.includes('SENDER_WAIT')) {
+            await gate;
+            return { ok: true, text: 'done' };
+          }
+          if (agent === 'claude' && askForChat && text.includes('Stop next door')) {
+            // Exercise the live form. Option IDs are intentionally unrelated to chat numbers.
+            const finish = req.askUser!([{ id: 'chat', prompt: 'Which chat?', multiple: false, allowOther: true,
+              options: [{ id: 'a', label: '#2 Target' }, { id: 'b', label: '#12 Other' }] }], () => true);
+            const q = a.orch.conversation.messages.at(-1)!.questions!.at(-1)!;
+            const choice = check === 'spoken card text' ? { options: [], text: '2' } :
+              { options: [check === 'spoken card other' ? 'b' : 'a'] };
+            a.orch.questions.answer(q.id, { answers: { chat: choice } });
+            finish(true);
+            assert.equal(q.status, 'answered');
+          }
+          if (agent === 'claude' && (check === 'spoken relay' || check === 'spoken card relay' || check === 'spoken suggestion'))
+            return { ok: true, text: '@codex please stop #2' };
+          // A second member or reordered arguments must see the same receipt.
+          results.push(await tool('hand_over', { mode: 'stop', chat: 2 }));
+          if (check === 'spoken stop') results.push(await tool('hand_over', { chat: 2, mode: 'stop' }));
+          if (check === 'spoken absent') results.push(await tool('hand_over', { chat: 99, mode: 'stop' }));
+          return { ok: true, text: 'checked' };
+        }
         if (check.startsWith('across') && role === 'local') {
           if (text.includes('RELAY') && agent === 'claude') {
             await gate;
@@ -4001,7 +4034,10 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
           ended++;
           return { ok: false, stopped: true, text: '' };
         } else if (role === 'do') {
-          if (tryTake) return { ok: false, text: '', error: 'test failure' };
+          if (tryTake) {
+            if (check === 'stop take') attempts.push(await tool('hand_over', { mode: 'stop', chat: 1 }));
+            return { ok: false, text: '', error: 'test failure' };
+          }
           if (check.startsWith('unwatch')) await gate;
           if (failed) return { ok: false, text: '', error: 'FAILED' };
           if (check.startsWith('original')) {
@@ -4013,6 +4049,7 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
             if (check === 'save') await gate;
           }
         } else if (role === 'judge' && tryTake) {
+          if (check === 'stop take') attempts.push(await tool('hand_over', { mode: 'stop', chat: 2 }));
           attempts.push(await tool('hand_over', { take: true }));
         } else if (role === 'judge' && check === 'retry queued') {
           hold();
@@ -4048,6 +4085,61 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
         assert.match(receipts.at(-1)!.text, /ONLY_PUBLIC/);
       }
       assert.doesNotMatch(JSON.stringify([other, calls, logs, raw]), /NEVER_SEND_ANSWER|\bQ7\b/);
+      return;
+    }
+    if (check.startsWith('spoken')) {
+      const stop = t.mock.method(desk, 'stopAcross');
+      const sent = Date.now() - 5000;
+      const message = (text: string, priority = false) => a.run({
+        type: 'send', text, to: ['claude'], priority, prefs: { ...prefs, autonomy: 'readonly' },
+      }, false, sent);
+      if (check === 'spoken absent') {
+        await store.remove(dst.id);
+        await send(a, 'Stop #2 and #99');
+        assert.deepEqual(results, [{ error: 'absent' }, { error: 'absent' }]);
+      } else if (check === 'spoken number' || check === 'spoken suggestion' || check === 'spoken card other') {
+        const texts = check === 'spoken number' ? ['Stop #12', 'Stop next door', '12', '2 minutes', '#20'] :
+          [askForChat ? 'Stop next door' : 'Describe #2'];
+        for (const text of texts) await send(a, text);
+        assert.equal(results.length, texts.length);
+        assert.ok(results.every(r => r.error));
+      } else {
+        const relay = check === 'spoken relay', delayed = relay || check === 'spoken ahead';
+        const newer = delayed || check === 'spoken card newer';
+        if (relay || check === 'spoken card relay') adapters.claude.handsOver = false;
+        await store.use(src, async () => {
+          const waiting = delayed ? message('SENDER_WAIT') : undefined;
+          if (delayed) {
+            await until(() => calls.length === 1, 'sender busy');
+            await message('Stop #2', !relay);
+            assert.equal(a.queue.length, relay ? 1 : 0);
+          }
+          await store.use(dst, async () => {
+            const target = b.run({ type: 'send', text: 'TARGET_WAIT', prefs, to: ['claude'] }, false, sent + (newer ? 1 : -1));
+            await until(() => calls.some(c => c.text.includes('TARGET_WAIT')), 'target running');
+            if (delayed) release();
+            else await message(askForChat ? 'Stop next door' : check === 'spoken bare' ? '2' : check === 'spoken suffix' ? '2 號' : 'Stop #2');
+            await until(() => !!results.length && !a.orch.running, 'stop received');
+            assert.equal(stop.mock.callCount(), 1);
+            assert.deepEqual(stop.mock.calls[0].arguments, [dst.id, sent]);
+            assert.equal(results[0].state, newer ? 'newer' : 'stopped');
+            assert.equal(aborted, newer ? 0 : 1);
+            if (relay || check === 'spoken card relay') assert.equal(calls.at(-1)!.agent, 'codex');
+            if (check === 'spoken stop') assert.deepEqual(results[1], results[0]);
+            if (newer) b.orch.halt();
+            await target;
+          });
+          await waiting;
+        });
+      }
+      if (check === 'spoken card') {
+        await send(a, 'Stop a different chat');
+        assert.ok(results[1].error, 'a new request cannot borrow the previous form');
+        assert.equal(stop.mock.callCount(), 1);
+      }
+      if (results[0]?.error) assert.equal(stop.mock.callCount(), 0);
+      assert.equal(cards().length, 0);
+      assert.equal((await desk.files.list()).length, 0);
       return;
     }
     if (check.startsWith('across')) {
@@ -4165,9 +4257,15 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
     }
     if (check === 'stop late' || check === 'stop take' || check === 'stop tab' || check === 'stop across') {
       tryTake = check === 'stop take';
+      const forbidden = tryTake ? t.mock.method(desk, 'stopAcross') : undefined;
       await send();
       const id = latest();
       await until(() => count(tryTake ? 'take' : 'do'), 'waiting for the abort signal');
+      if (forbidden) {
+        assert.equal(attempts.length, 3);
+        assert.ok(attempts[0].error && attempts[1].error);
+        assert.equal(forbidden.mock.callCount(), 0);
+      }
       // Delay receipt, not the sender. The card must not promise a stop before the adapter exits.
       const blocked = check === 'stop late' ? t.mock.method(desk as any, 'acknowledge', async () => {}) : undefined;
       if (check === 'stop tab') await desk.close(dst.id);
