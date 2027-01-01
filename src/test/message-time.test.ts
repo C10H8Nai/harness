@@ -68,12 +68,16 @@ test('hand over: what the sender’s card says, word for word', () => {
     ['paused', { stage: 'done' }, '重開過，停在 #2 做完、這邊還沒接手。說「繼續」就接著做'], ['paused', { stage: 'here' }, '重開過，停在這邊接手到一半。說「繼續」就接著做'],
   ];
   for (const [state, v, text] of says) assert.equal(jobState(2, view(state, v)), text, state);
+  assert.equal(jobState(2, view('draft', { later: true })), '排好了，這邊做完就交給 #2');
+  assert.equal(jobState(2, view('declined', { later: true })), '已取消，#2 沒有開始');
+  assert.equal(jobState(2, view('gaveup', { later: true })), '這邊沒做完，#2 沒有開始');
   const codes = Object.keys(t().job.from) as JobSight[];
   assert.deepEqual(codes.filter((code) => !says.some(([state]) => state === code)), [], 'no code is left out of the table');
 
   // Every language has a line for every code, and no word of it is a value that isn't there.
   for (const locale of ['en', 'ru', 'zh-tw'] as const) {
     setLocale(locale);
+    for (const code of ['draft','declined','gaveup','stopped'] as const) assert.match(jobState(2, view(code, { later: true })), /#2/);
     assert.doesNotMatch(jobState(2, view('proposed')), / {2}/, 'nobody is named before somebody has it');
     // Out of quota before it began: nothing failed, and there is nobody to name.
     assert.equal(jobState(2, view('failed', { here: 'claude', fails: [dry] })), { en: '#2 is out of quota. Claude here is on it',

@@ -8069,6 +8069,66 @@ test('hand-over: fresh requires a name and handoff, never an existing destinatio
     assert.ok(!handRequest({ ...args, ...extra }), JSON.stringify(extra));
 });
 
+test('hand-over: later and start are separate operations for existing chats only', async () => {
+  const { handRequest } = await import('../core/jobs');
+  const queued = { chat: 2, task: 'next', when: 'later' };
+  assert.ok(handRequest(queued));
+  assert.ok(handRequest({ ...queued, mine: 'first' }));
+  assert.ok(handRequest({ chat: 2, start: false }));
+  assert.ok(handRequest({ chat: 2, start: true, task: 'updated' }));
+  for (const args of [{ ...queued, when: 'now' }, { ...queued, start: true }, { ...queued, mode: 'draft' },
+    { fresh: true, name: 'new', when: 'later', task: 'new' }, { start: true }, { chat: 2, start: false, task: 'ignore' },
+    { chat: 2, start: true, task: ' ' }, { chat: 2, start: true, member: 'gemini' }, { chat: 2, start: true, task: 'x'.repeat(4001) }])
+    assert.ok(!handRequest(args), JSON.stringify(args).slice(0, 100));
+});
+
+test('hand-over: reminders are short and a late lookup cannot release another turn’s work', async () => {
+  const { session, send, calls } = memberSession('full', false, {
+    logs: [], otherChats: async () => [peer], readChat: async () => exampleChat,
+  });
+  const held = { id: 'held', from: { reply: 'other' }, to: { number: 2 }, task: 'START_' + 'x'.repeat(200) + '_TAIL' };
+  const released: string[] = [];
+  let reads = 0;
+  Object.assign((session.orch as any).deps, { jobs: async () => ({}), scheduled: {
+    list: async () => ++reads === 1 ? [held] : [{ ...held, id: 'parallel', to: { number: 3 } }],
+    release: async (_: ChatMessage, id: string) => { released.push(id); return { sent: true }; },
+  } });
+  const run = send('@claude check');
+  await eventually(() => calls.length === 1, 'turn');
+  const { req, finish } = calls[0];
+  for (const chat of [3, 2]) await new Promise<void>(resolve => req.memberTool!('hand_over',
+    { chat, start: true }, () => { resolve(); return true; }));
+  finish();
+  await run;
+  assert.deepEqual(released, ['held']);
+  assert.match(req.prompt, /START_x{100}/);
+  assert.doesNotMatch(req.prompt, /_TAIL/);
+  assert.equal(held.task.length, 211);
+});
+
+test('hand-over: a pending job is invisible on phone and cannot be released by a recipient, reader, answer, negotiation or retry', async () => {
+  const { session, calls } = memberSession('full', false, { logs: [], otherChats: async () => [peer], readChat: async () => exampleChat });
+  const attempts: string[] = [];
+  const wrong = async () => { attempts.push('release'); return { sent: true }; };
+  Object.assign((session.orch as any).deps, { jobs: wrong, scheduled: {
+    list: async () => [{ id: 'q', to: { number: 2 }, task: 'PENDING' }], release: wrong,
+  } });
+  for (const role of ['phone','do','judge','take','talk','weigh','mine','answer','read','on','his','nudge'] as const) {
+    const index = calls.length;
+    const work = role === 'phone' ? session.run({ type: 'send', prefs: session.prefs, text: '@claude ping', phone: true }, true) :
+      session.orch.runJob({ job: role, role, message: 'test-' + role, text: 'check', who: 'claude',
+        to: 'claude', prefs: session.prefs, decide: wrong });
+    await eventually(() => calls.length > index, role);
+    const { req, finish } = calls[index];
+    assert.doesNotMatch(req.prompt, /PENDING/);
+    if (req.memberTool) await new Promise<void>(resolve => req.memberTool!('hand_over',
+      { chat: 2, start: true }, () => { resolve(); return true; }));
+    finish();
+    await work;
+    assert.deepEqual(attempts, [], role);
+  }
+});
+
 test('hand-over: context pressure is per member, changes the roster once and only warns on desktop turns', async () => {
   const p = prompts();
   const full = { ...peer, near: ['codex'] };
@@ -8161,14 +8221,17 @@ test('hand-over: only an accepted steering message replaces the source, never a 
   const { session, conv, send, ask, calls } = memberSession('full', false, {
     logs: [], otherChats: async () => [peer], readChat: async () => exampleChat,
   });
-  const seen: string[] = [];
-  Object.assign((session.orch as any).deps, { jobs: async (_owner: ChatMessage, source: ChatMessage) => {
+  const seen: string[] = [], released: string[] = [];
+  Object.assign((session.orch as any).deps, { scheduled: {
+    list: async () => [{ id: 'queued', to: { number: 2 }, task: 'NEXT' }],
+    release: async (m: ChatMessage) => { released.push(m.id); return { sent: true }; },
+  }, jobs: async (_owner: ChatMessage, source: ChatMessage) => {
     seen.push(messageText(source));
     return { sent: true };
   } });
   const attempt = async (index: number) => {
     const tool = calls[index].req.memberTool;
-    if (tool) for (const args of [{ chat: 2, task: 'other' }, { fresh: true, name: 'New', task: 'handoff' }])
+    if (tool) for (const args of [{ chat: 2, start: true }, { chat: 2, task: 'other' }, { fresh: true, name: 'New', task: 'handoff' }])
       await new Promise<void>(resolve => tool('hand_over', args, () => { resolve(); return true; }));
   };
   const warmup = send('@codex start');
@@ -8211,6 +8274,7 @@ test('hand-over: only an accepted steering message replaces the source, never a 
   await extra(session.orch.fix(review.id, session.prefs));
   await extra(session.orch.rerun(work.id, session.prefs, false));
   assert.equal(calls.length, 7);
+  assert.deepEqual(released, [work.id, work.id]);
   assert.deepEqual(seen, ['@claude first', '@claude first', 'NEW_SOURCE', 'NEW_SOURCE']);
 });
 

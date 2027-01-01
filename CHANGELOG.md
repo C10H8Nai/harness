@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Continue in a new chat.** Ask for a fresh chat to take over or combine two handoffs. It starts in the background with the current settings. Click its number on the card to open it.
+- **Line up work for another chat.** Hand it over after review or when a previous chat returns its result. The card survives a reload. When chats agree to work in sequence, the second starts only after the first finishes and saves its result.
 
 - **Stop another chat.** Type `#` and click **■** beside a running chat, even while this one is busy. This stops the work and clears messages and jobs queued before the click. Work requested later stays in place. You can also say `Stop #2` on desktop. If you omit the number, select the chat when asked or reply with its number. Members act when they read the request, but work assigned after you sent it is protected. For an immediate request, click **■**.
 

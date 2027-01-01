@@ -402,6 +402,12 @@ export const en = {
       exit: 'run interrupted', timeout: 'timed out', quota: 'out of quota', blocked: 'blocked', silent: 'ended without delivering',
       unsaved: 'record not saved', gone: 'window closed', mute: 'no response', his: 'you took over', other: 'not finished',
     },
+    later: {
+      send: 'Hand over now', decline: 'Cancel',
+      ready: (n: number) => `Lined up. #${n} gets it when this chat is done`,
+      cancelled: (n: number) => `Cancelled. #${n} never started`,
+      failed: (n: number) => `This chat did not finish. #${n} never started`,
+    },
     actions: { send: 'Send', decline: 'Don’t send', withdraw: 'Take back', stop: 'Stop this job', unwatch: 'Stop waiting', open: (n: number) => `Open #${n}` },
     queued: (n: number) => `Job from #${n}`,
     remove: 'Remove',

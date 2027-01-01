@@ -68,12 +68,17 @@ export interface JobTurn {
   replyTo?: string; mark?: JobMark; message: string;
   once?: boolean;
   userText?: string;
+  ordered?: boolean;
   retrySend?: boolean;
   decide?: (args: unknown) => Promise<object>;
   reportedBy?: () => string | undefined;
   report?: (args: unknown, message: string) => Promise<object>;
 }
 export interface OrchestratorDeps {
+  scheduled?: {
+    list(c: Conversation): Promise<{ id: string; from: { reply: string }; to: { number: number }; task: string }[]>;
+    release(owner: ChatMessage, id: string, args: unknown): Promise<object>;
+  };
   jobs?: (owner: ChatMessage, source: ChatMessage, args: unknown, readonly: boolean, sentAt?: number) => Promise<object>;
   adapters: Record<AgentId, AgentAdapter>;
   router: Router;
@@ -401,7 +406,7 @@ export class Orchestrator {
   private readonly sentAt = new WeakMap<ChatMessage | Followup, number>();
   private readonly sources = new WeakMap<ChatMessage, ChatMessage>();
   private readonly transfer = new WeakMap<ChatMessage, ChatMessage>();
-  private job?: JobTurn & { stopped?: boolean; unsent?: true; noTools?: boolean };
+  private job?: JobTurn & { stopped?: boolean; unsent?: true; noTools?: boolean; missedHandoff?: true };
 
   private jobTools(agent: AgentId, phone = this.deps.fromPhone?.()) {
     const shared = this.deps.jobs && this.deps.chats && !phone;
@@ -470,21 +475,22 @@ export class Orchestrator {
           const reply = await this.dispatch({ route, task: o.text, kind: 'answer', replyTo: user ? user.id : o.replyTo,
             contextUntil: start - 1, seenAfter: user ? start : start - 1 });
           // Keep the job active through the relay, including the read-only failure report.
-          if (o.role === 'last') await this.relay([reply], o.prefs);
+          if (o.role === 'last' || o.ordered) await this.relay([reply], o.prefs);
         } finally {
           this.settle();
         }
       }
       const runs = messages.slice(start).filter(m => m.jobRun?.id === o.job);
-      // A delivered result belongs to its author, not an earlier failed worker or a later optional handoff.
+      // A source-first job must also complete every requested relay. Other jobs
+      // keep the original delivery even when a later optional handoff failed.
       // Autopilot can start another team iteration, invalidating an earlier check.
       const delivery = o.reportedBy?.();
       const reported = delivery && runs.find(m => m.id === delivery);
-      const msg = reported && (o.to || reported === runs.at(-1)) ? reported :
+      const msg = !o.ordered && reported && (o.to || reported === runs.at(-1)) ? reported :
         runs.find(m => m.status !== 'done') ?? runs.filter(m => m.agent === o.who).at(-1);
       const stopped = this.job.stopped || runs.some(m => this.cutShort(m)) || msg?.status === 'stopped';
       const status = stopped ? 'stopped' : msg?.status === 'done' ? 'done' : 'error';
-      return { who: msg?.agent ?? o.who, status, message: msg?.id ?? '', unsent: runs.length === 1 ? this.job.unsent : undefined,
+      return { who: msg?.agent ?? o.who, status, missedHandoff: this.job.missedHandoff, message: msg?.id ?? '', unsent: runs.length === 1 ? this.job.unsent : undefined,
         worked: runs.some(m => m.parts.some(p => p.type === 'tool' || p.type === 'text' && !!p.text.trim())),
         canReport: this.canAskMembers(o.who) && !this.job.noTools,
         why: msg?.outOfQuota ? 'quota' as const : /timeout|timed out/i.test(msg?.error ?? '') ? 'timeout' as const : 'exit' as const,
@@ -1847,7 +1853,7 @@ export class Orchestrator {
   private async relay(replies: ChatMessage[], prefs: Prefs, startRound = 0): Promise<void> {
     const max = this.deps.maxHandoffs();
     // Stopped while the follow-ups sent ahead to one of them were read (P01S04 D6): nobody takes the turn.
-    if (this.job?.stopped || this.halting || max <= 0 || replies.some((m) => this.halted.has(m))) return;
+    if (this.job?.stopped || this.halting || max <= 0 && !this.job?.ordered || replies.some((m) => this.halted.has(m))) return;
     const ac = this.track(); // keeps the chat "running" between rounds and lets Stop end the relay
     try {
       for (let round = startRound; ; round++) {
@@ -1856,7 +1862,10 @@ export class Orchestrator {
         const notices = t().notices;
         const waiting = [...asks].map(([agent, from]) => notices.calledBy(agentName(agent), senders(from))).join(', ');
         const anchor = replies[replies.length - 1].id;
-        if (round >= max) return this.notice(notices.handoffLimit(max, waiting), anchor);
+        if (round >= max) {
+          if (this.job?.ordered) this.job.missedHandoff = true;
+          return this.notice(notices.handoffLimit(max, waiting), anchor);
+        }
         // Keep the original replies and round budget. A queued handoff is never sent as a user prompt.
         const enqueue = this.job ? undefined : this.deps.enqueueHandoff;
         if (enqueue && !this.deps.fromPhone?.() && (this.deps.hasQueued() || this.holding || [...asks.keys()].some((id) => this.sideRuns.has(id)))) {
@@ -1881,7 +1890,10 @@ export class Orchestrator {
         if (!enqueue || this.deps.fromPhone?.()) {
           await Promise.all([...asks.keys()].map((agent) => this.sideRuns.get(agent)));
           if (ac.signal.aborted) return;
-          if (this.deps.hasQueued()) return this.notice(notices.handoffDeferred(waiting), anchor);
+          if (this.deps.hasQueued()) {
+            if (this.job?.ordered) this.job.missedHandoff = true;
+            return this.notice(notices.handoffDeferred(waiting), anchor);
+          }
         }
         replies = await Promise.all([...asks].map(([agent, from]) => this.handoff(agent, from, prefs)));
       }
@@ -1928,6 +1940,8 @@ export class Orchestrator {
       }
     }
     if (skipped.size) {
+      // A delivery before a requested review cannot release the peer if the review never ran.
+      if (this.job?.ordered) this.job.missedHandoff = true;
       const notices = t().notices;
       const list = [...skipped]
         .map((a) => `${agentName(a)}${leftOut.includes(a) ? notices.leftOut : busy.has(a) ? notices.busy : this.exhausted(a) ? notices.outOfQuota(formatReset(this.exhausted(a))) : this.barred(a, access) ? ` (${this.lacks(a, access)})` : ''}`)
@@ -1950,7 +1964,7 @@ export class Orchestrator {
     // Only a direct desktop turn without the tool may pass its source, and only one hop.
     const source = from.length === 1 ? this.transfer.get(from[0]) : undefined;
     return this.dispatch({
-      source, relayed: !!source,
+      source, relayed: true,
       route,
       kind: 'answer',
       replyTo: from[0].id,
@@ -2026,10 +2040,27 @@ export class Orchestrator {
     const readonly = shownAutonomy(this.deps.currentPrefs?.() ?? { mode: 'auto', autonomy: route.autonomy },
       this.deps.discussionAutonomy?.()) === 'readonly';
     if (job?.stopped) ac.abort();
+    // Bind the oldest item for each destination to this turn. A stale answer or
+    // double click must not release the next item after the first was cancelled.
+    const schedule = this.deps.scheduled;
+    const canRelease = () => !o.side && !o.answering && (job ? job.role === 'last' :
+      !!this.sources.get(msg) || o.relayed || o.kind === 'report' || msg.parts.some(p => p.type === 'wake'));
+    const pending = schedule && eligible && hand && canRelease() ? await schedule.list(conv).catch(() => []) : [];
     const member = eligible && this.canAskMembers(route.agent) && o.kind !== 'review' ?
       this.members.open(route.agent, msg, eligible, ac.signal, async (name, args) => {
         const source = this.sources.get(msg);
         if (tools.includes(name) && !ac.signal.aborted && this.conversation === conv && !this.deps.fromPhone?.()) {
+          if (name === 'hand_over' && args && typeof args === 'object' && 'start' in args) {
+            if (!schedule || !canRelease() || args.start === false && (!source || o.relayed))
+              return { error: 'Cannot release or cancel work from this turn.' };
+            // A timer resumes the original CLI without a second dispatch.
+            const chat = (args as { chat?: unknown }).chat;
+            const woke = msg.parts.some(p => p.type === 'wake');
+            let item = (woke ? await schedule.list(conv) : pending).find(j => j.to.number === chat);
+            // A single turn can line up and finish the work. Never adopt a concurrent turn's new job.
+            if (!item && !woke) item = (await schedule.list(conv)).find(j => j.to.number === chat && j.from.reply === msg.id);
+            return item ? schedule.release(msg, item.id, args) : { error: 'No work lined up for that chat.' };
+          }
           if (name === 'hand_over' && job && (job.role === 'judge' || job.role === 'weigh') && job.who === route.agent && job.decide)
             return job.decide(args);
           if (name === 'report_back' && job && ['do','talk','on','his','answer','take','mine','nudge'].includes(job.role) && job.who === route.agent && job.report) {
@@ -2086,6 +2117,7 @@ export class Orchestrator {
         // Worded now, so a run that waits for its CLI says them in the language of the moment it was sent.
         const timers = session ? this.restoredTimers(route.agent, session.id) : [];
         const notes = [timers.length && prompts().timersBack(timers.map((x) => x.id)), o.side && prompts().sideNote, togetherNote(o.parallel), o.followup && prompts().followupNote,
+          ...pending.map(j => prompts().jobLater(j.to.number, truncate(j.task, 120))),
           hand && nearLimit(session?.context) && prompts().selfNear,
           job?.role === 'do' && !job.to && prompts().jobTeam]
           .filter((n): n is string => !!n);
