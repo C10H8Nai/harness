@@ -555,8 +555,8 @@ export const zhTW: Strings = {
     chats: {
       only: (name: string) => `只有 ${name} 說過話，兩位以上才能問`,
       none: '還沒有人說過話，兩位以上才能問',
-      elsewhere: (n: number) => `#${n} 開在另一個視窗`,
-      closed: (n: number) => `#${n} 沒開著，可以從歷史清單打開`,
+      silent: (n: number) => `#${n} 沒有回應，請自己切過去`,
+      ready: (n: number) => `已選好 #${n} 那一頁，請切到那個視窗`,
     },
     shared: { busy: '其他視窗使用中', conflict: '衝突副本，僅供檢視', broken: '部分歷史紀錄無法讀取。', numbers: '對話編號檔讀不到，新對話先不編號。對話內容不受影響。', removed: '這段對話已刪除。', occupied: '這段對話正在另一個視窗使用中', retry: '重試存檔' },
     chatNotFound: '找不到這個對話。',

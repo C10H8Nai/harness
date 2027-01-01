@@ -3268,7 +3268,7 @@ async function desktopFixture(t: import('node:test').TestContext) {
   } as any, vscode.window.createOutputChannel() as any, join(dir, 'private'));
   const store = ctrl['store'];
   const shared = store.shared!;
-  const remote = new OpenChats(shared.dir);
+  const remote = new OpenChats(shared.dir, 'untitled:7');
   t.after(async () => {
     await remote.dispose();
     await ctrl.shutdown();
@@ -3426,13 +3426,52 @@ numberTest('C02 desktop: hidden tabs register, keep their marks and resolve link
   panel.dispose();
   await settled();
   assert.deepEqual(await store.windows!.read(), new Set([a.id]));
+  // P01S34C04: a window that doesn't listen, one VS Code can't go to, then one it can.
+  const said = vscode.mock.infos;
   await remote.update([b.id]);
   await click();
-  assert.equal(vscode.mock.infos.at(-1), i18n().host.chats.elsewhere(number));
+  assert.equal(said.at(-1), i18n().host.chats.silent(number));
+  const asked: string[] = [], opened: any[] = [];
+  await remote.listen(async id => { asked.push(id); return true; });
+  const open = (fn: (...a: any[]) => void) => vscode.mock.commands.set('vscode.openFolder', fn);
+  t.after(() => vscode.mock.commands.delete('vscode.openFolder'));
+  open(() => { throw new Error('gone'); });
+  await click();
+  assert.equal(said.at(-1), i18n().host.chats.ready(number));
+  const count = said.length;
+  open((uri, options) => {
+    opened.push([uri.toString(), options]);
+    for (const fn of vscode.mock.onWindowState) fn({ focused: false });
+  });
+  await click();
+  assert.deepEqual([asked, said.length], [[b.id, b.id], count]);
+  assert.deepEqual(opened, [[vscode.Uri.parse('untitled:7').toString(), { forceNewWindow: true, noRecentEntry: true }]]);
+  assert.equal(ctrl['sidebar'].orch.conversation.id, a.id, 'nothing opens here while another window has it');
+  assert.deepEqual(readdirSync(join(store.shared!.dir, 'collab', 'v1', 'show')), []);
+
+  // The other way round: this window is asked for a tab VS Code hasn't loaded since a restart, then for one it lacks.
+  const groups = vscode.window.tabGroups as any;
+  groups.all = [{ viewColumn: 2, tabs: [{ label: 'notes.md' }, { label: '#' + number + ' database', input: { viewType: 'mainThreadWebview-harness.panel' } }] }];
+  t.after(() => { delete groups.all; vscode.mock.commands.delete('workbench.action.openEditorAtIndex'); });
+  const shown: unknown[] = [];
+  vscode.mock.commands.set('workbench.action.openEditorAtIndex', at => shown.push(at));
+  assert.equal(await remote.show(store.windows!.id, b.id), true);
+  assert.deepEqual([vscode.mock.executed.at(-2), shown], ['workbench.action.focusSecondEditorGroup', [1]]);
+  // At work in the background, it still has that tab: no second one.
+  running = true;
+  assert.ok(ctrl['owner'](b.id) === local && !local.panel);
+  const panels = vscode.mock.panels.length;
+  assert.equal(await remote.show(store.windows!.id, b.id), true);
+  assert.deepEqual([shown, vscode.mock.panels.length], [[1, 1], panels]);
+  running = false;
+  delete groups.all;
+  assert.equal(await remote.show(store.windows!.id, b.id, 300), false);
+
+  // Open nowhere: it opens here.
   await remote.update([]);
   await click();
-  assert.equal(vscode.mock.infos.at(-1), i18n().host.chats.closed(number));
-  assert.equal(ctrl['sidebar'].orch.conversation.id, a.id);
+  assert.ok(ctrl['owner'](b.id)?.panel);
+  assert.deepEqual([vscode.mock.panels.length, said.length], [panels + 1, count]);
 });
 
 numberTest('C02 host: real store, private vs missing, phone vs desktop and bytes reaching a separate reader', async t => {
@@ -5757,7 +5796,11 @@ for (const action of ['withdraw', 'stop', 'unwatch and close', 'phone stop', 're
             observer['bindPanel'](tab, panel as any);
             observer['connectPanel'](tab, panel as any);
             await observer['openChat'](tab, dst.id, false);
-          } else await panels[0].webview.send({ type: 'job', chat: src.id, job: id, action: 'open' });
+          } else {
+            // No window has its tab any more, so the card opens it here instead of going there (P01S34C04).
+            await other['store'].windows!.update([]);
+            await panels[0].webview.send({ type: 'job', chat: src.id, job: id, action: 'open' });
+          }
           const seen = await until(() => observer['owner'](dst.id), 'observer opened');
           const state = () => observer['viewState'](seen, true);
           await until(() => state().away && state().conversation.messages.some(m => m.jobRun &&

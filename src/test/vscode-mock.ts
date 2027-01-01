@@ -103,6 +103,7 @@ export const mock = {
   inputBox: undefined as string | undefined,
   infoButton: undefined as string | undefined,
   infos: [] as string[],
+  onWindowState: new Set<(s: { focused: boolean }) => void>(),
   external: [] as string[],
   /** The file or folder the next open dialog picks; undefined cancels it. */
   openDialog: undefined as string | undefined,
@@ -282,7 +283,11 @@ export const workspace = {
 const outputChannel = () => ({ info: () => {}, error: () => {}, show: () => {}, dispose: () => {} });
 
 export const window = {
-  onDidChangeWindowState: () => new Disposable(() => {}),
+  state: { focused: true },
+  onDidChangeWindowState(fn: (s: { focused: boolean }) => void) {
+    mock.onWindowState.add(fn);
+    return new Disposable(() => mock.onWindowState.delete(fn));
+  },
   tabGroups: { activeTabGroup: { viewColumn: 1 } },
   createOutputChannel: outputChannel,
   createStatusBarItem: () => ({ text: '', tooltip: '', command: '', show: () => {}, dispose: () => {} }),
@@ -338,9 +343,9 @@ export const commands = {
     mock.commands.set(id, fn);
     return new Disposable(() => mock.commands.delete(id));
   },
-  executeCommand: async (id: string) => {
+  executeCommand: async (id: string, ...args: any[]) => {
     mock.executed.push(id);
-    return mock.commands.get(id)?.();
+    return mock.commands.get(id)?.(...args);
   },
 };
 

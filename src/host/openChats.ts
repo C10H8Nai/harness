@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync, watch, type FSWatcher } from 'node:fs';
 import { mkdir, readdir, readFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { acquire, atomic } from './historyLock';
 
 const missing = (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT';
@@ -9,13 +11,18 @@ const missing = (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT';
 export class OpenChats {
   readonly id = randomUUID();
   private readonly dir: string;
+  private readonly asks: string;
+  private readonly asked = new Set<string>();
+  private watcher?: FSWatcher;
   private readonly lease: Promise<(() => void) | undefined>;
   private last = '';
   private pending = Promise.resolve();
   private closed = false;
 
-  constructor(private readonly history: string) {
+  /** `place` is the folder or workspace VS Code finds this window by. */
+  constructor(private readonly history: string, private readonly place?: string) {
     this.dir = join(history, 'collab', 'v1', 'windows');
+    this.asks = join(history, 'collab', 'v1', 'show');
     this.lease = acquire(this.key(this.id)).catch(() => undefined);
   }
 
@@ -24,7 +31,7 @@ export class OpenChats {
   /** Coalesce identical sets before queuing any disk work, including while a write is in flight. */
   update(ids: string[], tabs: string[] = []): Promise<void> {
     if (this.closed) return this.pending;
-    const key = ids.length || tabs.length ? JSON.stringify({ v: 1, jobs: 1, tabs: [...new Set(tabs)].sort(), pid: process.pid, chats: [...new Set(ids)].sort() }) : '';
+    const key = ids.length || tabs.length ? JSON.stringify({ v: 1, jobs: 1, place: this.place, tabs: [...new Set(tabs)].sort(), pid: process.pid, chats: [...new Set(ids)].sort() }) : '';
     if (key === this.last) return this.pending;
     this.last = key;
     this.pending = this.pending.then(async () => {
@@ -58,7 +65,7 @@ export class OpenChats {
 
   async windows() {
     await this.pending;
-    const ids: { id: string; mine: boolean; chats: string[]; tabs: string[]; jobs: boolean }[] = [];
+    const ids: { id: string; mine: boolean; chats: string[]; tabs: string[]; jobs: boolean; place?: string }[] = [];
     let files: string[];
     try { files = await readdir(this.dir); }
     catch (e) { return missing(e) ? ids : undefined; }
@@ -77,6 +84,7 @@ export class OpenChats {
         const item = JSON.parse(await readFile(path, 'utf8'));
         if (item?.v !== 1 || !Array.isArray(item.chats)) continue;
         ids.push({ id, mine: id === this.id, chats: item.chats.filter((c: unknown) => typeof c === 'string'), jobs: item.jobs === 1,
+          ...(typeof item.place === 'string' && { place: item.place }),
           tabs: Array.isArray(item.tabs) ? item.tabs.filter((s: unknown) => typeof s === 'string') : [] });
       } catch (e) {
         // Another reader or a closing window may already have removed this entry.
@@ -86,9 +94,47 @@ export class OpenChats {
     return ids;
   }
 
+  /** Brings up the chats other windows ask this one for. */
+  async listen(show: (chat: string) => Promise<boolean>): Promise<void> {
+    await mkdir(this.asks, { recursive: true, mode: 0o700 });
+    if (this.closed) return;
+    this.watcher = watch(this.asks, { persistent: false }, (_, name) => void (name && this.take(name, show)));
+    this.watcher.on('error', () => {});
+  }
+
+  /** A request is deleted once its chat is up, which is the answer. Left alone, the window that asked says so. */
+  private async take(name: string, show: (chat: string) => Promise<boolean>): Promise<void> {
+    if (this.closed || !name.startsWith(this.id + '.') || this.asked.has(name)) return;
+    this.asked.add(name);
+    try {
+      const path = join(this.asks, name);
+      const ask = JSON.parse(await readFile(path, 'utf8'));
+      if (ask?.v === 1 && typeof ask.chat === 'string' && await show(ask.chat)) await unlink(path);
+    } catch {
+      // Deleting it raises one more event, and the window that asked may have given up.
+    } finally { this.asked.delete(name); }
+  }
+
+  /** Has another window bring up a chat. False when it doesn't in time: an older Harness, or one that hangs. */
+  async show(window: string, chat: string, ms = 2000): Promise<boolean> {
+    const name = window + '.' + randomUUID() + '.json';
+    const path = join(this.asks, name);
+    try {
+      await mkdir(this.asks, { recursive: true, mode: 0o700 });
+      await atomic(this.asks, name, JSON.stringify({ v: 1, chat }));
+      for (const end = Date.now() + ms; Date.now() < end;) {
+        await delay(50);
+        if (!existsSync(path)) return true;
+      }
+      await unlink(path);
+      return false;
+    } catch (e) { return missing(e); }
+  }
+
   dispose(): Promise<void> {
     if (!this.closed) {
       this.closed = true;
+      this.watcher?.close();
       this.pending = this.pending.then(async () => {
         const release = await this.lease;
         if (!release) return;
