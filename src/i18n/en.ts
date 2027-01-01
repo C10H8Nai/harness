@@ -382,6 +382,7 @@ export const en = {
   job: {
     /** What stands before the other chat's link, and after it. */
     title: {
+      fresh: (who: string) => [`${who} handed this to the new `, ''],
       work: (who: string) => [`${who} handed this to `, ''],
       draft: (who: string) => [`${who} wants to hand this to `, ''],
       settle: (who: string) => [`${who} is settling the order with `, ''],

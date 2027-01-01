@@ -8060,6 +8060,40 @@ test('C02 roster: first, unchanged, renamed, undelivered, compacted, removed, ph
   }
 });
 
+test('hand-over: fresh requires a name and handoff, never an existing destination or a decision', async () => {
+  const { handRequest } = await import('../core/jobs');
+  const args = { fresh: true, name: 'Join', task: 'Continue', after: 'go' };
+  assert.ok(handRequest(args));
+  for (const extra of [{ name: '' }, { task: '' }, { chat: 2 }, { mode: 'stop' }, { mode: 'draft' },
+    { take: true }, { mine: 'work' }, { theirs: true }, { fresh: false }])
+    assert.ok(!handRequest({ ...args, ...extra }), JSON.stringify(extra));
+});
+
+test('hand-over: context pressure is per member, changes the roster once and only warns on desktop turns', async () => {
+  const p = prompts();
+  const full = { ...peer, near: ['codex'] };
+  const plain = chatNotice([peer]);
+  const warn = chatNotice([full], plain.key);
+  assert.ok(warn.text?.includes('codex ' + p.chatNear));
+  const assigned = chatNotice([{ ...full, nearOwner: 'codex' }], warn.key);
+  assert.ok(assigned.text?.includes('codex ' + p.ownerNear));
+  assert.ok(!warn.text?.includes('claude ' + p.chatNear));
+  assert.equal(chatNotice([full], warn.key).text, undefined);
+  assert.equal(chatNotice([peer], warn.key).text, plain.text);
+  const { session, calls, adapters } = memberSession('full', false, { logs: [], otherChats: async () => [peer], readChat: async () => exampleChat });
+  Object.assign((session.orch as any).deps, { jobs: async () => ({}) });
+  Object.assign(adapters.claude, { standing: {} });
+  for (const [used, limit, phone, expected] of [[69,100,false,false],[70,100,false,true],[90,100,false,true],[99,undefined,false,false],[90,100,true,false]] as const) {
+    session.orch.conversation.sessions.claude = { id: 'ctx', seen: -1, context: { used, limit } };
+    const n = calls.length;
+    const work = session.run({ type: 'send', text: '@claude work', phone, prefs: session.prefs }, phone);
+    await eventually(() => calls.length > n, 'context pressure');
+    calls[n].finish();
+    await work;
+    assert.equal(calls[n].req.turn!.notes!.includes(p.selfNear), expected);
+  }
+});
+
 test('hand-over: the rules, marks and notices follow who can send it, and a phone turn in between repeats none', async () => {
   const p = prompts();
   const { session, calls, adapters } = memberSession('full', false, { logs: [], otherChats: async () => [peer], readChat: async () => exampleChat });
@@ -8134,7 +8168,8 @@ test('hand-over: only an accepted steering message replaces the source, never a 
   } });
   const attempt = async (index: number) => {
     const tool = calls[index].req.memberTool;
-    if (tool) await new Promise<void>(resolve => tool('hand_over', { chat: 2, task: 'other' }, () => { resolve(); return true; }));
+    if (tool) for (const args of [{ chat: 2, task: 'other' }, { fresh: true, name: 'New', task: 'handoff' }])
+      await new Promise<void>(resolve => tool('hand_over', args, () => { resolve(); return true; }));
   };
   const warmup = send('@codex start');
   await eventually(() => calls.length === 1, 'warmup');
@@ -8176,7 +8211,7 @@ test('hand-over: only an accepted steering message replaces the source, never a 
   await extra(session.orch.fix(review.id, session.prefs));
   await extra(session.orch.rerun(work.id, session.prefs, false));
   assert.equal(calls.length, 7);
-  assert.deepEqual(seen, ['@claude first', 'NEW_SOURCE']);
+  assert.deepEqual(seen, ['@claude first', '@claude first', 'NEW_SOURCE', 'NEW_SOURCE']);
 });
 
 test('C09 lookup: the first turn uses a busy reader, then an eligible local reader if needed', async () => {

@@ -30,12 +30,14 @@ export const memberTools = [{
 
 const jobs = [{
   name: 'hand_over',
-  description: 'Only for an explicit desktop user request to have another chat work or stop. Omit chat to inspect open candidates. When judging a failed job, use task to retry that job or take to handle it here. Never delegate a fact lookup or an unfinished sentence. To stop another chat, use mode: stop with only the chat number given by the user. If missing, ask first. Use their selected chat or numeric reply to stop it without asking again. A change of task is a normal handover. Use result for the outcome of work already underway. Never include confidential answers.',
+  description: 'Only for an explicit desktop user request to have another chat work or stop. Omit chat to inspect open candidates or set fresh to create a new chat for a handoff. When judging a failed job, use task to retry that job or take to handle it here. Never delegate a fact lookup or an unfinished sentence. To stop another chat, use mode: stop with only the chat number given by the user. If missing, ask first. Use their selected chat or numeric reply to stop it without asking again. A change of task is a normal handover. Use result for the outcome of work already underway. Never include confidential answers.',
   inputSchema: { type: 'object', additionalProperties: false, properties: {
+    fresh: { type: 'boolean', description: 'Create one new chat to continue work. Supply name and a self-contained handoff in task, omit chat. When merging, first collect the other handoff with after: go.' },
+    name: { type: 'string', description: 'Short name of the new chat, only with fresh: true.' },
     chat: { type: 'integer', minimum: 1 },
     task: { type: 'string', maxLength: 4000, description: 'What that chat should do. It reports back and asks you questions through its own report_back, so never tell it to use ask_member for that.' },
     member: { type: 'string', description: 'Only when the user named a member.' },
-    why: { type: 'string', description: 'Required if the user did not give this number.' },
+    why: { type: 'string', description: 'Required if you chose an existing chat number the user did not give.' },
     mode: { type: 'string', enum: ['do', 'result', 'draft', 'settle', 'stop'], description: 'stop cancels earlier work and queued messages (chat only). do (default) is work to be done. result only collects what that chat was already doing. draft waits for the user. settle is a read-only proposal. To finalize use do.' },
     theirs: { type: 'boolean', description: 'Required only when finalizing after a counter-proposal. Use true to accept their order, false to keep yours.' },
     mine: { type: 'string', maxLength: 4000, description: 'Only when finalizing. Your separate share. Assign each file to exactly one chat.' },

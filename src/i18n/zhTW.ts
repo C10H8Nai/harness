@@ -362,6 +362,7 @@ export const zhTW: Strings = {
 
   job: {
     title: {
+      fresh: (who) => [`${zhPad(who, 'r')}交給新開的 `, ''],
       work: (who) => [`${zhPad(who, 'r')}交給 `, ''],
       draft: (who) => [`${zhPad(who, 'r')}想交給 `, ''],
       settle: (who) => [`${zhPad(who, 'r')}和 `, ' 談順序'],

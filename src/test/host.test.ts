@@ -4437,6 +4437,7 @@ for (const check of ['history', 'orphan', 'stop', 'retry queued', 'save', 'draft
 }
 
 for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', 'error', 'queued loss', 'running loss', 'two windows',
+  'fresh direct','fresh both','fresh draft','fresh secret','fresh archive','fresh immediate','fresh readonly','fresh save','fresh create',
   'group exhausted','group success','talk text','talk no reply','talk lost','talk remind twice','talk close source',
   'draft replace','draft revise','draft keep','draft failed','paused many','paused short','ask close source',
   'source observer','join idle','retry extra after','retry extra why','retry extra member',
@@ -4478,9 +4479,22 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
     const sessions: InstanceType<typeof ChatSession>[] = [];
     const warnings: string[] = [];
     let lookups = 0;
+    const fresh = scenario.startsWith('fresh ');
+    if (fresh) {
+      prefs.roles = { owner: 'codex' };
+      prefs.models = { codex: 'specific-model' };
+    }
     const desk = new JobDesk(store, () => sessions, () => {}, m => warnings.push(m), () => true, {
       refresh: async () => { lookups++; },
-      background: scenario === 'offline' ? () => { sessions.push(b); b.kind = 'background'; return b; } : undefined,
+      background: scenario === 'offline' ? () => { sessions.push(b); b.kind = 'background'; return b; } : fresh ? chat => {
+        const known = sessions.find(s => s.orch.conversation.id === chat.id);
+        if (known) return known;
+        const bg = session();
+        bg.kind = 'background';
+        bg.orch.load(chat);
+        sessions.push(bg);
+        return bg;
+      } : undefined,
     });
     t.after(async () => {
       desk.dispose();
@@ -4541,6 +4555,12 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
         c.messages.push({ id: agent, agent, role: 'agent', status: 'done', replyTo: 'user',
           createdAt: agent === 'claude' ? 2 : 3, parts: [{ type: 'text', text: agent + ' replied' }] });
       }
+      if (fresh && c === dst) {
+        // A team without a chosen lead falls back to the most recent speaker.
+        c.prefs = scenario === 'fresh direct' ? { ...prefs, mode: 'team', roles: {} } : prefs;
+        c.sessions.codex = { id: 'full', seen: 0, context: { used: 70, limit: 100, estimated: true } };
+        c.sessions.claude = { id: 'unknown', seen: 0, context: { used: 100 } };
+      }
       if (scenario === 'one speaker' && c === dst) {
         c.messages.at(-1)!.questions = [{ id: 'secret', status: 'answered',
           questions: [{ id: 'key', prompt: 'HIDDEN_Q', secret: true, multiple: false, allowOther: true, options: [] }],
@@ -4588,6 +4608,20 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
     const blocked = (seconds: number) => ({ updatedAt: start, exhausted: { until: start / 1000 + (scenario === 'quota unknown' ? 3600 : seconds),
       message: 'limit', unknown: scenario === 'quota unknown' || undefined } });
     if (scenario === 'quota' || scenario === 'no quota start') b.deps.limits = () => ({ codex: blocked(60) });
+    if (fresh) {
+      const peer = (await store.otherChats(src.id))!.find(x => x.number === number);
+      assert.deepEqual(peer?.near, ['codex']);
+      assert.equal(peer?.nearOwner, 'codex');
+    }
+    if (scenario === 'fresh secret') a.orch.questions.secrets.add('Login handoff');
+    const openings: any[] = [];
+    const archived = scenario === 'fresh archive';
+    const phased = archived || scenario === 'fresh immediate';
+    if (scenario === 'fresh save') {
+      const status = store.saveStatus.bind(store);
+      t.mock.method(store, 'saveStatus', (id: string) => [src.id, dst.id].includes(id) ? status(id) : 'failed');
+    }
+    if (scenario === 'fresh create') t.mock.method(desk.files, 'create', async () => { throw new Error('disk full'); });
     const quote = 'REQUEST #' + number + (scenario === 'readonly' ? '0' : '') + (scenario === 'team deliver' ? ' please @all' : ' please');
     const events: string[] = [];
     const retry = scenario === 'take closed' || scenario.startsWith('retry ') || ['third take','three failures','judge lost','last lost','nudge ok',
@@ -4632,7 +4666,25 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
           req.memberTool!(name, args, value => { resolve(value); return true; });
         });
         let text = 'ok';
-        if (group || draft || talk || paused) {
+        if (fresh) {
+          const r = req.once ? role! : 'source';
+          receivedRoles.push(r);
+          const args = { fresh: true, name: 'Login handoff', task: 'JOIN_BOTH', after: 'go' };
+          if (r === 'do') {
+            if (!(await tool('hand_over', args)).error) errors.push('recursive handoff');
+            const merged = received.task.includes('JOIN_BOTH');
+            if (archived && merged) await wait;
+            await tool('report_back', { status: 'done', text: merged ? 'NEW_RESULT' : 'FIRST_RESULT' });
+          } else if (r === 'source' && phased) {
+            replies.push(await tool('hand_over', { chat: number, task: 'WRITE_B', member: 'codex', after: 'go' }));
+          } else {
+            if (r === 'source' && scenario === 'fresh draft')
+              replies.push(await tool('hand_over', { mode: 'draft', chat: number, task: 'UNSENT', after: 'go' }));
+            if (r === 'last' && !(await tool('hand_over', { chat: number, task: 'loop' })).error)
+              errors.push('ordinary handover on wake');
+            openings.push(await tool('hand_over', { ...args, task: args.task + (received.task.includes('FIRST_RESULT') ? ' SOURCE_A HANDOFF_B' : '') }));
+          }
+        } else if (group || draft || talk || paused) {
           const r = req.once ? role! : 'source';
           receivedRoles.push(r);
           const report = (status: string, text: string) => tool('report_back', { status, text });
@@ -5072,10 +5124,10 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
     if (busyWork) await until(() => calls[0]?.task.includes('AHEAD') && b.orch.running, 'earlier CLI active');
     else if (busy) b.queue.push({ type: 'send', at: Date.now(), id: 'ahead', prefs, text: 'AHEAD' });
     if (scenario === 'disconnect' || scenario === 'missing model') dst.sessions.codex = { id: 'old', seen: 0 };
-    const many = scenario === 'integrate';
+    const many = scenario === 'integrate' || scenario === 'fresh both';
     await store.use(src, async latest => {
       assert.equal(latest, src);
-      await a.run({ type: 'send', text: quote, prefs: ['readonly','numbered readonly','judge readonly','old readonly','no receipt readonly'].includes(scenario) ? { ...prefs, autonomy: 'readonly' } : prefs,
+      await a.run({ type: 'send', text: quote, prefs: ['fresh readonly','readonly','numbered readonly','judge readonly','old readonly','no receipt readonly'].includes(scenario) ? { ...prefs, autonomy: 'readonly' } : prefs,
         to: many ? ['claude', 'codex'] : ['claude'], phone: scenario === 'phone' }, scenario === 'phone');
       if (scenario === 'busy source') {
         // Keep the source writer until the receiver is ready. No fresh job file event will release it.
@@ -5086,6 +5138,59 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
       await a.flush();
     });
     const cards = src.messages.flatMap(m => m.jobs ?? []);
+    if (fresh) {
+      const all = () => src.messages.flatMap(m => m.jobs ?? []);
+      const runs = (role: string) => calls.filter((_, i) => receivedRoles[i] === role);
+      if (scenario === 'fresh save' || scenario === 'fresh create' || scenario === 'fresh secret') {
+        assert.match(openings[0]?.error ?? '', scenario === 'fresh secret' ? /confidential/ : /Nothing sent/, JSON.stringify(openings));
+        assert.equal(runs('do').length, 0);
+        await store.refresh();
+        assert.equal(store.list().length, 2);
+        assert.deepEqual(await desk.files.list(), []);
+        return;
+      }
+      if (phased) await until(() => openings.length, 'first wake tried to start a new chat');
+      assert.ok(openings[0]?.sent, JSON.stringify(openings));
+      if (archived) {
+        await until(() => runs('do').length === 2 && !desk['jobs'].some(j => j.id === cards[0].id), 'first batch archived');
+        assert.ok(!(await desk.files.list()).some(j => j.id === cards[0].id));
+        assert.equal((await desk.files.read(cards[0].id))?.end, 'done');
+        release();
+      }
+      const card = all().at(-1)!;
+      assert.equal(card.name, 'Login handoff');
+      assert.equal(card.fresh, src.messages.find(m => m.role === 'user' && m.id !== 'user')!.id);
+      await until(() => openings.length >= (scenario === 'fresh both' ? 3 : 2), 'fresh chat delivered and woke its source');
+      await until(() => !desk['jobs'].some(j => j.id === card.id) && !a.orch.running, 'fresh batch closed');
+      assert.equal(all().length, phased || scenario === 'fresh draft' ? 2 : 1);
+      const closed = (await desk.files.read(card.id))!;
+      assert.equal(closed.end, 'done');
+      assert.deepEqual(closed.last?.jobs, [card.id]);
+      if (scenario === 'fresh draft') assert.equal((await desk.files.read(cards[0].id))?.state, 'draft');
+      assert.ok(openings.every(o => o.sent && o.chat === card.number), JSON.stringify(openings));
+      assert.deepEqual(errors, []);
+      assert.equal(runs('do').length, phased ? 2 : 1);
+      const next = runs('do').at(-1)!;
+      assert.equal(next.agent, 'codex');
+      assert.ok(next.task.includes(quote) && next.task.includes('JOIN_BOTH'), next.task);
+      assert.equal(next.access, scenario === 'fresh readonly' ? 'readonly' : 'full');
+      assert.equal(runs('last').length, phased ? 2 : 1);
+      if (phased) {
+        assert.match(next.task, /SOURCE_A HANDOFF_B/);
+        assert.match(runs('last')[0].task, /FIRST_RESULT/);
+        assert.doesNotMatch(runs('last')[1].task, /FIRST_RESULT/);
+      }
+      assert.match(runs('last').at(-1)!.task, /NEW_RESULT/);
+      await store.refresh();
+      assert.equal(store.list().length, 3);
+      const created = (await store.readSaved(store.numbers!.id(card.number)!))!;
+      assert.equal(created.name, card.name);
+      assert.equal(created.prefs?.roles?.owner, 'codex');
+      assert.equal(created.prefs?.models?.codex, 'specific-model');
+      assert.equal(created.prefs?.autonomy, next.access);
+      assert.ok(!created.messages.some(m => m.id === 'user'));
+      return;
+    }
     if (group || draft || talk || paused) {
       assert.equal(cards.length, group ? 2 : 1, JSON.stringify(replies));
       const id = cards[0].id;

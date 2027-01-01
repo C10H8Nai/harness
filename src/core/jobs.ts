@@ -56,13 +56,19 @@ export function isJob(x: unknown): x is Job {
 }
 
 export interface HandRequest {
+  fresh?: boolean; name?: string;
   chat?: number; task?: string; why?: string; member?: AgentId; mode?: 'do' | 'result' | 'draft' | 'settle' | 'stop'; mine?: string;
   after?: 'go' | 'tell'; take?: boolean; once?: boolean; theirs?: boolean;
 }
 export function handRequest(x: unknown): x is HandRequest {
   if (!record(x)) return false;
   if (x.mode === 'stop') return chat.number(x.chat) && Object.keys(x).every(k => k === 'mode' || k === 'chat');
-  return Object.keys(x).every(k => ['chat','task','why','member','mine','mode','after','take','once','theirs'].includes(k)) &&
+  if (x.fresh !== undefined && typeof x.fresh !== 'boolean') return false;
+  if (x.fresh) {
+    if (x.chat !== undefined || !x.task || x.take || x.mode && x.mode !== 'do' ||
+        x.theirs !== undefined || x.mine !== undefined || typeof x.name !== 'string' || !x.name.trim()) return false;
+  } else if (x.name !== undefined) return false;
+  return Object.keys(x).every(k => ['chat','task','why','member','mine','mode','after','take','once','theirs','fresh','name'].includes(k)) &&
     opt(chat.number)(x.chat) && opt(id)(x.member) && opt(id)(x.why) && opt(one('do','result','draft','settle'))(x.mode) &&
     (x.mine === undefined || typeof x.mine === 'string' && !!x.mine.trim() && x.mine.length <= 4000) &&
     (x.mode !== 'draft' && x.mode !== 'settle' || !!x.task && !x.take) &&

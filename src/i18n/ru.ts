@@ -357,6 +357,7 @@ export const ru: Strings = {
 
   job: {
     title: {
+      fresh: (who) => [`${who} передал это новому `, ''],
       work: (who) => [`${who} передаёт в `, ''],
       draft: (who) => [`${who} предлагает передать в `, ''],
       settle: (who) => [`${who} согласует порядок с `, ''],

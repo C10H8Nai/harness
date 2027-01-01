@@ -80,7 +80,10 @@ export function chatNotice(peers: ChatPeer[] | undefined, previous?: string, han
   if (!peers) return { key: previous };
   if (!peers.length) return previous ? { text: prompts().chatsEmpty } : {};
   const text = [prompts().chatsList(hand), ...peers.map(p => '- #' + p.number + ' ' + p.name.replace(/\s+/g, ' ') +
-    (p.speakers.length ? ' (' + p.speakers.map(id => (agentName(id) || id) + '/' + id).join(', ') + ')' : ''))].join('\n');
+    (p.speakers.length ? ' (' + p.speakers.map(id => {
+      const warning = p.nearOwner === id ? prompts().ownerNear : p.near?.includes(id) ? prompts().chatNear : '';
+      return (agentName(id) || id) + '/' + id + (warning ? ' ' + warning : '');
+    }).join(', ') + ')' : ''))].join('\n');
   const key = createHash('sha256').update(text).digest('hex');
   return { key, text: key === previous ? undefined : text };
 }
