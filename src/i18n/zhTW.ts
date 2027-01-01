@@ -553,8 +553,6 @@ export const zhTW: Strings = {
 
   host: {
     chats: {
-      only: (name: string) => `只有 ${name} 說過話，兩位以上才能問`,
-      none: '還沒有人說過話，兩位以上才能問',
       silent: (n: number) => `#${n} 沒有回應，請自己切過去`,
       ready: (n: number) => `已選好 #${n} 那一頁，請切到那個視窗`,
     },

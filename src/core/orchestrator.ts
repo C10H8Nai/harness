@@ -12,7 +12,7 @@ import type { Teammate } from './prompts/en';
 import { runLocalQuestion } from './localQuestions';
 import { assignee, handTools, type JobRoleHere } from './jobs';
 import type { JobMark } from './types';
-import { chatSpeakers, type ChatRead, type ChatPeer } from './chatRecord';
+import type { ChatRead, ChatPeer } from './chatRecord';
 import { MemberQuestions, type Across } from './memberQuestions';
 import type { Logger } from './proc';
 import { truncate } from './proc';
@@ -402,8 +402,7 @@ export class Orchestrator {
   private job?: JobTurn & { stopped?: boolean; unsent?: true; noTools?: boolean };
 
   private jobTools(agent: AgentId, phone = this.deps.fromPhone?.()) {
-    const shared = this.deps.jobs && this.deps.chats && !phone &&
-      new Set([...chatSpeakers(this.conversation), ...this.busyAgents(), agent]).size >= 2;
+    const shared = this.deps.jobs && this.deps.chats && !phone;
     const names = handTools(!!shared, this.canAskMembers(agent), this.deps.adapters[agent]?.handsOver !== false);
     const hand: StandingInput['hand'] = !shared ? undefined : names.includes('hand_over') ? 'handRule' : 'relayRule';
     return { names, hand };
@@ -519,6 +518,7 @@ export class Orchestrator {
   }
 
   private readonly across: Across = {
+    available: () => this.deps.available(),
     read: async number => this.deps.chats?.read(this.conversation.id, number) ?? { status: 'unreachable' },
     blocked: agent => {
       const d = this.deps;

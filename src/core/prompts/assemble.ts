@@ -75,15 +75,12 @@ export function rosterNotice(team: Teammate[]): string {
   return team.length ? prompts().rosterChanged(team) : prompts().noTeammates;
 }
 
-/**
- * Store a digest only: neither titles nor names from a previous roster belong in this chat's file. `hand`: this chat can
- * have another one do work, which one with a single member can't.
- */
+/** Store a digest only: neither titles nor names from a previous roster belong in this chat's file. */
 export function chatNotice(peers: ChatPeer[] | undefined, previous?: string, hand = false): { key?: string; text?: string } {
   if (!peers) return { key: previous };
   if (!peers.length) return previous ? { text: prompts().chatsEmpty } : {};
   const text = [prompts().chatsList(hand), ...peers.map(p => '- #' + p.number + ' ' + p.name.replace(/\s+/g, ' ') +
-    ' (' + p.speakers.map(id => (agentName(id) || id) + '/' + id).join(', ') + ')')].join('\n');
+    (p.speakers.length ? ' (' + p.speakers.map(id => (agentName(id) || id) + '/' + id).join(', ') + ')' : ''))].join('\n');
   const key = createHash('sha256').update(text).digest('hex');
   return { key, text: key === previous ? undefined : text };
 }

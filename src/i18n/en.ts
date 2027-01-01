@@ -582,8 +582,6 @@ export const en = {
 
   host: {
     chats: {
-      only: (name: string) => `Only ${name} has spoken. At least two members must speak before you can ask.`,
-      none: 'At least two members must speak before you can ask.',
       silent: (n: number) => `#${n} did not respond. Switch to its window yourself.`,
       ready: (n: number) => `The tab of #${n} is up. Switch to its window.`,
     },

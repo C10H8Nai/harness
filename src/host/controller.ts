@@ -1182,15 +1182,13 @@ export class Controller implements vscode.Disposable {
       const attached = () => !this.closing && session.webview === view && session.orch.conversation.id === chat;
       const current = () => attached() && this.store.matches(project);
       if (!attached()) return;
-      const words = t().host.chats;
       if (m.type === 'listChats') {
         const reply: Extract<ToWebview, { type: 'chatMenu' }> = { type: 'chatMenu', project, chat, request: m.request, rows: [] };
         try {
           const menu = await this.store.chatMenu(chat, project);
           if (menu.unreadable) reply.unreadable = true;
-          reply.rows = menu.rows.map(({ number, name, speakers, running, open }) => ({
+          reply.rows = menu.rows.map(({ number, name, running, open }) => ({
             number, name, state: running ? 'running' : open ? 'open' : 'closed',
-            ...(speakers.length < 2 && { disabled: speakers.length ? words.only(agentName(speakers[0]) || speakers[0]) : words.none }),
           }));
         } catch {
           // Treating a failed lookup as an empty menu would let Enter send the draft.

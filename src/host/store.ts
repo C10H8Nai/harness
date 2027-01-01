@@ -85,7 +85,7 @@ export class ConversationStore {
     await Promise.all([this.shared?.refresh(), this.numbers?.refresh()]);
   }
 
-  /** Only the desktop menu includes private chats. The model's roster below is built separately. */
+  /** The menu includes closed chats. The roster sent to members lists only open chats. */
   async chatMenu(currentId: string, project: string) {
     const { shared, numbers, windows } = this;
     if (!this.matches(project)) return { rows: [], unreadable: true };
@@ -99,7 +99,7 @@ export class ConversationStore {
       const number = numbers.get(id);
       if (!number || id === currentId || blocked === 'conflict' || blocked === 'broken') return [];
       const running = shared.owns(id) || blocked === 'busy';
-      return [{ number, name: chatName(entry), speakers: shared.speakers(id), running, open: running || !!open?.has(id) }];
+      return [{ number, name: chatName(entry), running, open: running || !!open?.has(id) }];
     }).sort((a, b) => Number(b.open) - Number(a.open));
     return { rows, unreadable: !numbered || !scanned };
   }
@@ -126,11 +126,10 @@ export class ConversationStore {
     for (const id of open) {
       const number = numbers.get(id);
       if (!number || id === currentId) continue;
-      const speakers = shared.speakers(id);
       const entry = shared.entry(id);
-      if (speakers.length >= 2 && entry && !entry.blocked) {
+      if (entry && !entry.blocked) {
         // A newer reply by an existing participant must not cause a new roster notice.
-        peers.push({ number, name: chatName(entry), speakers: [...speakers].sort() });
+        peers.push({ number, name: chatName(entry), speakers: [...shared.speakers(id)].sort() });
       }
     }
     return peers.sort((a, b) => a.number - b.number);
@@ -150,7 +149,6 @@ export class ConversationStore {
       const chat = await shared.load(id);
       if (!chat) return unavailable;
       const speakers = chatSpeakers(chat);
-      if (speakers.length < 2) return unavailable;
       const [open, writing] = await Promise.all([windows.read(), shared.writing(id)]);
       const busy = writing ? chat.messages.flatMap(m =>
         m.role === 'agent' && m.status === 'streaming' && m.agent ? [m.agent] : []) : [];

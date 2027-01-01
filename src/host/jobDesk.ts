@@ -4,7 +4,6 @@ import type { ToHost } from '../protocol';
 import { invalid } from '../core/questions';
 import { agentName } from '../core/appearance';
 import { chatName } from '../core/chatLabel';
-import { chatSpeakers } from '../core/chatRecord';
 import { clean, delivery, failedBy, handRequest, jobView, judgeable, limit, quotaHold, wakeQuota, type JobRoleHere, step, succeeded, tabJobs, type JobSide } from '../core/jobs';
 import { chatMembers } from '../core/members';
 import { withValidPrefs } from '../core/restore';
@@ -491,7 +490,7 @@ export class JobDesk {
     for (const { number, name } of await this.store.otherChats(chat) ?? []) {
       const id = this.store.numbers!.id(number);
       const c = id && await this.store.readSaved(id);
-      if (!c || chatSpeakers(c).length < 2) continue;
+      if (!c) continue;
       const messages = [...c.messages].reverse();
       const excerpt = (m?: ChatMessage) => m ? messageText(m).slice(0, 300) : '';
       const user = excerpt(messages.find(m => m.role === 'user' && !m.job));
@@ -505,8 +504,7 @@ export class JobDesk {
   async send(s: ChatSession, owner: ChatMessage, source: ChatMessage, args: unknown, readonly: boolean): Promise<object> {
     const c = s.orch.conversation;
     if (this.dead || !owner.agent || source.role !== 'user' || source.job || !c.messages.includes(source) ||
-        !this.trusted() || !this.store.matches(this.store.project) || !this.shared.holds(c) ||
-        new Set([...chatSpeakers(c), ...s.orch.busyAgents()]).size < 2) return unavailable;
+        !this.trusted() || !this.store.matches(this.store.project) || !this.shared.holds(c)) return unavailable;
     if (!handRequest(args) || args.mine !== undefined || args.theirs !== undefined) return { error: 'Use hand_over with chat, task, and optional mode (do, result, draft or settle), after (go or tell), member, why, once. To see the chats first, leave out both chat and task.' };
     const n = args.chat;
     if (!n) return this.candidates(c.id);
@@ -517,8 +515,7 @@ export class JobDesk {
     const id = numbers.id(n);
     if (id === c.id) return { error: 'That is this chat. Do the work here.' };
     const target = id ? await this.store.readSaved(id) : undefined;
-    if (!id || !target || chatSpeakers(target).length < 2) {
-      // Never distinguish private and unknown, even by the title or the card ID.
+    if (!id || !target) {
       const key = jobId(c.id, source.id, '#' + n);
       if (owner.status === 'streaming' && !c.messages.some(m => m.jobs?.some(card => card.id === key))) {
         (owner.jobs ??= []).push({ id: key, number: n, name: '', task: '', kind: 'work', view: { state: 'absent', actions: [] } });
@@ -1005,7 +1002,7 @@ export class JobDesk {
       return;
     }
     if (!who && user) return;
-    if (!who || side === 'to' && (chatSpeakers(c).length < 2 || j.kind === 'result' && !j.of)) {
+    if (!who || side === 'to' && j.kind === 'result' && !j.of) {
       await this.update(j, x => step(x, { type: role === 'nudge' ? 'skipNudge' : role === 'do' ? 'mute' : 'invalid' }));
       return;
     }

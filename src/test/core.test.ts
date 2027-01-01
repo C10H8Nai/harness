@@ -8050,6 +8050,8 @@ test('C02 roster: first, unchanged, renamed, undelivered, compacted, removed, ph
       const list = chatNotice([peer, { ...peer, number: 4, name: 'Schema backup' }]).text!;
       const clarify = { en: /ask the user.*progress/i, 'zh-tw': /問使用者.*進度/, ru: /спроси.*ходе работы/i }[locale];
       assert.match(list.split('\n')[0], clarify);
+      assert.doesNotMatch(list, /1-on-1|1-на-1|一對一/);
+      assert.match(chatNotice([{ ...peer, speakers: [] }]).text!, /\n- #2 Schema$/);
       assert.doesNotMatch(rules, clarify);
       assert.match(list, /#2 Schema.*\n- #4 Schema backup/);
     }
@@ -8072,15 +8074,15 @@ test('hand-over: the rules, marks and notices follow who can send it, and a phon
     await work;
     return calls[n].req;
   };
-  // Alone: nothing about handing work over, in the rules, the list or what a CLI needs to find its tools.
+  // Hand-over is available from the very first request, without waiting for another speaker.
   const alone = await run('codex');
-  assert.ok(!alone.memberTools?.includes('hand_over'));
-  assert.ok(alone.turn!.chats!.startsWith(p.chatsList(false)));
-  assert.match(alone.systemPrompt!, /\[Harness\] OWN_RULE/);
-  assert.doesNotMatch(alone.systemPrompt! + alone.prompt, /hand_over|FIND_FIRST/);
+  assert.ok(alone.memberTools?.includes('hand_over'));
+  assert.ok(alone.turn!.chats!.startsWith(p.chatsList(true)));
+  assert.ok(alone.systemPrompt!.includes(p.handRule));
+  assert.match(alone.systemPrompt!, /\[Harness\] FIND_FIRST OWN_RULE/);
   const first = await run('claude');
   assert.ok(first.systemPrompt!.includes(p.handRule) && first.turn!.chats!.startsWith(p.chatsList(true)));
-  assert.match((await run('codex')).turn!.news!, /\[Harness\] FIND_FIRST OWN_RULE/);
+  assert.equal((await run('codex')).turn!.news, '');
   // Gemini has no tools here, so it is told who can send for it. Those who can do it themselves need no such mark.
   const relay = await run('gemini');
   assert.ok(relay.systemPrompt!.includes(p.relayRule));
@@ -8173,6 +8175,36 @@ test('hand-over: only an accepted steering message replaces the source, never a 
   await extra(session.orch.rerun(work.id, session.prefs, false));
   assert.equal(calls.length, 7);
   assert.deepEqual(seen, ['@claude first', 'NEW_SOURCE']);
+});
+
+test('C09 lookup: the first turn uses a busy reader, then an eligible local reader if needed', async () => {
+  let busy = ['codex'];
+  const { calls, send, adapters } = memberSession('full', false, {
+    logs: [], otherChats: async () => [{ ...peer, speakers: [] }],
+    readChat: async () => ({ ...exampleChat, speakers: [], busy }),
+  });
+  for (const id of ['claude', 'codex']) Object.assign(adapters[id], { recordAnswers: '2.1.354' });
+  const work = send('@claude ask');
+  await eventually(() => !!calls.length, 'asker');
+  for (const [index, expected] of ['codex', 'claude', 'claude'].entries()) {
+    if (index === 1) busy = [];
+    if (index === 2) busy = ['gemini']; // This adapter cannot read records.
+    const results: any[] = [];
+    const ack = calls[0].req.memberTool!('ask_member', { question: 'Which?', chat: 2 }, result => !!results.push(result));
+    await eventually(() => calls.length === index + 2 || !!results.length, 'reader');
+    const reader = calls[index + 1];
+    assert.equal(reader?.agent, expected);
+    assert.ok(reader.req.record && reader.req.ephemeral && reader.req.autonomy === 'readonly');
+    assert.match(reader.req.prompt, /TRANSCRIPT_TOKEN/);
+    reader.finish('verified');
+    await eventually(() => !!results.length, 'answer');
+    ack(true);
+    assert.deepEqual(results[0].answer, ['verified']);
+    assert.equal(results[0].source.by, expected);
+    assert.equal(results[0].source.state, index === 0 ? 'busy' : undefined);
+  }
+  calls[0].finish();
+  await work;
 });
 
 test('C02 lookup: select speakers, isolate the asker, ignore progress, cap turns and keep same-page tools', async () => {
@@ -8328,7 +8360,7 @@ test('C02 lookup: first settlement wins even before the RPC acknowledgement', as
     let finish!: (result: { answer: string }) => void;
     const registry = new MemberQuestions({
       cut() {}, changed() {}, wake: () => false, unavailable: () => undefined,
-      across: { read: async () => exampleChat, blocked: () => undefined, answer: async (_, __, ___, ____, signal) => {
+      across: { available: () => ['a'], read: async () => exampleChat, blocked: () => undefined, answer: async (_, __, ___, ____, signal) => {
         starts++;
         signal.addEventListener('abort', () => aborts++);
         return new Promise(resolve => { finish = resolve; });

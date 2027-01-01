@@ -3290,7 +3290,7 @@ numberTest('C02 window leases survive idle, discard a crashed process and tolera
   assert.deepEqual(stamp(), []);
 });
 
-numberTest('C02 saved record: one-to-one, absent and deleted are indistinguishable, including stale cache', async t => {
+numberTest('C09 saved record: list and read a first turn or a sole speaker, but never a missing or deleted chat', async t => {
   const { dir } = numberFixture(t);
   const before = { path: vscode.mock.workspaceDir, remote: vscode.env.remoteName };
   vscode.mock.workspaceDir = dir;
@@ -3307,25 +3307,44 @@ numberTest('C02 saved record: one-to-one, absent and deleted are indistinguishab
   await store.ready;
   const shared = store.shared!;
   const chat = newConversation();
-  chat.name = 'private-title';
+  chat.name = 'Notes';
   const data = join(shared.dir, chat.id + '.json');
-  const first: ChatMessage = { id: 'first', role: 'agent', agent: 'claude', status: 'done', createdAt: 3, parts: [{ type: 'text', text: 'private-token' }] };
+  const first: ChatMessage = { id: 'first', role: 'agent', agent: 'claude', status: 'done', createdAt: 3, parts: [{ type: 'text', text: 'public reply' }] };
   const other: ChatMessage = { ...first, id: 'other', createdAt: 5, agent: 'codex', status: 'error', parts: [] };
-  chat.messages = [first, other];
   const save = () => writeFileSync(data, JSON.stringify({ chat }));
   const number = (await store.numbers!.assign(chat.id))!;
   const ask = () => store.readChat('source', number);
   await store.windows!.update([chat.id]);
   const missing = await store.readChat('source', number + 1000);
   assert.deepEqual(missing, { status: 'unreachable' });
+  // An open but unsaved page has no record. The first saved request is enough.
+  assert.deepEqual(await store.otherChats('source'), []);
+  assert.deepEqual(await ask(), missing);
+  chat.messages = [{ id: 'start', role: 'user', createdAt: 1, status: 'done', parts: [{ type: 'text', text: 'First request' }] },
+    { ...first, status: 'streaming', parts: [{ type: 'text', text: 'unfinished' }] }];
+  save();
+  await shared.refresh();
+  assert.deepEqual(await store.otherChats('source'), [{ number, name: chat.name, speakers: [] }]);
+  await shared.use((await shared.load(chat.id))!, async () => {
+    const pending = await ask();
+    assert.ok(pending.status === 'ok');
+    assert.deepEqual(pending.speakers, []);
+    assert.deepEqual(pending.busy, ['claude']);
+    assert.match(pending.record.text, /First request/);
+    assert.doesNotMatch(pending.record.text, /unfinished/);
+  });
+  chat.messages = [first, other];
   const q = { id: 'q', secret: true, prompt: 'private-question', options: [], multiple: false, allowOther: true };
-  for (const questions of [undefined, [{ id: 'card', status: 'answered' as const, questions: [q] }]]) {
+  for (const questions of [undefined, [{ id: 'card', status: 'answered' as const, questions: [q],
+    answers: { q: { options: [], text: 'SECRET_ANSWER' } } }]]) {
     other.questions = questions;
     save();
     await shared.refresh();
-    assert.deepEqual(await ask(), missing);
-    assert.deepEqual(await store.otherChats('source'), []);
-    assert.equal((await store.chatMenu('source', store.project)).rows[0].speakers.length, 1);
+    const single = await ask();
+    assert.ok(single.status === 'ok' && single.record.text.includes('public reply'));
+    const roster = await store.otherChats('source');
+    assert.deepEqual(roster, [{ number, name: chat.name, speakers: ['claude'] }]);
+    assert.doesNotMatch(JSON.stringify([single, roster]), /SECRET_ANSWER|private-question/);
   }
   q.secret = false;
   q.prompt = 'public';
@@ -3336,10 +3355,12 @@ numberTest('C02 saved record: one-to-one, absent and deleted are indistinguishab
   assert.deepEqual(await store.otherChats(chat.id), []);
   assert.deepEqual(await store.readChat(chat.id, number), { status: 'self' });
   assert.ok(!('speakers' in shared.entries()[0]));
-  // A disk change after the roster was built must not let a cached participant list authorize a read.
+  // Readers must use the speakers in the saved transcript even if the roster has not refreshed yet.
   other.questions = undefined;
   save();
-  assert.deepEqual(await ask(), missing);
+  const changed = await ask();
+  assert.ok(changed.status === 'ok');
+  assert.deepEqual(changed.speakers, ['claude']);
   other.status = 'done';
   other.parts = [{ type: 'text', text: 'final' }];
   save();
@@ -3443,9 +3464,21 @@ numberTest('S36 chat menu: distinguish an empty project, partial history, stale 
   peer.messages = ['claude', 'codex'].map((agent, i) => ({
     id: agent, agent, role: 'agent', status: 'done', parts: [{ type: 'text', text: 'saved' }], createdAt: i,
   }));
-  writeFileSync(join(shared.dir, peer.id + '.json'), JSON.stringify({ chat: peer }));
+  const savePeer = () => writeFileSync(join(shared.dir, peer.id + '.json'), JSON.stringify({ chat: peer }));
   const number = await store.numbers!.assign(peer.id);
   const rows = [{ number, name: peer.name, state: 'closed' }];
+  // Check the actual webview reply, including the absence of a disabled reason.
+  const second = peer.messages.pop()!;
+  peer.messages[0].status = 'streaming';
+  savePeer();
+  await shared.use((await shared.load(peer.id))!, async () => {
+    await check([{ ...rows[0], state: 'running' }]);
+  });
+  peer.messages[0].status = 'done';
+  savePeer();
+  await check(rows);
+  peer.messages.push(second);
+  savePeer();
   writeFileSync(join(shared.dir, 'broken.json'), '{');
   await check(rows);
   assert.ok(shared.problem);
@@ -3596,7 +3629,7 @@ numberTest('C02 desktop: hidden tabs register, keep their marks and resolve link
   assert.deepEqual([vscode.mock.panels.length, said.length], [panels + 1, count]);
 });
 
-numberTest('C02 host: real store, private vs missing, phone vs desktop and bytes reaching a separate reader', async t => {
+numberTest('C09 host: single speaker vs missing, phone vs desktop and bytes reaching a separate reader', async t => {
   const { Controller } = await import('../host/controller');
   const { dir } = numberFixture(t);
   const before = { path: vscode.mock.workspaceDir, remote: vscode.env.remoteName, settings: vscode.mock.settings };
@@ -3622,10 +3655,13 @@ numberTest('C02 host: real store, private vs missing, phone vs desktop and bytes
   const root = store.shared!.dir;
   const source = sidebar.orch.conversation;
   const target = newConversation();
-  target.name = 'PRIVATE_TITLE';
+  target.name = 'SOLO_TITLE';
   const file = join(root, target.id + '.json');
   const first: ChatMessage = { id: 'A', role: 'agent', agent: 'claude', createdAt: 10, status: 'done',
-    parts: [{ type: 'text', text: 'PRIVATE_TOKEN' }] };
+    parts: [{ type: 'text', text: 'SOLO_TOKEN' }],
+    questions: [{ id: 'secret', status: 'answered',
+      questions: [{ id: 'key', prompt: 'HIDDEN_Q', secret: true, options: [], multiple: false, allowOther: true }],
+      answers: { key: { options: [], text: 'HIDDEN_A' } } }] };
   target.messages = [first];
   const save = async () => {
     writeFileSync(file, JSON.stringify({ chat: target }));
@@ -3674,7 +3710,7 @@ numberTest('C02 host: real store, private vs missing, phone vs desktop and bytes
   assert.deepEqual(prompts.map(p => p.autonomy), ['readonly', 'auto', 'full']);
   for (const p of prompts) {
     assert.ok(p.fromPhone && !p.memberTool && !p.turn?.chats);
-    assert.doesNotMatch(JSON.stringify(p), /open chats|across chats|PRIVATE/);
+    assert.doesNotMatch(JSON.stringify(p), /open chats|across chats|SOLO_|HIDDEN_/);
   }
   assert.deepEqual([list.mock.callCount(), read.mock.callCount(), readers], [0, 0, 0]);
   for (const id of ['claude', 'codex']) {
@@ -3682,13 +3718,16 @@ numberTest('C02 host: real store, private vs missing, phone vs desktop and bytes
     await send(id);
     requested = number + 999;
     await send(id);
-    const normalize = ({ status, reason, others, reset }: any) => ({ status, reason, others, reset });
-    assert.deepEqual(normalize(results.at(-2)), normalize(results.at(-1)));
-    assert.equal(results.at(-2).reason, 'unreachable');
+    assert.equal(results.at(-2).status, 'answered');
+    assert.equal(results.at(-2).source.by, 'claude');
+    assert.deepEqual(results.at(-2).answer, ['verified']);
+    assert.equal(results.at(-1).reason, 'unreachable');
   }
-  assert.equal(readers, 0);
+  assert.equal(readers, 2);
+  assert.ok(prompts.filter(p => p.record).every(p => p.prompt.includes('SOLO_TOKEN')));
+  readers = 0;
   const saved = () => readFileSync(join(root, source.id + '.json'), 'utf8');
-  assert.doesNotMatch(JSON.stringify([saved(), logs, prompts, results]), new RegExp('PRIVATE_|' + target.id));
+  assert.doesNotMatch(JSON.stringify([saved(), logs, prompts, results]), new RegExp('HIDDEN_|' + target.id));
   const q = { id: 'a', prompt: 'public question', options: [], multiple: false, allowOther: true };
   target.messages.push(
     { ...first, id: 'b', createdAt: 11, agent: 'codex', endedAt: 12,
@@ -3710,9 +3749,9 @@ numberTest('C02 host: real store, private vs missing, phone vs desktop and bytes
   assert.deepEqual([read.mock.callCount(), readers], [1, 1]);
   assert.equal(results.at(-1).source.by, 'codex');
   assert.equal(results.at(-1).source.until, 12);
-  assert.match(prompts.at(-1)!.prompt, /PRIVATE_TOKEN.*FINAL_TOKEN.*public answer/s);
+  assert.match(prompts.at(-1)!.prompt, /SOLO_TOKEN.*FINAL_TOKEN.*public answer/s);
   assert.doesNotMatch(prompts.at(-1)!.prompt, /HIDDEN_/);
-  assert.doesNotMatch(saved() + logs.join(''), /PRIVATE_TOKEN|FINAL_TOKEN|HIDDEN_/);
+  assert.doesNotMatch(saved() + logs.join(''), /SOLO_TOKEN|FINAL_TOKEN|HIDDEN_/);
   assert.deepEqual(readFileSync(file), snapshot);
   assert.equal(ctrl['target'], viewer);
   assert.equal(phoneChat(), viewing);
@@ -4209,8 +4248,8 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
   'parts ok','parts fail','parts rotate','parts switch','parts session','parts forget','parts take',
   'ask live','ask idle','ask lost','ask limit','ask stop','ask human',
   'pass disabled','pass text','pass missing','pass ordinary','pass twice',
-  'stop', 'unwatch', 'unsaved', 'no source', 'busy 25s', 'result', 'readonly', 'phone', 'private', 'old',
-  'absent','offline','named','excluded','tab close','source close','stop there','follow up','reported crash','blocked','source private','source secret','quota','clock','background','tell failure','no receipt','no watch failure',
+  'stop', 'unwatch', 'unsaved', 'no source', 'busy 25s', 'result', 'readonly', 'phone', 'one speaker', 'old',
+  'absent','offline','named','excluded','tab close','source close','stop there','follow up','reported crash','blocked','no speakers','first running','source secret','quota','clock','background','tell failure','no receipt','no watch failure',
   'numbered readonly','team stop','last stop','withdraw','waiting user','last relay','last relay readonly',
   'retry tell','retry stop','old readonly','no receipt readonly','judge twice','last unsent','retry take failed',
   'retry timeout','retry quota','retry test','retry blocker','no reporter','retry reload','judge declined','mine lost','never sent',
@@ -4279,6 +4318,7 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
     const a = session();
     const receiver = otherWindow ? new JobDesk(other, () => [b], () => {}, m => warnings.push(m), () => true, { refresh: async () => { lookups++; } }) : desk;
     const b: InstanceType<typeof ChatSession> = new ChatSession('panel', prefs, { ...deps, desk: receiver }, other, no, no, no);
+    if (scenario === 'no speakers') b.usePrefs({ ...prefs, roles: { owner: 'codex' } });
     if (scenario.startsWith('team ')) b.usePrefs({ ...prefs, mode: 'team', roles: { lead: 'claude' } });
     sessions.push(a);
     if (!otherWindow) sessions.push(b);
@@ -4294,10 +4334,16 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
     if (third) sessions.push(third);
     for (const c of sessions.concat(otherWindow ? [b] : []).map(s => s.orch.conversation)) {
       c.messages.push({ id: 'user', role: 'user', status: 'done', createdAt: 1, parts: [{ type: 'text', text: 'ORIGINAL' }] });
-      for (const agent of ['claude','codex']) {
-        if (agent === 'codex' && (c === dst && scenario === 'private' || c === src && scenario === 'source private')) continue;
+      const speakers = scenario === 'no speakers' || scenario === 'first running' ? [] :
+        scenario === 'one speaker' || scenario === 'source secret' ? ['claude'] : ['claude','codex'];
+      for (const agent of speakers) {
         c.messages.push({ id: agent, agent, role: 'agent', status: 'done', replyTo: 'user',
           createdAt: agent === 'claude' ? 2 : 3, parts: [{ type: 'text', text: agent + ' replied' }] });
+      }
+      if (scenario === 'one speaker' && c === dst) {
+        c.messages.at(-1)!.questions = [{ id: 'secret', status: 'answered',
+          questions: [{ id: 'key', prompt: 'HIDDEN_Q', secret: true, multiple: false, allowOther: true, options: [] }],
+          answers: { key: { options: [], text: 'HIDDEN_A' } } }];
       }
       await store.use(c, () => store.save(c, false));
       await store.numbers!.assign(c.id);
@@ -4588,11 +4634,11 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
           if (scenario === 'parts session' && role === 'judge')
             return { ok: true, text: 'taking', sessionId: 'replacement' };
         } else if (!req.once) {
-          if (scenario === 'busy 25s' && received.task.includes('AHEAD')) await wait;
-          if (scenario !== 'phone' && scenario !== 'source private' && received.task.includes('REQUEST')) {
+          if (runningFirst && received.task.includes('AHEAD')) await wait;
+          if (scenario !== 'phone' && received.task.includes('REQUEST')) {
             if (scenario === 'clock') emit({ kind: 'wake', at: Date.now() });
             if (scenario === 'background') emit({ kind: 'turn', ended: false });
-            if (scenario === 'readonly') replies.push(await tool('hand_over', {}));
+            if (['readonly','one speaker','no speakers'].includes(scenario)) replies.push(await tool('hand_over', {}));
             replies.push(await tool('hand_over', { once, chat: scenario === 'absent' ? 121 : number,
               member: scenario === 'named' ? 'claude' : scenario === 'excluded' ? 'gemini' : scenario === 'quota' || scenario === 'no quota start' || holdQuota ? 'codex' : undefined,
               task: scenario === 'result' ? undefined : 'TASK-' + agent + ' @all',
@@ -4816,8 +4862,9 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
     };
 
     if (paused) b.queue.push({ type: 'send', id: 'gate', text: 'WAIT', prefs });
-    const busy = scenario === 'busy 25s' || scenario === 'result' || scenario === 'queued loss';
-    const busyWork = scenario === 'busy 25s' && store.use(dst, async () => {
+    const runningFirst = scenario === 'busy 25s' || scenario === 'first running';
+    const busy = runningFirst || scenario === 'result' || scenario === 'queued loss';
+    const busyWork = runningFirst && store.use(dst, async () => {
       await b.run({ type: 'send', text: 'AHEAD', prefs, to: ['codex'] });
       await b.flush();
     });
@@ -5080,11 +5127,12 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
         return;
       }
     }
-    if (['phone','private','no source','absent','excluded','source private','source secret','clock','background'].includes(scenario)) {
+    if (['phone','no source','absent','excluded','source secret','clock','background'].includes(scenario)) {
       assert.equal(calls.length, 1);
-      if (scenario === 'phone' || scenario === 'source private') assert.ok(!calls[0].tools.includes('hand_over'));
+      if (scenario === 'phone') assert.ok(!calls[0].tools.includes('hand_over'));
+      else if (scenario === 'source secret') assert.match(replies[0].error, /confidential/);
       else assert.ok(replies[0].error, JSON.stringify(replies));
-      assert.equal(cards.length, ['no source','private','absent'].includes(scenario) ? 1 : 0);
+      assert.equal(cards.length, ['no source','absent'].includes(scenario) ? 1 : 0);
       assert.equal((await desk.files.list()).length, 0);
       return;
     }
@@ -5697,7 +5745,16 @@ for (const scenario of ['integrate', 'tell', 'disconnect', 'secret', 'silent', '
     assert.deepEqual(events, scenario === 'silent' ? ['do','nudge','last'] : skip ? ['do'] : ['do','last']);
     assert.equal(calls.length, (many ? 2 : 1) + events.length);
     const first = calls[many ? 2 : 1], last = calls.at(-1)!;
-    assert.equal(first.agent, scenario === 'named' ? 'claude' : 'codex');
+    assert.equal(first.agent, scenario === 'named' || scenario === 'one speaker' ? 'claude' : 'codex');
+    if (scenario === 'one speaker' || scenario === 'no speakers') {
+      assert.ok(calls[0].tools.includes('hand_over'));
+      const candidate = replies[0].chats.find((row: { number: number }) => row.number === number);
+      assert.ok(candidate);
+      if (scenario === 'one speaker') {
+        assert.ok(!('user' in candidate) && !('reply' in candidate));
+        assert.doesNotMatch(JSON.stringify([replies, calls, j, cards]), /HIDDEN_A|HIDDEN_Q/);
+      } else assert.equal(candidate.user, 'ORIGINAL');
+    }
     assert.ok(first.task.includes(quote));
     assert.ok(first.task.includes(scenario === 'result' ? 'ORIGINAL' : 'TASK-'));
     assert.equal(first.access, scenario === 'readonly' ? 'readonly' : 'full');

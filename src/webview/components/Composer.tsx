@@ -269,7 +269,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
       const asked = listed.current;
       if (data?.type !== 'chatMenu' || data.request !== asked?.request) return;
       if (!data.unreadable) chatNames.clear();
-      for (const { number, name, disabled } of data.rows) disabled ? chatNames.delete(String(number)) : chatNames.set(String(number), name);
+      for (const { number, name } of data.rows) chatNames.set(String(number), name);
       setChatList({ ...asked, rows: data.rows, unreadable: data.unreadable });
       settleTags();
     };
@@ -491,14 +491,14 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   const chatRows = chatTag && chatList?.rows ? chatOptions(chatList.rows, chatTag.query) : [];
   // This chat's own number asks nobody, so it is no row's and waits for no list.
   const ownTag = !!number && chatTag?.query === String(number);
-  // Until a row is chosen, the number typed out in full is the one meant, and no other when it can't be asked. Else the first that can.
+  // Prefer an exact number over a longer match with the same prefix.
   const typedChat = chatRows.findIndex((r) => String(r.number) === chatTag?.query);
-  const chatAt = active >= 0 ? active : ownTag ? -1 : typedChat < 0 ? chatRows.findIndex((r) => !r.disabled) : chatRows[typedChat].disabled ? -1 : typedChat;
+  const chatAt = active >= 0 ? active : ownTag || !chatRows.length ? -1 : Math.max(0, typedChat);
   useEffect(() => {
     if (!pointed.current) chatMenu.current?.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
   }, [chatTag, chatRows.length, chatAt]);
 
-  const canPick = chatRows.some((r) => !r.disabled);
+  const canPick = chatRows.length > 0;
   const waiting = () => (field.current ? waitingTags(field.current.view.state).map((w) => w.start) : []);
   /** Why Enter must not send yet: what `#2` means isn't known, whether it is still being typed or finished. Esc keeps it as text. */
   const chatsUnknown = (): 'waiting' | 'unreadable' | undefined => {
@@ -514,7 +514,7 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   const chatTagEnd = chatTag ? chatTag.start + 1 + chatTag.query.length : 0;
   const insertChat = (row: ChatMenuRow) => {
     const view = field.current?.view;
-    if (!chatTag || row.disabled || !view || composing(view)) return;
+    if (!chatTag || !view || composing(view)) return;
     view.dispatch(pickChat(view.state, kinds.chat, row, chatTag.start, chatTagEnd));
     setChatTag(null);
   };
@@ -538,11 +538,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     const view = field.current?.view;
     const { rows, unreadable } = listed.current ?? {};
     if (!view || !rows || composing(view)) return;
-    const known = rows.filter((r) => !r.disabled);
     // From the last one: a chip moves only what comes after it.
     for (const start of [...view.state.field(chatTags).held].sort((a, b) => b - a)) {
       const count = chipsIn(view.state).length;
-      view.dispatch(settleTag(view.state, kinds.chat, known, start, unreadable));
+      view.dispatch(settleTag(view.state, kinds.chat, rows, start, unreadable));
       const caret = caretAt();
       const made = chipsIn(view.state);
       if (made.length > count && made.some((c) => c.to === caret - 1)) fresh.current = { doc: view.state.doc, caret };
@@ -700,14 +699,10 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
     }
     if (chatRows.length) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        // Rows that can't be asked are passed over; with no other, there is nothing to choose.
-        if (chatRows.every((r) => r.disabled)) return true;
-        const step = e.key === 'ArrowDown' ? 1 : chatRows.length - 1;
-        let next = Math.max(chatAt, e.key === 'ArrowDown' ? -1 : 0);
-        do next = (next + step) % chatRows.length;
-        while (chatRows[next].disabled);
+        const down = e.key === 'ArrowDown';
+        const next = down ? chatAt + 1 : Math.max(chatAt, 0) + chatRows.length - 1;
         pointed.current = false;
-        setActive(next);
+        setActive(next % chatRows.length);
         return true;
       }
       // Enter takes what is highlighted, also after a number: "ask #2" must not go out half written. Esc keeps the text.
@@ -905,19 +900,18 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
                 key={r.number}
                 role="option"
                 aria-selected={i === chatAt}
-                aria-disabled={!!r.disabled}
-                className={cx('mention-option', i === chatAt && 'active', r.disabled && 'disabled', i > 0 && r.state === 'closed' && chatRows[i - 1].state !== 'closed' && 'apart')}
+                className={cx('mention-option', i === chatAt && 'active', i > 0 && r.state === 'closed' && chatRows[i - 1].state !== 'closed' && 'apart')}
                 title={r.name}
                 onMouseDown={() => insertChat(r)}
                 onMouseMove={() => {
-                  if (!mouse.current.moved || r.disabled) return;
+                  if (!mouse.current.moved) return;
                   pointed.current = true;
                   setActive(i);
                 }}
               >
                 <ChatNumber number={r.number} />
                 <span className="mention-label">{r.name}</span>
-                <span className="mention-hint">{r.disabled ?? c.chatStates[r.state]}</span>
+                <span className="mention-hint">{c.chatStates[r.state]}</span>
               </button>
             ))}
           </div>

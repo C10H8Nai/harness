@@ -10,6 +10,7 @@ type Problem = NonNullable<Chat['problem']>;
 export type Lookup = Extract<ChatRead, { status: 'ok' }>;
 export type LookupResult = { answer: string } | { failure: MemberFailure; problem?: Problem };
 export interface Across {
+  available(): AgentId[];
   read(number: number): Promise<ChatRead>;
   blocked(agent: AgentId): Problem | undefined;
   answer(agent: AgentId, chat: Lookup, from: AgentId, question: string, signal: AbortSignal): Promise<LookupResult>;
@@ -225,7 +226,9 @@ export class MemberQuestions {
       return this.fail(t, 'unavailable');
     }
     chat.name = data.name;
-    const candidates = data.speakers.map(id => ({ id, problem: service.blocked(id) }));
+    // The first turn may have no public reply yet. Prefer its active readers, then try this chat's roster.
+    const readers = data.speakers.length ? data.speakers : [...new Set([...data.busy, ...service.available()])];
+    const candidates = readers.map(id => ({ id, problem: service.blocked(id) }));
     const available = candidates.filter(c => !c.problem).map(c => c.id);
     const selected = requested ? candidates.find(c => c.id === requested) : undefined;
     const target = requested ? selected && !selected.problem && requested : available[0];

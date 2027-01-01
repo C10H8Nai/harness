@@ -7,8 +7,6 @@ export interface ChatMenuRow {
   number: number;
   name: string;
   state: 'running' | 'open' | 'closed';
-  /** A localized explanation for the user only. Never sent to the model. */
-  disabled?: string;
 }
 type ChatRequest = { project: string; chat: string; request: string };
 export type ChatNames = Partial<Record<number, string[]>>;

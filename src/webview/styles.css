@@ -2663,18 +2663,10 @@ kbd {
   overflow-y: auto;
 }
 
-/* The chats # lists: number, name, and at the end whether it is open or why it can't be asked. */
-.chat-menu {
-  container-type: inline-size;
-}
-
+/* The # menu shows each chat's number, name and status. */
 .chat-menu .mention-option {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) fit-content(60%);
-}
-
-.chat-menu .mention-option.disabled {
-  opacity: 0.64;
 }
 
 .chat-menu .mention-option.active {
@@ -2699,22 +2691,9 @@ kbd {
   white-space: nowrap;
 }
 
-.chat-menu .disabled .mention-hint {
-  white-space: normal;
-}
-
 /* In the menu's place while there is no list to show. */
 .chat-note {
   padding: 6px 8px;
-}
-
-/* High contrast keeps the reason as plain as the other rows' text. */
-.vscode-high-contrast .chat-menu .mention-option.disabled {
-  opacity: 1;
-}
-
-.vscode-high-contrast .chat-menu .disabled > :not(.mention-hint) {
-  opacity: 0.64;
 }
 
 /* Below the line: the chats that aren't open. */
@@ -2730,13 +2709,6 @@ kbd {
   left: 0;
   right: 0;
   border-top: 1px solid var(--border);
-}
-
-@container (max-width: 420px) {
-  .chat-menu .disabled .mention-hint {
-    grid-area: 2 / 2 / auto / -1;
-    margin-top: -6px;
-  }
 }
 
 .command-args {
