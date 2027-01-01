@@ -808,6 +808,17 @@ select:focus-visible {
   white-space: pre;
 }
 
+.chip.file-chip {
+  --chat: var(--vscode-foreground);
+  gap: 4px;
+  border-color: var(--vscode-contrastBorder, color-mix(in srgb, currentColor 45%, transparent));
+}
+
+.chip.file-chip .codicon {
+  font-size: 11px;
+  align-self: center;
+}
+
 .chip .chat-number {
   margin: 0;
   padding: 0;

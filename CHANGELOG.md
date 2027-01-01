@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Pictures and files in the text.** Paste or drop at the caret, refer to each picture by number, and undo a removal with Ctrl+Z. The thumbnails and the paths sent to members follow the order in the message.
+
 - **Ask a member directly.** A question about another chat checks the record first. If the answer is missing or you ask someone directly, that member answers read-only from the original session. Follow-up work waits for the answer. If the member cannot answer, the card explains why.
 
 - **Continue in a new chat.** Ask for a fresh chat to take over or combine two handoffs. It starts in the background with the current settings. Click its number on the card to open it.

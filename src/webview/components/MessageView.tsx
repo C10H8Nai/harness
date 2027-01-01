@@ -1,7 +1,8 @@
 import { geminiVariant } from '../../core/geminiModels';
 import { Fragment, createContext, memo, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { usable } from '../../core/members';
-import { isMedia, splitAttachments } from '../../core/paths';
+import { draftOf } from '../../core/restore';
+import { IMAGE_FILE, isMedia, splitAttachments } from '../../core/paths';
 import { stripPlanBlock } from '../../core/plan';
 import { agentName, lookOf } from '../../core/appearance';
 import {
@@ -97,7 +98,10 @@ export const MessageView = memo(function MessageView({ blocked, away, message, i
 });
 
 function UserMessage({ message }: { message: ChatMessage }) {
-  const { text, images, media } = splitAttachments(messageText(message));
+  const raw = messageText(message);
+  const { text, images, media } = splitAttachments(raw);
+  // Inline references also have previews but never take a number.
+  const pictures = images.length ? draftOf(raw).attachments.filter((p) => IMAGE_FILE.test(p)) : undefined;
   // Once the CEO gives themselves a name or a picture, their messages wear it like the agents' do.
   const { name, avatar } = lookOf('user');
   return (
@@ -108,7 +112,7 @@ function UserMessage({ message }: { message: ChatMessage }) {
           <MessageTime ts={message.createdAt} />
         </div>
         <div className="bubble">
-          {text && <Markdown text={text} chats="chips" />}
+          {text && <Markdown text={text} chats="chips" pictures={pictures} />}
           {images.length > 0 && (
             <div className="message-images">
               {images.map((p) => (

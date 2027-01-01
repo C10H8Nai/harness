@@ -48,6 +48,7 @@ import { exhaustedUntil, quotaError } from '../core/quota';
 import { manualMembers, registerMembers } from '../core/roster';
 import { Router, effectiveUsage, heuristicAssessment, isSmallTalk, quotaPenalty, shiftTier, type RouteContext, type RouterConfig } from '../core/router';
 import { chatKind, chatTags, endsTag, holdTag, keepTag, openTag, pickChat, settleTag, tagAt, waitingTags } from '../webview/chatChip';
+import { attached, fileBody, fileKind, insertFiles, restoreFiles, takeBack } from '../webview/fileChip';
 import { broughtIn, chips, chipsIn, sentText, withChips } from '../webview/chips';
 import { appendDraft, contextText, latestSubagents, menuLeft, messageRows, subagentTime, toolIcon } from '../webview/util';
 import { AGENT_IDS, AGENT_LABELS, COMMAND_QUERY, commandName, inboxText, messageText, parseNativeCommand, stopWork, type AgentAdapter, type AgentEvent, type AgentId, type AgentLimits, type AgentSession, type Autonomy, type BackgroundTask, type ChatMessage, type Conversation, type InboxText, type NativeCommand, type Prefs, type RunInbox, type RunRequest, type ToolPart } from '../core/types';
@@ -7855,6 +7856,64 @@ function chipDraft(doc = '', saved: Parameters<typeof chips>[1] = []) {
     sent: () => sentText(state.doc.toString(), chipsIn(state)),
   };
 }
+
+test('P01S36 picture chips: substitute a picture before separating it from the next word', () => {
+  const c = { from: 1, to: 8, kind: 'file', key: 'a.png', label: '圖片 1' };
+  assert.equal(sentText('把`a.png`變大', [c], (chip) => chip.label), '把圖片 1 變大');
+  const command = sentText('@claude /x `a.png`', [{ ...c, from: 11, to: 18 }]);
+  assert.deepEqual(parseNativeCommand(command), { mention: 'claude', name: 'x', args: '`a.png`' });
+});
+
+test('P01S36 picture chips: file order follows the document through edits, deletion, paste and undo', () => {
+  const known = new Set(['a.png', 'b.jpg', 'src/styles.css']);
+  let state = EditorState.create({ doc: '把按鈕改成', extensions: [history(), chips({ file: fileKind(known, '圖片') })] });
+  const apply = (spec: TransactionSpec) => { state = state.update(spec).state; };
+  const back = () => undo({ state, dispatch: (tr) => { state = tr.state; } });
+  const body = () => fileBody(state.doc.toString(), chipsIn(state), '圖片');
+  const labels = () => attached(chipsIn(state)).map((c) => [c.key, c.label]);
+  apply(insertFiles(state, 1, ['a.png']));
+  apply(insertFiles(state, state.doc.length, ['b.jpg', 'src/styles.css', 'a.png']));
+  assert.deepEqual(labels(), [['a.png', '圖片 1'], ['b.jpg', '圖片 2'], ['src/styles.css', 'styles.css']]);
+  const original = '把圖片 1 按鈕改成圖片 2 `src/styles.css` 圖片 1\n\n`a.png`\n`b.jpg`';
+  assert.equal(body(), original);
+  apply(insertFiles(state, 0, ['c.png']));
+  assert.deepEqual(labels().slice(0, 3), [['c.png', '圖片 1'], ['a.png', '圖片 2'], ['b.jpg', '圖片 3']]);
+  back();
+  assert.equal(body(), original);
+  apply({ changes: chipsIn(state).filter((c) => c.key === 'a.png').map(({ from, to }) => ({ from, to })) });
+  assert.deepEqual(labels(), [['b.jpg', '圖片 1'], ['src/styles.css', 'styles.css']]);
+  assert.equal(body(), '把 按鈕改成圖片 1 `src/styles.css`\n\n`b.jpg`');
+  back();
+  assert.equal(body(), original);
+  apply({ changes: { from: 0, insert: '`unknown.png` `b.jpg`' }, userEvent: 'input.paste' });
+  assert.deepEqual(labels()[0], ['b.jpg', '圖片 1']);
+  assert.ok(body().startsWith('`unknown.png` 圖片 1 把圖片 2'));
+});
+
+test('P01S36 picture chips: taking a message back only restores numbered references if the whole message round trips', () => {
+  const tail = '\n\n`a.png`\n`b.jpg`';
+  const good = '把圖片 1 的按鈕改成圖片 2 那樣，樣式在 `src/styles.css`。圖片 1 和圖片 30。' + tail;
+  const known = new Set(['src/styles.css']);
+  const restored = takeBack(good, known, '圖片');
+  assert.deepEqual(restored.chips.map((c) => c.key), ['a.png', 'b.jpg', 'src/styles.css', 'a.png']);
+  assert.equal(fileBody(restored.text, restored.chips, '圖片'), good);
+  const title = '把標題改成「圖片 2」，樣式照 圖片 1 和 圖片 2。';
+  const safe = takeBack(title + tail, known, '圖片');
+  assert.equal(safe.text, title + ' `a.png` `b.jpg`');
+  assert.deepEqual(safe.chips.map((c) => c.key), ['a.png', 'b.jpg']);
+  assert.equal(fileBody(safe.text, safe.chips, '圖片'), title + ' 圖片 1 圖片 2' + tail);
+  assert.equal(takeBack('舊版' + tail, known, '圖片', ['a.png']).text, '舊版 `b.jpg`');
+  // A title in the same order as the actual reference is indistinguishable until the next edit.
+  const exactTitle = '標題「圖片 1」，照圖片 1。\n\n`a.png`';
+  const ambiguous = takeBack(exactTitle, known, '圖片');
+  assert.equal(fileBody(ambiguous.text, ambiguous.chips, '圖片'), exactTitle);
+  assert.deepEqual(ambiguous.chips.map((c) => c.key), ['a.png', 'a.png']);
+  const old = restoreFiles({ text: '草稿', attachments: ['a.png', 'src/styles.css'] });
+  assert.deepEqual(restoreFiles(restoreFiles(old)), old);
+  assert.deepEqual(old.attachments, []);
+  assert.equal(old.text, '草稿 `a.png` `src/styles.css`');
+  assert.equal(fileBody(old.text, old.chips, 'Image'), '草稿 Image 1 `src/styles.css`\n\n`a.png`');
+});
 
 test('P01S36 D2: where a # opens the menu, and what ends its number', () => {
   const query = (text: string) => tagAt(text)?.query;

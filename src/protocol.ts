@@ -78,7 +78,7 @@ export type ToHost =
    * Files dropped or pasted into the composer: `uris` exist on disk, `files` carry their bytes as base64 (empty when too
    * large). `image` is a picture picked from a reply, by the path the reply shows it under.
    */
-  | { type: 'attach'; uris: string[]; files: { name: string; data: string }[]; image?: string }
+  | { type: 'attach'; id: number; uris: string[]; files: { name: string; data: string }[]; image?: string }
   /** Pictures for image paths: attachments above the input, images a message names. */
   | { type: 'preview'; chat: string; paths: string[] }
   /** What a media file holds and its first picture, for the player a message shows. */
@@ -115,7 +115,7 @@ export type ToWebview =
   | StateFrame
   | { type: 'takeDraft' }
   /** The answer to `attach`, for the view that asked: paths to attach to the draft. */
-  | { type: 'attached'; paths: string[] }
+  | { type: 'attached'; id: number; paths: string[] }
   /**
    * The answer to `preview`: a data URL per path, empty when there is no picture to show, and the file it is of.
    * `pending`: the project is being searched for it, and another answer follows. The same goes for `mediaLook`.
