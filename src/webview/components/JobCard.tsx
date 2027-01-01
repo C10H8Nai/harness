@@ -46,7 +46,7 @@ export function JobCard({ card, view, from }: { card: Card; view?: JobView; from
     status.current?.focus({ preventScroll: true });
   };
 
-  const kind = UNSENT.includes(v.state) ? 'draft' : card.kind === 'settle' ? 'settle' : 'work';
+  const kind = UNSENT.includes(v.state) ? 'draft' : card.kind === 'settle' ? 'settle' : card.fresh ? 'fresh' : 'work';
   const decided = card.kind === 'settle' && (!!v.settled || v.state === 'bothdone' || v.state === 'halfdone');
   const task = card.task || v.of;
   const lines = jobLines(card.number, v, card.kind);

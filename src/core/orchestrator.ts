@@ -11,7 +11,7 @@ import { chatNotice, rosterNotice, rulesVersion, standingRules, teamKey, turnTex
 import type { Teammate } from './prompts/en';
 import { runLocalQuestion } from './localQuestions';
 import { assignee, handTools, type JobRoleHere } from './jobs';
-import type { JobMark } from './types';
+import { nearLimit, type JobMark } from './types';
 import type { ChatRead, ChatPeer } from './chatRecord';
 import { MemberQuestions, type Across } from './memberQuestions';
 import type { Logger } from './proc';
@@ -2039,6 +2039,12 @@ export class Orchestrator {
           }
           if (name === 'hand_over' && job && job.who === route.agent && ['do','on'].includes(job.role))
             return { error: 'This work is already here. Do it in this chat and report the outcome with report_back.' };
+          // Only the original wake may finish a handoff. A relay or a recipient cannot create a chain.
+          if (name === 'hand_over' && job?.role === 'last' && job.who === route.agent && msg.id === job.message &&
+              (args as { fresh?: unknown } | undefined)?.fresh === true && this.deps.jobs) {
+            const original = conv.messages.find(m => m.id === job.replyTo);
+            if (original) return this.deps.jobs(msg, original, args, readonly || job.prefs.autonomy === 'readonly');
+          }
           if (name === 'hand_over' && !job && source && this.deps.jobs)
             return this.deps.jobs(msg, source, args, readonly, this.sentAt.get(source));
         }
@@ -2080,6 +2086,7 @@ export class Orchestrator {
         // Worded now, so a run that waits for its CLI says them in the language of the moment it was sent.
         const timers = session ? this.restoredTimers(route.agent, session.id) : [];
         const notes = [timers.length && prompts().timersBack(timers.map((x) => x.id)), o.side && prompts().sideNote, togetherNote(o.parallel), o.followup && prompts().followupNote,
+          hand && nearLimit(session?.context) && prompts().selfNear,
           job?.role === 'do' && !job.to && prompts().jobTeam]
           .filter((n): n is string => !!n);
         const turn: TurnParts = { renamed, news, chats: chats.text, context, notes, naming: naming && prompts().workName(naming, conv.work?.name ?? ''), predict, task: o.task };

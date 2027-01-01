@@ -7,6 +7,8 @@ export interface ChatPeer {
   number: number;
   name: string;
   speakers: AgentId[];
+  near?: AgentId[];
+  nearOwner?: AgentId;
 }
 export interface ChatRecord {
   text: string;

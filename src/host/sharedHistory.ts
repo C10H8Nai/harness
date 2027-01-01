@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chatToSave } from '../core/suggestion';
 import { chatSpeakers } from '../core/chatRecord';
-import type { AgentId, Conversation } from '../core/types';
+import { nearLimit, type AgentId, type Conversation } from '../core/types';
 import { acquire, alive, atomic, digest, physical, supportsHistoryLock, Writer } from './historyLock';
 
 export interface HistoryEntry {
@@ -22,7 +22,16 @@ export interface HistoryEntry {
 }
 
 type RecordFile = { chat: Conversation; conflict?: boolean; imported?: string[] };
-type Cached = { tag: string; version?: string; entry: HistoryEntry; speakers?: AgentId[] };
+type Cached = { tag: string; version?: string; entry: HistoryEntry; speakers?: AgentId[]; near?: AgentId[]; nearOwner?: AgentId };
+
+function roster(chat: Conversation) {
+  const speakers = chatSpeakers(chat);
+  const near = speakers.filter(id => nearLimit(chat.sessions[id]?.context));
+  // Distinguish a nearly full owner from an unrelated reviewer on the same roster.
+  const prefs = chat.prefs;
+  const owner = (prefs?.mode === 'team' ? prefs.roles?.lead : prefs?.roles?.owner) ?? speakers[0];
+  return { speakers, near, nearOwner: owner && near.includes(owner) ? owner : undefined };
+}
 const valid = (id: string) => /^[a-zA-Z0-9_-]{1,160}$/.test(id);
 /** Polls 1.5 seconds apart check the chats in use elsewhere. Every so many, all chats: at least each half minute. */
 const FULL_POLL = 19;
@@ -211,6 +220,10 @@ export class SharedHistory {
   }
 
   // Not part of HistoryEntry: this information must never be added to the phone's index.
+  pressure(id: string) {
+    const entry = this.cache.get(id);
+    return entry?.near?.length ? { near: [...entry.near], nearOwner: entry.nearOwner } : {};
+  }
   speakers(id: string): readonly AgentId[] { return this.cache.get(id)?.speakers ?? []; }
 
   entry(id: string): Readonly<HistoryEntry> | undefined { return this.cache.get(id)?.entry; }
@@ -305,7 +318,7 @@ export class SharedHistory {
       if (same) return same;
       const r = await this.record(id);
       return r && {
-        tag, version: this.versions.get(r.chat), speakers: chatSpeakers(r.chat),
+        tag, version: this.versions.get(r.chat), ...roster(r.chat),
         entry: { ...summary(r.chat), ...(r.conflict && { blocked: 'conflict' }) },
       };
     } catch (e) {
@@ -356,7 +369,7 @@ export class SharedHistory {
     if (!owner || !this.holds(chat)) return;
     const saved = chatToSave(chat);
     const frozen = JSON.stringify(saved);
-    const row = { entry: summary(saved), speakers: chatSpeakers(saved) };
+    const row = { entry: summary(saved), ...roster(saved) };
     return async () => {
       const old = await this.record(chat.id);
       if (owner !== this.owners.get(chat.id) || old?.conflict || await this.deleted(chat.id)) throw new Error('History ownership changed');

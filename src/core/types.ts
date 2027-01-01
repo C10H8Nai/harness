@@ -415,6 +415,10 @@ export interface ContextUsage {
   estimated?: boolean;
 }
 
+export function nearLimit(context?: ContextUsage): boolean {
+  return !!context?.limit && context.limit > 0 && (context.used ?? 0) * 10 >= context.limit * 7;
+}
+
 export interface AgentStatus {
   id: AgentId;
   installed: boolean;
@@ -752,7 +756,8 @@ export type JobSight =
   | 'absent'
   | 'paused';
 
-export interface JobCard { id: string; number: number; name: string; kind: Job['kind']; task: string; why?: string; view: JobView }
+/** For a newly created destination, fresh identifies the original user request across all its wakes. */
+export interface JobCard { id: string; fresh?: string; number: number; name: string; kind: Job['kind']; task: string; why?: string; view: JobView }
 export interface JobMark { id: string; number: number; name: string; what: 'job' | 'proposal' | 'final' | 'again' | 'answer'; kind: Job['kind']; task: string; view?: JobView }
 export interface JobView {
   state: JobSight;          // one of the codes in the two tables below

@@ -5,7 +5,8 @@ import { t } from '../i18n';
 import { invalid } from '../core/questions';
 import { agentName } from '../core/appearance';
 import { chatName } from '../core/chatLabel';
-import { clean, delivery, failedBy, handRequest, jobView, judgeable, limit, quotaHold, wakeQuota, type JobRoleHere, step, succeeded, tabJobs, type JobSide } from '../core/jobs';
+import { clean, delivery, failedBy, handRequest, jobView, judgeable, limit, quotaHold, wakeQuota, type HandRequest, type JobRoleHere, step, succeeded, tabJobs, type JobSide } from '../core/jobs';
+import { newConversation } from '../core/orchestrator';
 import { chatMembers } from '../core/members';
 import { withValidPrefs } from '../core/restore';
 import { prompts } from '../core/prompts';
@@ -37,6 +38,14 @@ function continued(text: string): boolean {
 }
 const sameSource = (a: Job, b: Job) => a.from.chat === b.from.chat && a.from.message === b.from.message;
 const collecting = (j: Job) => !j.end && j.wake !== 'none';
+// Once a wake starts, its recorded job ids stay together even if the sender
+// hands new work over in that turn. Unsent drafts cannot hold up either batch.
+function batch(j: Job, siblings: Job[]): Job[] {
+  const claim = siblings.find(x => x.last?.jobs.includes(j.id))?.last;
+  if (claim) return siblings.filter(x => claim.jobs.includes(x.id));
+  const claimed = new Set(siblings.flatMap(x => x.last?.jobs ?? []));
+  return siblings.filter(x => x.state !== 'draft' && !claimed.has(x.id));
+}
 const discussing = (j: Job) => j.kind === 'settle' && !j.settled;
 const sideOf = (j: Job, chat: string): JobSide | undefined => j.from.chat === chat ? 'from' : j.to.chat === chat ? 'to' : undefined;
 
@@ -509,7 +518,17 @@ export class JobDesk {
     const c = s.orch.conversation;
     if (this.dead || !owner.agent || source.role !== 'user' || source.job || !c.messages.includes(source) ||
         !this.trusted() || !this.store.matches(this.store.project) || !this.shared.holds(c)) return unavailable;
-    if (!handRequest(args) || args.mine !== undefined || args.theirs !== undefined) return { error: 'Use hand_over with chat, task, and optional mode (do, result, draft or settle), after (go or tell), member, why, once. To stop work, use only mode: stop and the chat number explicitly given by the user. To see the chats first, leave out both chat and task.' };
+    if (!handRequest(args) || args.mine !== undefined || args.theirs !== undefined) return { error: 'To start a new chat, set fresh: true with name and task, without chat. Otherwise use hand_over with chat, task, and optional mode (do, result, draft or settle), after (go or tell), member, why, once. To stop work, use only mode: stop and the chat number explicitly given by the user. To see the chats first, leave out both chat and task.' };
+    if (args.fresh) {
+      if (continued(messageText(source)) || owner.status !== 'streaming') return unavailable;
+      const name = args.name!.trim();
+      if (!clean(s.orch.questions.secrets, messageText(source), args.task!, name, args.why ?? '', args.member ?? '')) return confidential;
+      const prefs = c.prefs ?? s.prefs;
+      const fresh = newConversation();
+      fresh.name = fresh.title = name;
+      fresh.prefs = { ...prefs, ...(readonly && { autonomy: 'readonly' as const }) };
+      return this.dispatch(s, c, owner, source, args, readonly, false, fresh);
+    }
     const n = args.chat;
     if (!n) return this.candidates(c.id);
     const mention = new RegExp('#' + n + '(?![0-9])');
@@ -546,8 +565,15 @@ export class JobDesk {
       }
       return absent;
     }
+    return this.dispatch(s, c, owner, source, args, readonly, numbered, target);
+  }
+
+  private async dispatch(s: ChatSession, c: Conversation, owner: ChatMessage, source: ChatMessage, args: HandRequest,
+    readonly: boolean, numbered: boolean, target: Conversation): Promise<object> {
+    const numbers = this.store.numbers!;
+    const id = target.id;
     const key = jobId(c.id, source.id, id);
-    const result = await this.files.source(c.id, source.id, async () => {
+    const issue = async (n: number) => {
       const existing = await this.files.read(key);
       if (args.take) {
         const taken = existing && await this.files.change(key, j => step(j, { type: 'take' }));
@@ -560,9 +586,9 @@ export class JobDesk {
       if (args.member && !pool.includes(args.member)) return { error: 'Not a member of this chat' };
       const windows = (await this.windows.windows())?.filter(w => w.chats.includes(id)) ?? [];
       const working = this.jobs.some(j => j.to.chat === id && j.state === 'running' && !j.end);
-      const old = windows.some(w => !w.jobs) || (!working && !other && !windows.length && await this.shared.writing(id));
+      const old = !args.fresh && (windows.some(w => !w.jobs) || (!working && !other && !windows.length && await this.shared.writing(id)));
       const quote = messageText(source);
-      if (!numbered && !args.why) return { error: 'Explain the choice in why' };
+      if (!numbered && !args.why && !args.fresh) return { error: 'Explain the choice in why' };
       const name = chatName(summary(c)), targetName = chatName(summary(target));
       if (!clean(s.orch.questions.secrets, quote, args.task ?? '', args.why ?? '', name, targetName, args.member ?? '')) return confidential;
       const number = numbers.get(c.id) ?? await numbers.assign(c.id).then(() => numbers.get(c.id));
@@ -576,7 +602,7 @@ export class JobDesk {
         quote, task: args.task ?? '', why: args.why, wake: settle ? 'go' : args.after ?? 'tell', once: args.once || undefined,
         readonly: (readonly && !numbered) || undefined, fallback: old ? 'old' : undefined, turns: {}, fails: [],
         count: { runs: 0, proposals: settle ? 1 : 0, replies: 0, questions: 0, nudges: 0, judges: 0, probes: 0 } };
-      const card = { id: key, number: n, name: targetName, kind: j.kind, task: j.task, why: j.why, view: jobView(j, 'from') };
+      const card = { id: key, fresh: args.fresh ? source.id : undefined, number: n, name: targetName, kind: j.kind, task: j.task, why: j.why, view: jobView(j, 'from') };
       (owner.jobs ??= []).push(card);
       s.orch.jobCut(owner, key);
       for (let i = 0; i < 3; i++) {
@@ -593,8 +619,29 @@ export class JobDesk {
       card.view = { state: 'notsaved', actions: [] };
       this.changed();
       return { error: 'Not saved. Nothing sent.' };
+    };
+    const result = await this.files.source(c.id, source.id, async () => {
+      if (!args.fresh) return issue(args.chat!);
+      // The source message survives both archival and a second wake. Check it inside
+      // the same lock that publishes the card, before reserving another chat number.
+      for (const m of c.messages) {
+        const prior = m.jobs?.find(card => card.fresh === source.id && card.view.state !== 'notsaved');
+        if (prior) return { sent: true, chat: prior.number, state: prior.view.state, note: finish, reused: true };
+      }
+      const failed = { error: 'Could not save the new chat. Nothing sent.' };
+      let reply: Awaited<ReturnType<typeof issue>> = failed;
+      try {
+        await this.store.use(target, async () => {
+          await this.store.save(target, false);
+          if (this.store.saveStatus(id) || !await this.store.readSaved(id)) return;
+          const number = await numbers.assign(id);
+          if (number) reply = await issue(number);
+        });
+      } catch { /* A failed reservation must not leave an empty entry in history. */ }
+      if (!('sent' in reply)) await this.store.remove(id).catch(() => this.warn('Could not remove the unused chat'));
+      return reply;
     });
-    if (!('sent' in result) || 'local' in result) return result;
+    if (!('sent' in result) || 'local' in result || 'reused' in result) return result;
     const until = Date.now() + 3000;
     while (!this.dead && Date.now() < until) {
       const current = await this.files.read(key);
@@ -711,7 +758,7 @@ export class JobDesk {
         if (sibling && sameSource(sibling, j)) group.push(sibling);
       }
     }
-    return group.sort((a,b) => a.at - b.at || a.id.localeCompare(b.id));
+    return batch(j, group).sort((a,b) => a.at - b.at || a.id.localeCompare(b.id));
   }
 
   private async finishGroup(j: Job) {
@@ -894,7 +941,7 @@ export class JobDesk {
     } else if (j.state === 'judging' && !j.turns.from && readySource) {
       this.launch(j, 'take', readySource);
     } else if (j.state === 'ready' && !j.turns.from && readySource) {
-      const pending = this.jobs.filter(x => sameSource(x, j) && collecting(x));
+      const pending = batch(j, this.jobs.filter(x => sameSource(x, j))).filter(collecting);
       if (pending[0]?.id === j.id && pending.every(x => x.state === 'ready' && !x.hold))
         this.launch(j, 'last', readySource);
     }
@@ -1082,7 +1129,7 @@ export class JobDesk {
         decide: async args => {
           if (decision) return unavailable;
           if (role === 'weigh') {
-            if (!handRequest(args) || args.chat !== undefined && args.chat !== j.to.number ||
+            if (!handRequest(args) || args.fresh || args.chat !== undefined && args.chat !== j.to.number ||
                 args.member && args.member !== j.to.member || args.take || !args.task ||
                 args.mode && !['do','settle'].includes(args.mode))
               return { error: 'Keep the same chat and member. Use mode (do or settle), task (their work), mine (your separate work) and theirs (for a counter-proposal).' };
@@ -1102,7 +1149,7 @@ export class JobDesk {
             return { accepted: true, note: finish };
           }
           // Adapters may materialize omitted defaults. A judge cannot retarget or change the original policy.
-          if (!handRequest(args) || args.chat !== undefined && args.chat !== j.to.number ||
+          if (!handRequest(args) || args.fresh || args.chat !== undefined && args.chat !== j.to.number ||
               args.member && args.member !== j.to.member || args.mine || args.theirs !== undefined ||
               args.mode && args.mode !== 'do' || args.once ||
               (args.take ? readonly : !args.task))

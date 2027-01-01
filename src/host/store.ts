@@ -129,7 +129,7 @@ export class ConversationStore {
       const entry = shared.entry(id);
       if (entry && !entry.blocked) {
         // A newer reply by an existing participant must not cause a new roster notice.
-        peers.push({ number, name: chatName(entry), speakers: [...shared.speakers(id)].sort() });
+        peers.push({ number, name: chatName(entry), speakers: [...shared.speakers(id)].sort(), ...shared.pressure(id) });
       }
     }
     return peers.sort((a, b) => a.number - b.number);
