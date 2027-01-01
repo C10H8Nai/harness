@@ -9,6 +9,8 @@ interface Links {
   names: ChatNames;
   /** The chat shown here: it never links to itself. */
   current?: number;
+  /** Its ID, which a button of a card goes with: pressed as another chat came up, it must not act there. */
+  chat?: string;
   /** Has the host look up the numbers it wasn't asked about yet. */
   look: (numbers: number[]) => void;
   open: (number: number) => void;
@@ -63,5 +65,5 @@ export function useChatLinks(state: ViewState | undefined): Links | undefined {
     return last.current;
   }, [found, history, page]);
 
-  return useMemo(() => (project ? { names, current, look, open } : undefined), [project, names, current, look, open]);
+  return useMemo(() => (project ? { names, current, chat, look, open } : undefined), [project, names, current, chat, look, open]);
 }

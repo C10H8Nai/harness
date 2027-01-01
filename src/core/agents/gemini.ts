@@ -126,6 +126,7 @@ export class GeminiAdapter implements AgentAdapter {
       if (out) return out;
       ready(false);
       inbox?.close();
+      if (req.once && acp) return { ok: false, text: '', unsent: true, error: t().question.geminiUnavailable };
       if (req.answering) return { ok: false, text: '', sessionId: req.sessionId, error: t().question.geminiUnavailable, sessionLost: false };
       return await this.runPrint(path, req, images.on, signal);
     } finally {
@@ -170,7 +171,7 @@ export class GeminiAdapter implements AgentAdapter {
     const quota = req.native?.name === 'usage';
     let res = await once(native ?? briefed(req, turnText(req.turn ?? req.prompt, { readonly: hint })), quota ? undefined : req.sessionId);
     // Text, tools and tokens of every attempt add up to one reply.
-    for (let retry = 1; retry <= GLITCH_RETRIES && !res.aborted && s.conversationId && glitched(s, res); retry++) {
+    for (let retry = 1; !req.once && retry <= GLITCH_RETRIES && !res.aborted && s.conversationId && glitched(s, res); retry++) {
       this.log.info(`agy: the run ended without an answer (${truncate(failure(s, res), 120)}), resuming ${s.conversationId} (${retry}/${GLITCH_RETRIES})`);
       res = await once(turnText(prompts().glitchGemini, { readonly: hint }), s.conversationId);
     }
@@ -185,7 +186,7 @@ export class GeminiAdapter implements AgentAdapter {
     if (succeeded(s, res)) {
       return { ok: true, text, sessionId, structured: r?.structured_output ?? (req.jsonSchema ? tryParseJson(response) : undefined), usage: s.usage, context: s.context };
     }
-    return { ok: false, text, sessionId, usage: s.usage, error: failure(s, res), context: s.context };
+    return { ok: false, text, sessionId, unsent: res.unsent, usage: s.usage, error: failure(s, res), context: s.context };
   }
 
   /**
@@ -206,8 +207,8 @@ export class GeminiAdapter implements AgentAdapter {
     // As in print mode: reading outside the workspace takes --add-dir, and writes go as far as they did there (P01S15C09 D1).
     const access = readonly ? ['--cli_dir_name', READONLY_DIR, ...dirs.flatMap((d) => ['--add-dir', d])]
       : ['--dangerously-skip-permissions', ...(req.autonomy === 'auto' ? ['--sandbox'] : [])];
-    const hint = readonly ? prompts().readonlyGemini(!!req.memberTool) : undefined;
-    const members = req.memberTool && new GeminiMembers(req.memberTool);
+    const hint = readonly ? prompts().readonlyGemini(!!req.memberTool, req.memberTools?.filter(n => !n.endsWith('_member'))) : undefined;
+    const members = req.memberTool && new GeminiMembers(req.memberTool, undefined, req.memberTools);
     let asked = false;
     /** The CLI has the prompt: whatever happens from then on, nothing is sent a second time. */
     let told = false;
@@ -265,6 +266,7 @@ export class GeminiAdapter implements AgentAdapter {
         if (e.kind === 'session') told = true;
         images.on(e);
       });
+      if (!first.ok && !told && !signal.aborted && req.once) return { ...first, unsent: true };
       if (!first.ok && !told && !signal.aborted && req.autonomy !== 'full') {
         this.log.info(`agy: not started over ACP, using print mode: ${truncate(first.error ?? '', 200)}`);
         return undefined;
@@ -274,7 +276,7 @@ export class GeminiAdapter implements AgentAdapter {
       let last = window;
       // A broken model reply or a cut stream: resume the conversation, as print mode does. Not after a stop or a quota.
       // After a question to the user or a teammate, a replacement turn could ask again or consume an unconfirmed answer.
-      for (let retry = 1; retry <= GLITCH_RETRIES && !asked && !members?.used && !out.ok && !signal.aborted && out.sessionId && MODEL_GLITCH.test(out.error ?? ''); retry++) {
+      for (let retry = 1; !req.once && retry <= GLITCH_RETRIES && !asked && !members?.used && !out.ok && !signal.aborted && out.sessionId && MODEL_GLITCH.test(out.error ?? ''); retry++) {
         this.log.info(`agy: the ACP turn ended on ${truncate(out.error ?? '', 120)}, resuming ${out.sessionId} (${retry}/${GLITCH_RETRIES})`);
         let opened = false;
         const before = out;

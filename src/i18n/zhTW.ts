@@ -1,5 +1,5 @@
 import { addressed, userName } from '../core/appearance';
-import { kTokens, type Strings } from './en';
+import { kTokens, type JobWords, type Strings } from './en';
 
 /** Traditional Chinese (Taiwan). Mirrors the shape of `en.ts`. */
 
@@ -22,6 +22,8 @@ function zhPad(text: string, pad: string): string {
   const chars = [...text];
   return `${pad.includes('l') && latin(chars[0]) ? ' ' : ''}${text}${pad.includes('r') && latin(chars[chars.length - 1]) ? ' ' : ''}`;
 }
+
+const zhTry = (j: JobWords) => (j.run ? `（第 ${j.run}／${j.limit} 次）` : '');
 
 export const zhTW: Strings = {
   dateLocale: 'zh-TW',
@@ -322,6 +324,7 @@ export const zhTW: Strings = {
     note: '補充說明（選填，將連同選項送出）', otherPlaceholder: '輸入其他答案…',
     invalid: '請確認這一題的答案。', submit: '送出答案', cancel: '取消提問',
     queued: '訊息已排隊，請在提問卡回答。',
+    elsewhere: (peer) => (peer ? `到開著 #${peer} 的視窗回答` : '到另一個視窗回答'),
     chat: {
       asks: (who) => who + ' 問',
       either: (names) => (names.length < 2 ? names.join() : `${zhPad(names.slice(0, -1).join('、'), 'r')}或${zhPad(names[names.length - 1], 'l')}`),
@@ -345,6 +348,95 @@ export const zhTW: Strings = {
         none: (n) => `#${n} 的成員目前都不能跨對話回答`,
         timeout: () => '讀紀錄超過 10 分鐘，已停止',
       },
+    },
+  },
+
+  job: {
+    title: {
+      work: (who) => [`${zhPad(who, 'r')}交給 `, ''],
+      draft: (who) => [`${zhPad(who, 'r')}想交給 `, ''],
+      settle: (who) => [`${zhPad(who, 'r')}和 `, ' 談順序'],
+    },
+    arrived: { job: ['', ' 交辦'], proposal: ['', ' 提議'], final: ['', ' 定案'], answer: ['', ' 回答'] },
+    because: (why) => `依據：${why}`,
+    final: (text) => `定案：${text}`,
+    reply: (n, text) => `#${n}：${text}`,
+    asked: (n, text) => `#${n} 問：${text}`,
+    answer: (text) => `回答：${text}`,
+    attempt: (i, who, n, here, why) => {
+      const by = `${here ? '這邊' : `#${n} `}的${zhPad(who, 'l')}`;
+      return (i ? `第 ${i} 次（${by}）` : by) + `：${why}`;
+    },
+    why: {
+      exit: '執行中斷', timeout: '執行逾時', quota: '額度用完了', blocked: '遇到阻礙', silent: '沒有交付',
+      unsaved: '紀錄沒有存下來', gone: '視窗關掉了', mute: '沒有回應', his: '你接手處理', other: '沒做完',
+    },
+    actions: { send: '送出', decline: '不送', withdraw: '收回', stop: '停下這件', unwatch: '不等了', open: (n) => `打開 #${n}` },
+    queued: (n) => `#${n} 交辦`,
+    remove: '移除',
+    retried: '失敗了，已經再做',
+    joined: (n, who) => (who ? `#${n} 的${zhPad(who, 'lr')}正在做` : '已經在做了'),
+    from: {
+      draft: () => '',
+      sent: () => '',
+      queued: (j) => `#${j.n} 收到了，這一輪做完就${j.who && `由${zhPad(j.who, 'lr')}`}開始`,
+      behind: (j) => `#${j.n} 收到了，先做完你在那邊排好的訊息`,
+      team: (j) => `#${j.n} 收到了，團隊做完就開始`,
+      yourturn: (j) => `#${j.n} 在等你回答別的事，這件排在後面`,
+      started: (j) => (j.team ? `#${j.n} 的團隊開始做了，組長是${zhPad(j.who, 'l')}` : `#${j.n} 的${zhPad(j.who, 'lr')}開始做了`),
+      quiet: (j) => `#${j.n} 沒開著，` + (j.team ? `團隊在背景做，組長是${zhPad(j.who, 'l')}` : `${zhPad(j.who, 'r')}在背景做`) + zhTry(j),
+      opened: (j) => `#${j.n} 的${zhPad(j.who, 'lr')}正在做${zhTry(j)}，你打開了那一頁`,
+      again: (j) => `#${j.n} 的${zhPad(j.who, 'lr')}再做一次${zhTry(j)}`,
+      resumed: (j) => `#${j.n} 的${zhPad(j.who, 'lr')}接著做${zhTry(j)}`,
+      switched: (j) => `#${j.n} 的${zhPad(j.before, 'lr')}額度用完了，換${zhPad(j.who, 'lr')}接著做${zhTry(j)}`,
+      asks: (j) => `#${j.n} 的${zhPad(j.who, 'lr')}有問題，這邊的${zhPad(j.here, 'lr')}在回答`,
+      asking: (j) => `#${j.n} 的${zhPad(j.who, 'lr')}先做其他部分`,
+      needsyou: (j) => `#${j.n} 的${zhPad(j.who, 'lr')}有一題要你本人回答` + (j.peer ? `，在開著 #${j.peer} 的視窗` : j.remote ? '，在另一個視窗' : ''),
+      done: (j) => `#${j.n} 的${j.team ? '團隊' : zhPad(j.who, 'lr')}做完了` + (j.run ? `（第 ${j.run} 次成功）` : ''),
+      unsaved: (j) => `#${j.n} 的${zhPad(j.who, 'lr')}說做完了，紀錄沒有存下來，這邊的${zhPad(j.here, 'lr')}在核對`,
+      silent: (j) => `#${j.n} 的${zhPad(j.who, 'lr')}這輪結束了，沒有交付，這邊的${zhPad(j.here, 'lr')}在核對`,
+      blocked: (j) => `#${j.n} 的${zhPad(j.who, 'lr')}沒做完，這邊的${zhPad(j.here, 'lr')}在處理`,
+      failed: (j) => `#${j.n} 的${zhPad(j.who, 'lr')}${j.spent ? '額度用完了' : j.repeated ? '又失敗了' : '失敗了'}，這邊的${zhPad(j.here, 'lr')}在處理`,
+      taking: (j) => `這邊的${zhPad(j.here, 'lr')}接手` + (j.run ? `（第 ${j.run}／${j.limit} 次${j.run === j.limit ? '，最後一次' : ''}）` : ''),
+      tookdone: (j) => `這邊的${zhPad(j.here, 'lr')}做完了` + (j.run ? `（第 ${j.run} 次成功）` : ''),
+      gaveup: (j) => (j.begun ? `試了 ${j.tries} 次，` : '') + '沒做完',
+      quota: (j) => (j.both ? '兩邊的額度都' : `#${j.n} 的${zhPad(j.who, 'lr')}額度`) + `用完了，${j.time ? `${j.time} ` : '恢復後'}自動${j.begun ? '繼續' : '開始'}`,
+      yours: (j) => `你在 #${j.n} 處理，這邊等結果`,
+      proposed: (j) => `第 ${j.tries} 次提議，等 #${j.n} 的${zhPad(j.who, 'lr')}回覆`,
+      agreed: (j) => `#${j.n} 的${zhPad(j.who, 'lr')}同意了，這邊在定案`,
+      counter: (j) => `#${j.n} 的${zhPad(j.who, 'lr')}有別的排法`,
+      settled: (j) => (j.settled === 'theirs' ? `照 #${j.n} 的排法定案` : j.settled === 'ours' ? '沒談攏，由這邊定案' : `#${j.n} 的${zhPad(j.who, 'lr')}同意了`) + '，正在改檔',
+      bothdone: () => '兩邊都改好了',
+      halfdone: (j) => `#${j.n} 的${zhPad(j.who, 'lr')}改好了，這邊的${zhPad(j.here, 'lr')}沒做完`,
+      stopping: (j) => (j.side ? `正在停下這邊的${zhPad(j.here, 'l')}…` : `正在停下 #${j.n}…`),
+      nostop: (j) => `#${j.n} 的視窗沒有回應，還沒停下`,
+      stopped: () => '已停下，不會再重試。已經改的檔案還在',
+      stoppedthere: (j) => `你停掉了 #${j.n}，不會再重試`,
+      withdrawn: (j) => `已收回，#${j.n} 沒有開始`,
+      unwatched: (j) => `不等 #${j.n} 回報了`,
+      declined: () => '沒有送出',
+      old: (j) => `#${j.n} 的視窗還沒更新，${j.here ? '改由這邊做' : '沒有開始'}`,
+      mute: (j) => `#${j.n} 沒有回應，${j.here ? '改由這邊做' : '沒有開始'}`,
+      busyyou: (j) => `#${j.n} 在等你回答別的事，改由這邊做`,
+      notsaved: (j) => `這一頁沒有存下來，沒有送給 #${j.n}`,
+      absent: (j) => `現在傳不到 #${j.n}`,
+      paused: (j) => `重開過，停在${j.stage === 'here' ? '這邊接手到一半' : ` #${j.n} ${j.stage === 'done' ? '做完、這邊還沒接手' : j.stage === 'half' ? '做到一半' : '還沒開始'}`}。說「繼續」就接著做`,
+    },
+    to: {
+      started: (j) => (j.unwatched ? '做完不用回報' : j.result ? '不重做，只交成果' : (j.run ? `第 ${j.run}／${j.limit} 次，` : '') + `做完交給 #${j.n}`),
+      proposed: () => '提議，還沒定案',
+      asks: (j) => `等 #${j.n} 回答`,
+      resumed: () => '接著做',
+      done: (j) => `已交付給 #${j.n}`,
+      failed: (j) => `${j.spent ? '額度用完了' : j.repeated ? '又失敗了' : '失敗了'}，#${j.n} 在處理`,
+      taking: (j) => `改由 #${j.n} 的${zhPad(j.here, 'lr')}做`,
+      tookdone: (j) => `#${j.n} 的${zhPad(j.here, 'lr')}做完了`,
+      gaveup: (j) => (j.begun ? `試了 ${j.tries} 次，` : '') + '沒做完',
+      yours: (j) => `照你說的做，做完交給 #${j.n}`,
+      quota: (j) => `額度用完了，${j.time ? `${j.time} ` : '恢復後'}自動${j.begun ? '繼續' : '開始'}`,
+      stopping: (j) => `#${j.n} 要停下這件`,
+      stopped: () => '已停下',
+      stoppedthere: () => '你停掉了，不會再重試',
     },
   },
 

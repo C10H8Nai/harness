@@ -1,24 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { listenLocal } from '../proc';
-import type { MemberTool } from '../types';
+import type { MemberName, MemberTool } from '../types';
 import { readRpc, type RpcRequest } from './localMcp';
-import { memberInstructions, memberName, memberTools } from './memberTools';
+import { memberInstructions, memberName, offered } from './memberTools';
 
 /** agy gives a tool 180 seconds, whatever its server asks for (1.6.4, seen live): the answer to each call comes before that. */
 export const RELAY_MS = 150_000;
 /** The same on every turn: another name changes the tools agy tells the model, and the whole conversation is read uncached. */
 const SERVER = 'harness';
-const OWN_TOOL = new RegExp(`^mcp_${SERVER}_(?:ask|reply|wait)_member$`);
 
 const waitTool = {
   name: 'wait_member',
   description: 'Go on waiting after ask_member, reply_member or wait_member returned status waiting. Pass its wait_id. Call it again until the result arrives.',
   inputSchema: { type: 'object', additionalProperties: false, required: ['wait_id'], properties: { wait_id: { type: 'string' } } },
 };
-const tools = [...memberTools, waitTool].map((tool) => ({
+const tools = (names?: MemberName[]) => [...offered(names), waitTool].map((tool) => ({
   ...tool,
-  annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  annotations: { readOnlyHint: tool.name.endsWith('_member'), destructiveHint: false, openWorldHint: false },
   // Otherwise agy only lists the name, and the model has to look the tool up first.
   _meta: { 'antigravity/alwaysLoad': true },
 }));
@@ -56,6 +55,7 @@ export class GeminiMembers {
   constructor(
     private readonly member: MemberTool,
     private readonly relayMs = RELAY_MS,
+    private readonly names?: MemberName[],
   ) {}
 
   /** The server as `session/new` and `session/resume` take it. */
@@ -65,7 +65,7 @@ export class GeminiMembers {
   }
 
   /** Whether agy speaks of one of these tools. */
-  readonly has = (call: any): boolean => OWN_TOOL.test(String(call?.name ?? ''));
+  readonly has = (call: any): boolean => tools(this.names).some(t => call?.name === `mcp_${SERVER}_${t.name}`);
 
   /**
    * agy is done with one of the tools. The result has reached the model when it reports the very text that was sent;
@@ -95,12 +95,12 @@ export class GeminiMembers {
     const { method, params: p } = rpc;
     if (method === 'initialize') {
       rpc.send({ result: { protocolVersion: p?.protocolVersion, capabilities: { tools: {} }, instructions: memberInstructions, serverInfo: { name: SERVER, version: '1' } } });
-    } else if (method === 'tools/list') rpc.send({ result: { tools } });
+    } else if (method === 'tools/list') rpc.send({ result: { tools: tools(this.names) } });
     else if (method === 'ping') rpc.send({ result: {} });
     else if (method !== 'tools/call') rpc.send({ error: { code: -32601, message: 'Unsupported method' } });
     else if (!this.session || p?._meta?.['antigravity.google/conversation_id'] !== this.session) reply(rpc, { error: 'Only the main agent of this chat can use this tool. Do not retry.' });
     else if (p.name === waitTool.name) this.goOn(rpc, res, p.arguments?.wait_id);
-    else if (memberName(p.name)) {
+    else if (memberName(p.name, this.names)) {
       this.used = true;
       const wait: Wait = { id: randomUUID() };
       this.waits.set(wait.id, wait);

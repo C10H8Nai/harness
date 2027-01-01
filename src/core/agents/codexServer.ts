@@ -11,7 +11,7 @@ import { shortPath } from './claude';
 import { acceptsQuestions } from '../questions';
 import { CodexQuestions } from './codexQuestions';
 import { fastshLabel, shellLabel, type ToolLabel } from './commandLabel';
-import { memberName } from './memberTools';
+import { basicNames, memberName } from './memberTools';
 import { TurnTimers } from './turnTimers';
 
 /** An error reply from the app server, or (code `GONE`) no reply: the server went away, was closed or kept silent. */
@@ -51,7 +51,7 @@ const STOP_GRACE_MS = 5000;
  */
 export class CodexServer {
   private child?: ChildProcess;
-  private cards?: CodexQuestions;
+  private readonly cards = new Map<string, CodexQuestions>();
   private ready?: Promise<void>;
   private users = 0;
   /** Runs among the users whose stop the server hasn't confirmed. */
@@ -67,13 +67,16 @@ export class CodexServer {
   ) {}
 
   // Sharing the endpoint keeps the same registration valid on a live thread/resume.
-  questions(): CodexQuestions {
-    return this.cards ??= new CodexQuestions();
+  questions(names = basicNames): CodexQuestions {
+    // Concurrent threads with different capabilities must not share a tools/list.
+    const key = names.join(',');
+    if (!this.cards.has(key)) this.cards.set(key, new CodexQuestions(names));
+    return this.cards.get(key)!;
   }
 
   private closeQuestions(): void {
-    this.cards?.close();
-    this.cards = undefined;
+    for (const c of this.cards.values()) c.close();
+    this.cards.clear();
   }
 
   /** Joins the shared server, starting and initializing one when no run has it open. Released even if it fails. */
@@ -434,13 +437,14 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
   const inbox = req.inbox && !req.ephemeral ? new CodexInbox(server, req.inbox, signal, onEvent) : undefined;
   const ask = acceptsQuestions(req) ? req.askUser : undefined;
   const turn = new CodexTurn(req.cwd, inbox ? (event) => inbox.output(event) : onEvent, inbox, ask, req.memberTool,
-    () => onEvent({ kind: 'session', id: threadId! }));
+    () => onEvent({ kind: 'session', id: threadId! }), req.memberTools);
   let ready: ((ok: boolean) => void) | undefined;
   if (req.memberTool && req.inbox) req.inbox.memberReady = new Promise<boolean>((resolve) => { ready = resolve; });
   let threadId = req.sessionId;
   let unlisten = () => {};
   let interrupted = false;
   let unconfirmed = false;
+  let attempted = false;
   // Only this run's own turn, once it has an ID; a stop before that reaches it when the ID comes.
   const interrupt = () => {
     if (interrupted || !threadId || !turn.turnId) return;
@@ -466,13 +470,13 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
     turn.over = true;
     await inbox?.finish();
     server.release(unconfirmed);
-    return turn.stopping ? turn.outcome(threadId) : { ok: false, text: '', sessionId: threadId, error: String((e as Error).message ?? e), sessionLost: false };
+    return turn.stopping ? turn.outcome(threadId) : { ok: false, ...(req.once && { unsent: true as const }), text: '', sessionId: threadId, error: String((e as Error).message ?? e), sessionLost: false };
   }
   try {
     const sandbox = sandboxFor(autonomy);
     let config: Record<string, unknown> | undefined;
     if (ask) {
-      const cards = server.questions();
+      const cards = server.questions(req.memberTools);
       try {
         config = await cards.config(!!req.memberTool);
         turn.cards = cards;
@@ -508,7 +512,8 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
     if (signal.aborted) return turn.outcome(threadId);
     // Codex isn't shown its MCP tools and has to look them up: without their names in the message, a small model
     // answers as if it had none. How to use them is in the standing rules.
-    const tools = turn.cards ? ['ask_user', ...(req.memberTool ? ['ask_member', 'reply_member'] : [])] : undefined;
+    const tools = turn.cards ? ['ask_user', ...(req.memberTool ? req.memberTools ?? basicNames : [])] : undefined;
+    attempted = true;
     const reply = await server.request('turn/start', {
       threadId,
       input: [{ type: 'text', text: turnText(message, { tools }), text_elements: [] }],
@@ -525,7 +530,9 @@ export async function runCodexTurn(server: CodexServer, req: RunRequest, autonom
     return turn.outcome(threadId, req.jsonSchema !== undefined);
   } catch (e) {
     if (!turn.failure && !turn.stopping) turn.failure = String((e as Error).message ?? e);
-    return turn.outcome(threadId);
+    const out = turn.outcome(threadId);
+    if (req.once && !turn.stopping && (!attempted || e instanceof CodexRpcError && !e.sent)) out.unsent = true;
+    return out;
   } finally {
     signal.removeEventListener('abort', onAbort);
     turn.over = true;
@@ -576,6 +583,7 @@ class CodexTurn implements ThreadListener {
     private readonly member?: RunRequest['memberTool'],
     /** The thread has the prompt. */
     private readonly begun = () => {},
+    private readonly names?: RunRequest['memberTools'],
   ) {
     this.ended = new Promise((resolve) => (this.end = resolve));
   }
@@ -607,7 +615,7 @@ class CodexTurn implements ThreadListener {
       case 'item/completed': {
         const item = p.item;
         if (item?.type === 'mcpToolCall' && this.cards && item.server === this.cards.name &&
-            (item.tool === 'ask_user' || (this.member && memberName(item.tool)))) {
+            (item.tool === 'ask_user' || (this.member && memberName(item.tool, this.names)))) {
           if (this.stopping || this.status || !this.ask || typeof item.id !== 'string' || !item.id) return;
           if (method === 'item/started' && !this.forms.has(item.id)) {
             const close = this.cards.start(p.threadId, this.turnId, item, this.ask, (delta) => this.emit({ kind: 'text', delta, newBlock: true }), this.member);

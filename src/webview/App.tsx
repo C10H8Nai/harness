@@ -21,6 +21,8 @@ import { TrustNotice } from './components/TrustNotice';
 import { ChatLinks, useChatLinks } from './chatLinks';
 import { enterChat } from './previews';
 import { pageSuggestion } from './suggestion';
+import { awayStop, jobPlaces } from './jobText';
+import { usePressed } from './pressed';
 import { messageRows, type Piece } from './util';
 import { loadUiState, post, saveUiState } from './vscode';
 
@@ -195,6 +197,10 @@ export function App() {
   const stopRuns = useCallback((runs: ChatMessage[]) => askStop(runs, runs.map((m) => m.id)), []);
 
   const blocked = !!state?.historyBlock;
+  // Another window works here on a job: its questions and its stop go there, and all else stays closed (P01S34C05).
+  const away = blocked ? state?.away : undefined;
+  const there = away && awayStop(state!.conversation.messages, state!.jobs);
+  const [stopPressed, pressStop] = usePressed(JSON.stringify([conversationId, there?.runs, there?.stopping]));
   const busy = blocked || !!state?.running || !state?.trusted;
   const agents = useMemo(() => (state && prefs ? withMembers(state.agents, prefs) : []), [state?.agents, prefs]);
   // Quotas can expire during a stream, even if the agent data itself has not changed.
@@ -230,13 +236,17 @@ export function App() {
   const outOfQuota = new Set(state.agents.filter((a) => exhaustedUntil(a.limits)).map((a) => a.id));
   const handOver = (m: ChatMessage) => (m.status === 'error' || m.status === 'stopped') && !!m.agent && outOfQuota.has(m.agent);
   const byId = new Map(messages.map((m) => [m.id, m]));
+  const places = jobPlaces(messages);
   const day = new Date().toDateString();
   const view = (m: ChatMessage, piece?: Piece) => (
     <ChatLinks.Provider value={chatLinks}>
       <MessageView
         message={m}
-        blocked={blocked && !!m.questions?.length}
+        blocked={blocked && !(away && m.jobRun) && !!m.questions?.length}
+        away={m.jobRun && m.questions?.length ? away : undefined}
         incoming={linkedCards(m, byId)}
+        jobs={m.jobs || m.job ? state.jobs : undefined}
+        place={places.get(m.id)}
         handOver={handOver(m)}
         piece={piece}
         locale={state.locale}
@@ -290,7 +300,7 @@ export function App() {
           </button>
         </div>
       )}
-      {state.queue.some((item) => !item.handoff) && waitingForUser(state.conversation) && (
+      {state.queue.some((item) => !item.handoff && !item.job) && waitingForUser(state.conversation) && (
         <div className="question-queued" role="status">{t().question.queued}</div>
       )}
       {state.trusted ? (
@@ -300,7 +310,7 @@ export function App() {
           prefs={prefs}
           onPrefs={updatePrefs}
           agents={agents}
-          running={state.running}
+          running={state.running || !!away}
           pending={<QueueList key={conversationId} queue={state.queue} followups={state.historyBlock ? undefined : state.conversation.followups} />}
           discussionAutonomy={state.discussionAutonomy}
           sendMode={state.sendMode}
@@ -314,10 +324,14 @@ export function App() {
           project={state.historyProject}
           number={state.number}
           onStop={() => {
-            if (choosing && !only) setChoosing(null);
+            if (there) {
+              // The whole job is stopped, with what runs in the background: nothing is left to choose.
+              post({ type: 'stop', ...(there.runs.length && { only: there.runs }) });
+              pressStop();
+            } else if (choosing && !only) setChoosing(null);
             else askStop(messages);
           }}
-          stopping={state.stopping}
+          stopping={state.stopping || there?.stopping || (!!there && stopPressed)}
           above={choosing && <StopChoice work={work} who={only && chosen[0]?.agent && agentName(chosen[0].agent)} chat={state.conversation.id} choosing={choosing} onChoosing={setChoosing} />}
         />
       ) : (

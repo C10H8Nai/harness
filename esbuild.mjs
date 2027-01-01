@@ -32,6 +32,8 @@ const webview = {
   platform: 'browser',
   format: 'iife',
   target: 'es2022',
+  // Escaped, each Chinese or Russian letter of the interface takes six bytes. The panel's page declares UTF-8.
+  charset: 'utf8',
   loader: { '.svg': 'text', '.ttf': 'file' },
   assetNames: '[name]',
 };

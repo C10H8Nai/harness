@@ -15,6 +15,7 @@ export type ChatNames = Partial<Record<number, string[]>>;
 
 /** Webview → extension host. */
 export type ToHost =
+  | { type: 'job'; chat: string; job: string; action: 'send' | 'decline' | 'withdraw' | 'stop' | 'unwatch' | 'open' }
   | ({ type: 'listChats' } & ChatRequest)
   | ({ type: 'lookupChats'; numbers: number[] } & ChatRequest)
   | { type: 'revealChat'; project: string; chat: string; number: number }

@@ -24,12 +24,15 @@ export interface StandingInput {
   cwd?: string;
   /** The adapter's own tool rules (A12). */
   tools?: string;
+  /** What to know before these on a CLI that leaves tools out of its list: said only where work can be handed over (P01S34C05). */
+  find?: string;
   /**
    * How to write a suggestion (A11) comes with the turn that asks for one, not with these rules: for a CLI that hears
    * them in its messages, where a turn in the middle would read it too (P01S27 D4).
    */
   ruleInTurn?: boolean;
   across?: boolean;
+  hand?: 'handRule' | 'relayRule';
 }
 
 /**
@@ -40,7 +43,8 @@ export function standingRules(o: StandingInput): string {
   return [
     prompts().standing(o.self, o.team, o.cwd, o.user, !o.ruleInTurn),
     o.across && prompts().chatsRule,
-    o.tools && '[Harness] ' + o.tools,
+    o.hand && prompts()[o.hand],
+    o.tools && '[Harness] ' + (o.hand && o.find ? o.find + ' ' : '') + o.tools,
     o.team.some((m) => m.askable) && '[Harness] When ask_member is offered: ' + memberInstructions,
   ].filter(Boolean).join('\n\n');
 }
@@ -71,11 +75,14 @@ export function rosterNotice(team: Teammate[]): string {
   return team.length ? prompts().rosterChanged(team) : prompts().noTeammates;
 }
 
-/** Store a digest only: neither titles nor names from a previous roster belong in this chat's file. */
-export function chatNotice(peers: ChatPeer[] | undefined, previous?: string): { key?: string; text?: string } {
+/**
+ * Store a digest only: neither titles nor names from a previous roster belong in this chat's file. `hand`: this chat can
+ * have another one do work, which one with a single member can't.
+ */
+export function chatNotice(peers: ChatPeer[] | undefined, previous?: string, hand = false): { key?: string; text?: string } {
   if (!peers) return { key: previous };
   if (!peers.length) return previous ? { text: prompts().chatsEmpty } : {};
-  const text = [prompts().chatsList, ...peers.map(p => '- #' + p.number + ' ' + p.name.replace(/\s+/g, ' ') +
+  const text = [prompts().chatsList(hand), ...peers.map(p => '- #' + p.number + ' ' + p.name.replace(/\s+/g, ' ') +
     ' (' + p.speakers.map(id => (agentName(id) || id) + '/' + id).join(', ') + ')')].join('\n');
   const key = createHash('sha256').update(text).digest('hex');
   return { key, text: key === previous ? undefined : text };

@@ -6,6 +6,7 @@ import { chmodSync, mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import test from 'node:test';
+import { listenLocal } from '../core/proc';
 import { fakeCli } from './helpers';
 import type { ViewState } from '../core/types';
 import { activate, deactivate } from '../extension';
@@ -95,8 +96,7 @@ async function fakeTelegram() {
       return reply(true);
     });
   });
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  const port = (server.address() as { port: number }).port;
+  const port = await listenLocal(server);
   const chat = (id: number) => ({ id, type: 'private' });
   return {
     url: `http://127.0.0.1:${port}`,
@@ -112,6 +112,16 @@ async function fakeTelegram() {
   };
 }
 
+test('the fake Bot API listens on fetch-compatible ports across 200 restarts', async () => {
+  for (let i = 0; i < 200; i++) {
+    const api = await fakeTelegram();
+    try {
+      const res = await fetch(api.url + '/getMe', { method: 'POST', body: '{}', headers: { connection: 'close' } });
+      assert.equal(res.ok, true);
+    } finally { await api.close(); }
+  }
+});
+
 const OWNER = 777;
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -124,6 +134,78 @@ async function until<T>(fn: () => T | undefined | false, what: string, ms = 10_0
     await new Promise((r) => setTimeout(r, 20));
   }
 }
+
+test('telegram boundary: the same request at all access levels stays local until sent on the desktop', async t => {
+  const { Controller } = await import('../host/controller');
+  const { readdirSync } = await import('node:fs');
+  const dir = mkdtempSync(join(tmpdir(), 'harness-tg-'));
+  const before = { path: vscode.mock.workspaceDir, settings: vscode.mock.settings };
+  vscode.mock.workspaceDir = dir;
+  vscode.mock.settings = { 'harness.routing.classifier': 'heuristic', 'harness.language': 'en' };
+  const ctrl = new Controller({
+    subscriptions: [], extensionUri: vscode.Uri.file(resolve(__dirname, '..')),
+    globalStorageUri: vscode.Uri.file(join(dir, 'profile')), storageUri: vscode.Uri.file(join(dir, 'workspace')),
+    globalState: vscode.memento(), workspaceState: vscode.memento(), secrets: vscode.secretStorage(),
+  } as any, { ...vscode.window.createOutputChannel(), warn: () => {} } as any, join(dir, 'private'));
+  t.after(async () => {
+    await ctrl.shutdown();
+    ctrl.dispose();
+    vscode.mock.workspaceDir = before.path;
+    vscode.mock.settings = before.settings;
+  });
+  const store = ctrl['store'], desk = ctrl['desk']!;
+  await store.ready;
+  const a = ctrl['target'], b = ctrl['createSession']('panel');
+  const panel = vscode.fakePanel();
+  ctrl['bindPanel'](b, panel as any);
+  ctrl['connectPanel'](b, panel as any);
+  const source = a.orch.conversation.id;
+  const accesses: string[] = [], seen: string[] = [], targets: string[] = [];
+  for (const agent of ['claude', 'codex']) {
+    ctrl['statuses'][agent] = { id: agent, installed: true, version: '3.0.0' };
+    const adapter = ctrl['adapters'][agent];
+    adapter.readLimits = async () => undefined;
+    adapter.run = async req => {
+      if (req.once) targets.push(agent);
+      else {
+        seen.push([req.prompt, req.systemPrompt, ...req.memberTools ?? []].join('\n'));
+        accesses.push(req.autonomy);
+      }
+      // Try to delegate whenever the bridge lets the model see the tool.
+      if (req.memberTools?.includes('hand_over') && !req.once)
+        await new Promise(resolve => req.memberTool!('hand_over', { chat: 2, task: 'TASK', member: 'codex', after: 'tell' },
+          value => { resolve(value); return true; }));
+      if (req.once) await new Promise(resolve => req.memberTool!('report_back', { status: 'done', text: 'OK' },
+        value => { resolve(value); return true; }));
+      return { ok: true, text: 'ok' };
+    };
+    for (const c of [a.orch.conversation, b.orch.conversation]) c.messages.push({ id: agent, agent, role: 'agent',
+      status: 'done', createdAt: Date.now(), parts: [{ type: 'text', text: 'previous' }] });
+  }
+  for (const c of [a.orch.conversation, b.orch.conversation]) {
+    await store.use(c, () => store.save(c, false));
+    await store.numbers!.assign(c.id);
+  }
+  await store.windows!.update([source, b.orch.conversation.id]);
+  const phone = ctrl['telegramTarget'](a);
+  const text = '叫 #2 做';
+  const closed = () => readdirSync(desk.files['closed']).filter(f => f.endsWith('.json'));
+  const levels = ['readonly', 'auto', 'full'] as const;
+  for (const autonomy of levels) {
+    await phone.post({ type: 'send', text, phone: true, prefs: { ...a.prefs, mode: 'auto', autonomy }, to: ['claude'] });
+    assert.equal((await desk.files.list()).length + closed().length, 0);
+    assert.equal(ctrl['target'].orch.conversation.id, source);
+  }
+  assert.deepEqual(accesses, levels);
+  assert.deepEqual(targets, []);
+  assert.doesNotMatch(seen.join('\n'), /hand_over|report_back/);
+  await ctrl['handle'](a, { type: 'send', text, to: ['claude'], prefs: a.prefs });
+  assert.match(seen[3], /hand_over/);
+  await until(() => closed().length, 'desktop delivery');
+  assert.deepEqual(targets, ['codex']);
+  assert.equal(closed().length, 1);
+  assert.equal(ctrl['target'].orch.conversation.id, source);
+});
 
 test('telegram bridge: link a chat with a one-time code, then watch and steer the team from it', async () => {
   const tg = await fakeTelegram();

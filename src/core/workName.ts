@@ -17,7 +17,7 @@ const ASK_EVERY = 5;
 
 /** How many messages the user has sent; one taken into a turn in progress starts no round of its own. */
 export function chatRound(conv: Pick<Conversation, 'messages'>): number {
-  return conv.messages.filter((m) => m.role === 'user' && !m.steered?.length).length;
+  return conv.messages.filter((m) => m.role === 'user' && !m.job && !m.steered?.length).length;
 }
 
 /** What to ask a member who replies in this round, if anything. The user's own name for the chat is final. */

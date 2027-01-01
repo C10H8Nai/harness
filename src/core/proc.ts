@@ -85,6 +85,7 @@ export async function freeLocalPort(): Promise<number> {
 }
 
 export interface JsonlRun {
+  unsent?: true;
   code: number | null;
   stderr: string;
   aborted: boolean;
@@ -182,7 +183,7 @@ export function runJsonl(
       opts.signal.removeEventListener('abort', onAbort);
       rl.close();
       if (stderr.trim()) log.info(`[stderr] ${stderr.trim().slice(-2000)}`);
-      resolve({ code, stderr, aborted });
+      resolve({ code, stderr, aborted, ...(!child.pid && { unsent: true as const }) });
     };
     child.on('error', (err: NodeJS.ErrnoException) => {
       // spawn reports a missing cwd as ENOENT of the binary, which sends people hunting the wrong problem.

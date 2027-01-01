@@ -1,3 +1,4 @@
+import { prompts } from './prompts';
 import { visibleBody } from './historySearch';
 import { isFileRef } from './paths';
 import type { AgentId, ChatMessage, Conversation } from './types';
@@ -67,7 +68,7 @@ function content(m: ChatMessage): string {
   const parts: string[] = [];
   if (m.status === 'done') {
     for (const [, part] of visibleBody(m)) {
-      const text = m.role === 'user' ? userText(part) : part;
+      const text = m.role === 'user' && !m.job ? userText(part) : part;
       if (text.trim()) parts.push(text);
     }
     if (m.role === 'agent') {
@@ -108,7 +109,7 @@ function line(m: ChatMessage, body: string, order: number): Line {
   const date = new Date(at);
   const two = (n: number) => String(n).padStart(2, '0');
   const stamp = `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
-  return { at, order, header: `[${stamp} ${m.role === 'user' ? 'user' : m.agent}] `, body };
+  return { at, order, header: `[${stamp} ${m.job ? prompts().jobSource('#' + m.job.number + ' ' + m.job.name) : m.role === 'user' ? 'user' : m.agent}] `, body };
 }
 
 /** Truncate only the body. Never split a surrogate pair at either cut. */

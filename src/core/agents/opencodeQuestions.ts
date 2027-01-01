@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { isDeepStrictEqual } from 'node:util';
 import { listenLocal } from '../proc';
 import type { MemberTool, Question, QuestionReply } from '../types';
-import { memberName, memberTools } from './memberTools';
+import { memberName, offered } from './memberTools';
 
 /** Count active time across helpers and the run. Only validated, live user cards hold both clocks. */
 export class OpenCodeTimers {
@@ -108,12 +108,12 @@ export function openCodeForm(form: any, session: string, message: any) {
   return { questions, answer };
 }
 
-type Call = { name: 'ask_member' | 'reply_member'; args: unknown; result(value: object): boolean };
+type Call = { name: Parameters<MemberTool>[0]; args: unknown; result(value: object): boolean };
 
 /** Tool names form part of the model's cached prefix: the same in every run of a folder. Only the private endpoint changes. */
-export function memberToolNames(scope: string): { server: string; tools: string[] } {
+export function memberToolNames(scope: string, names?: Parameters<MemberTool>[0][]): { server: string; tools: string[] } {
   const server = 'h' + createHash('sha256').update(scope).digest('hex').slice(0, 16);
-  return { server, tools: memberTools.map((tool) => server + '_' + tool.name) };
+  return { server, tools: offered(names).map((tool) => server + '_' + tool.name) };
 }
 
 /** One loopback MCP endpoint per run. A call also needs a matching live session tool invocation. */
@@ -130,8 +130,8 @@ export class OpenCodeMembers {
   private readonly active = new Map<string, (ok: boolean) => void>();
   private readonly seen = new Set<string>();
 
-  constructor(private readonly tool: MemberTool, scope = 'default') {
-    ({ server: this.name, tools: this.names } = memberToolNames(scope));
+  constructor(private readonly tool: MemberTool, scope = 'default', private readonly allowed?: Parameters<MemberTool>[0][]) {
+    ({ server: this.name, tools: this.names } = memberToolNames(scope, this.allowed));
   }
 
   async listen(): Promise<object> {
@@ -161,8 +161,8 @@ export class OpenCodeMembers {
     if (method === 'initialize') {
       result({ protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: this.name, version: '1' } });
     } else if (method === 'tools/list') {
-      result({ tools: memberTools });
-    } else if (method === 'tools/call' && memberName(params?.name) && !this.pending.has(id)) {
+      result({ tools: offered(this.allowed) });
+    } else if (method === 'tools/call' && memberName(params?.name, this.allowed) && !this.pending.has(id)) {
       const call: Call = { name: params.name, args: params.arguments,
         result: (value) => result({ content: [{ type: 'text', text: JSON.stringify(value) }] }) };
       this.pending.set(id, call);

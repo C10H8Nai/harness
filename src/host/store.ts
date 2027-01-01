@@ -48,6 +48,7 @@ export class ConversationStore {
   readonly windows?: OpenChats;
   readonly ready: Promise<void>;
   historyChanged?: () => void;
+  writerReleased?: (chat: string) => void;
   private readonly localVersions = new Map<string, number>();
 
   // A search only sees persisted data, even if a newer in-memory save failed.
@@ -224,6 +225,9 @@ export class ConversationStore {
     } catch (e) {
       if (entered) throw e;
       return false;
+    } finally {
+      // A nested write still belongs to the outer turn. Only its release can unblock a waiting job.
+      if (entered) this.writerReleased?.(chat.id);
     }
   }
 
