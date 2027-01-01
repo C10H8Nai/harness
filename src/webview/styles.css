@@ -2437,6 +2437,11 @@ kbd {
   color: var(--vscode-input-placeholderForeground);
 }
 
+/* `draftView.ts` has it blink. */
+.draft .cm-cursorLayer {
+  animation: none !important;
+}
+
 .draft .cm-cursor {
   border-left-color: var(--vscode-input-foreground);
 }

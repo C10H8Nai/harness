@@ -1,5 +1,5 @@
 import { Compartment, EditorState, Prec, Text, type Extension } from '@codemirror/state';
-import { EditorView, drawSelection, placeholder, runScopeHandlers, keymap, type KeyBinding, type ViewUpdate } from '@codemirror/view';
+import { EditorView, ViewPlugin, drawSelection, placeholder, runScopeHandlers, keymap, type KeyBinding, type ViewUpdate } from '@codemirror/view';
 import { history, insertNewline, redo, standardKeymap, undo } from '@codemirror/commands';
 import { chips, type ChipKind } from './chips';
 import type { DraftChip } from '../core/types';
@@ -42,6 +42,24 @@ export const composing = (view: EditorView, event?: KeyboardEvent): boolean =>
 /** Shown in an empty field. `drawn`: something else is drawn there, and only its words are given to a screen reader. */
 export interface Hint { text: string; drawn?: boolean }
 const hinted = (hint: Hint): Extension => (hint.drawn ? EditorView.contentAttributes.of({ 'aria-placeholder': hint.text }) : placeholder(hint.text));
+
+/**
+ * The caret blinks by a timer, at CodeMirror's own pace. Its CSS animation has the page drawn with every frame of the
+ * screen, also while nobody types (P01S35C03); the styles turn it off.
+ */
+const blinking = ViewPlugin.define((view) => {
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const restart = () => {
+    const layer = view.scrollDOM.querySelector<HTMLElement>('.cm-cursorLayer')!;
+    clearInterval(timer);
+    layer.style.visibility = '';
+    if (view.hasFocus) timer = setInterval(() => { layer.style.visibility = layer.style.visibility ? '' : 'hidden'; }, 600);
+  };
+  return {
+    update: (update: ViewUpdate) => { if (update.docChanged || update.selectionSet || update.focusChanged) restart(); },
+    destroy: () => clearInterval(timer),
+  };
+});
 
 export interface DraftField {
   view: EditorView;
@@ -95,6 +113,7 @@ export function createDraftField(
         keymap.of(keys),
         EditorView.lineWrapping,
         drawSelection(),
+        blinking,
         hints.of(hinted(hint)),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) events().change(update);

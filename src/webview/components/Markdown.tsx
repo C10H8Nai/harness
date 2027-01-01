@@ -1,7 +1,7 @@
 import { chatLinks } from '../../core/chatLabel';
 import { fileLink, isFileRef } from '../../core/paths';
 import { markdown as md } from '../replyImages';
-import { memo, useContext, useEffect, useMemo, type KeyboardEvent, type MouseEvent } from 'react';
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import { t } from '../../i18n';
 import type { ChatNames } from '../../protocol';
 import { chatFace, chatStyle } from '../chatChip';
@@ -91,6 +91,77 @@ md.renderer.rules.code_inline = (tokens, idx) => {
   return `<code>${escape(content)}</code>`;
 };
 
+/** Gives `from` the content of `to` and keeps every node that did not change: text stays selected only in the nodes it was selected in. */
+function renew(from: Node, to: Node): void {
+  let old = from.firstChild;
+  for (const next of [...to.childNodes]) {
+    if (!old) {
+      from.appendChild(next);
+      continue;
+    }
+    const after = old.nextSibling;
+    if (old instanceof Text && next instanceof Text) {
+      let same = 0;
+      while (same < old.length && old.data[same] === next.data[same]) same++;
+      if (same < old.length || same < next.length) old.replaceData(same, old.length - same, next.data.slice(same));
+    } else if (old instanceof Element && next instanceof Element && old.tagName === next.tagName) {
+      if (!old.isEqualNode(next)) {
+        for (const name of old.getAttributeNames()) if (!next.hasAttribute(name)) old.removeAttribute(name);
+        for (const { name, value } of next.attributes) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
+        renew(old, next);
+      }
+    } else from.replaceChild(next, old);
+    old = after;
+  }
+  while (old) {
+    const after = old.nextSibling;
+    from.removeChild(old);
+    old = after;
+  }
+}
+
+const letters = (text: string) => text.replace(/\s/g, '');
+
+/**
+ * Takes down what is selected in `box`, and returns what selects it again where the nodes it was in are gone: a blank
+ * line in a list wraps all of its items anew. Counted in letters, as the white space between changes with it.
+ */
+function keepSelection(box: Node): (() => void) | undefined {
+  const s = getSelection();
+  if (!s?.anchorNode || !s.focusNode || s.isCollapsed || !box.contains(s.anchorNode) || !box.contains(s.focusNode)) return;
+  const selected = () => letters(s.getRangeAt(0).toString());
+  const text = selected();
+  const range = document.createRange();
+  const count = (node: Node, offset: number) => {
+    range.setStart(box, 0);
+    range.setEnd(node, offset);
+    return letters(range.toString()).length;
+  };
+  const from = count(s.anchorNode, s.anchorOffset);
+  const to = count(s.focusNode, s.focusOffset);
+  return () => {
+    if (selected() === text) return;
+    // The start goes before the letter that follows it, the end behind the one before.
+    const place = (at: number, start: boolean): [Text, number] | undefined => {
+      const walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+      let seen = 0;
+      while (walk.nextNode()) {
+        const node = walk.currentNode as Text;
+        for (let i = 0; i < node.length; i++) {
+          if (!letters(node.data[i])) continue;
+          if (start && seen === at) return [node, i];
+          if (++seen === at && !start) return [node, i + 1];
+        }
+      }
+    };
+    const [start, end] = [place(Math.min(from, to), true), place(Math.max(from, to), false)];
+    if (!start || !end) return;
+    range.setStart(...start);
+    range.setEnd(...end);
+    if (letters(range.toString()) === text) s.setBaseAndExtent(...(from < to ? start : end), ...(from < to ? end : start));
+  };
+}
+
 /** Agent output rendered as markdown; file references and links route through the extension host. `chats`: other chats it names are links, or chips in the user's own message. */
 export const Markdown = memo(function Markdown({ text, part, chats }: { text: string; part?: number; chats?: boolean | 'chips' }) {
   const links = useContext(ChatLinks);
@@ -100,6 +171,19 @@ export const Markdown = memo(function Markdown({ text, part, chats }: { text: st
   const names = JSON.stringify(Object.fromEntries(numbers.flatMap((n) => (links?.names[n] ? [[n, links.names[n]]] : []))));
   const current = links?.current;
   const html = useMemo(() => md.render(text, names === '{}' ? {} : { chats: { names: JSON.parse(names), current, chips: chats === 'chips' } }), [text, names, current, chats]);
+  // A reply being written changes at its end, many times a second. React would replace all of it each time (P01S35C03).
+  const box = useRef<HTMLDivElement>(null);
+  const [first] = useState(html);
+  const shown = useRef(first);
+  useLayoutEffect(() => {
+    if (shown.current === html) return;
+    shown.current = html;
+    const page = document.createElement('template');
+    page.innerHTML = html;
+    const select = keepSelection(box.current!);
+    renew(box.current!, page.content);
+    select?.();
+  }, [html]);
   const open = (e: MouseEvent | KeyboardEvent) => {
     const chat = (e.target as HTMLElement).closest<HTMLElement>('[data-chat]');
     if (chat) links?.open(Number(chat.dataset.chat));
@@ -107,11 +191,12 @@ export const Markdown = memo(function Markdown({ text, part, chats }: { text: st
   };
   return (
     <div
+      ref={box}
       className="markdown"
       data-part={part}
       onClick={(e) => open(e) || onClick(e)}
       onKeyDown={(e) => e.key === 'Enter' && open(e)}
-      dangerouslySetInnerHTML={{ __html: html }}
+      dangerouslySetInnerHTML={{ __html: first }}
     />
   );
 });
