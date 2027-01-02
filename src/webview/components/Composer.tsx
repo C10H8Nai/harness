@@ -422,16 +422,34 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ bl
   }, [sendMenu]);
 
   useEffect(() => {
+    let stay = false;
+    let timer: number | undefined;
     const focus = () => {
-      // VS Code refocuses the webview before running Copy from its context menu.
-      // Moving focus to the composer here would discard the transcript selection.
-      if (document.activeElement === document.body && window.getSelection()?.isCollapsed !== false) {
-        focusInput();
-      }
+      if (document.activeElement === document.body) focusInput();
     };
-    window.addEventListener('focus', focus);
+    // Each step of VS Code's find box focuses the webview for a moment. Moving to the composer then would restart the
+    // search from there, so wait until the focus has stayed.
+    const onFocus = () => {
+      if (!stay) timer = window.setTimeout(focus, 50);
+    };
+    // VS Code refocuses the webview before running Copy from its context menu: keep words selected before leaving.
+    // Words selected on return only are the match the find box closed on.
+    const onBlur = () => {
+      window.clearTimeout(timer);
+      stay = window.getSelection()?.isCollapsed === false;
+    };
+    // Comes before the focus it brings: a click in the transcript, or a selection begun there, stays there.
+    const onMouseDown = () => { stay = true; };
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('mousedown', onMouseDown, true);
     focus();
-    return () => window.removeEventListener('focus', focus);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('mousedown', onMouseDown, true);
+    };
   }, []);
 
   // Drops anywhere in the panel use the same caret and ordering as a paste.
