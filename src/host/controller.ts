@@ -607,7 +607,7 @@ export class Controller implements vscode.Disposable {
   }
 
   private showPanel(session: ChatSession, column = vscode.ViewColumn.Active): void {
-    const panel = vscode.window.createWebviewPanel('harness.panel', PANEL_TITLE, column, { retainContextWhenHidden: true });
+    const panel = vscode.window.createWebviewPanel('harness.panel', PANEL_TITLE, column, { enableFindWidget: true, retainContextWhenHidden: true });
     this.bindPanel(session, panel);
     this.label(session);
     this.connectPanel(session, panel);
