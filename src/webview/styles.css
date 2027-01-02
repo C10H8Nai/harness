@@ -2427,6 +2427,10 @@ kbd {
 }
 
 .draft .cm-scroller {
+  /* The caret is drawn 0.6px left of its place, and this box clips it at the start of a line: a pixel more on each side,
+     with the text where it was. */
+  margin: 0 -1px;
+  padding: 0 1px;
   max-height: 240px;
   font: inherit;
   line-height: 1.45;
